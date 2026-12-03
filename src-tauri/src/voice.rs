@@ -384,23 +384,75 @@ pub async fn transcribe_pcm_16k(samples: &[i16], lang: &str, llm: &crate::config
     if samples.is_empty() {
         return String::new();
     }
-    let mut wav_buf = std::io::Cursor::new(Vec::new());
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: 16000,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let Ok(mut writer) = hound::WavWriter::new(&mut wav_buf, spec) else {
-        return String::new();
-    };
-    for &s in samples {
-        let _ = writer.write_sample(s);
-    }
-    let _ = writer.finalize();
-    let wav_bytes = wav_buf.into_inner();
 
+    // 1. Primary STT: Google Web Speech v2 (raw 16kHz PCM, zero Gemini LLM quota used)
+    let mut pcm_bytes = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        pcm_bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    let stt_lang = if lang.trim().is_empty() { "en-US" } else { lang.trim() };
+    let g_url = format!(
+        "https://www.google.com/speech-api/v2/recognize?client=chromium&lang={}&key=AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw&pFilter=0",
+        stt_lang
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    if let Ok(resp) = client
+        .post(&g_url)
+        .header("Content-Type", "audio/l16; rate=16000")
+        .body(pcm_bytes)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(body_text) = resp.text().await {
+                let mut best = String::new();
+                for line in body_text.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                        if let Some(results) = val["result"].as_array() {
+                            for r in results {
+                                if let Some(t) = r["alternative"][0]["transcript"].as_str() {
+                                    if !t.trim().is_empty() {
+                                        best = t.trim().to_string();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !best.is_empty() {
+                    return best;
+                }
+                // Empty result array from Google Speech means silence/unintelligible noise
+                return String::new();
+            }
+        }
+    }
+
+    // 2. Fallback STT: Gemini multimodal audio (only if Google Speech request failed)
     if llm.provider == "gemini" {
+        let mut wav_buf = std::io::Cursor::new(Vec::new());
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let Ok(mut writer) = hound::WavWriter::new(&mut wav_buf, spec) else {
+            return String::new();
+        };
+        for &s in samples {
+            let _ = writer.write_sample(s);
+        }
+        let _ = writer.finalize();
+        let wav_bytes = wav_buf.into_inner();
+
         let key = if llm.api_key.is_empty() {
             std::env::var("GEMINI_API_KEY").unwrap_or_default()
         } else {
@@ -424,7 +476,7 @@ pub async fn transcribe_pcm_16k(samples: &[i16], lang: &str, llm: &crate::config
                 ]
             }]
         });
-        if let Ok(resp) = reqwest::Client::new().post(url).json(&payload).send().await {
+        if let Ok(resp) = client.post(url).json(&payload).send().await {
             if let Ok(val) = resp.json::<serde_json::Value>().await {
                 return val["candidates"][0]["content"]["parts"][0]["text"]
                     .as_str()
