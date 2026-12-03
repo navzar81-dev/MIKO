@@ -264,7 +264,7 @@ impl VoiceEngine {
         let mut silent_blocks = 0;
         let mut warmup_blocks = 0;
         let mut noise_floor = 0.0_f32;
-        let cfg_thresh = (threshold_cfg as f32).clamp(60.0, 900.0);
+        let _ = threshold_cfg;
         let start = Instant::now();
 
         while start.elapsed() < Duration::from_secs(max_wait_secs) {
@@ -286,13 +286,13 @@ impl VoiceEngine {
                 if warmup_blocks == 0 {
                     noise_floor = rms;
                 } else {
-                    noise_floor = 0.85 * noise_floor + 0.15 * rms;
+                    noise_floor = 0.8 * noise_floor + 0.2 * rms;
                 }
                 warmup_blocks += 1;
-                if warmup_blocks < 3 {
+                if warmup_blocks < 2 {
                     continue;
                 }
-                let dyn_thresh = (noise_floor * 1.9 + 25.0).max(cfg_thresh * 0.75).max(55.0);
+                let dyn_thresh = (noise_floor * 2.0 + 20.0).max(55.0);
                 if rms >= dyn_thresh {
                     speech_started = true;
                     for p in pre_roll.drain(..) {
@@ -301,7 +301,7 @@ impl VoiceEngine {
                 }
             } else {
                 voiced.extend_from_slice(&resampled);
-                let silence_thresh = (noise_floor * 1.35 + 15.0).max(cfg_thresh * 0.55);
+                let silence_thresh = (noise_floor * 1.45 + 12.0).max(40.0);
                 if rms < silence_thresh {
                     silent_blocks += 1;
                 } else {
