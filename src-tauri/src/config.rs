@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LLMConfig {
     pub provider: String,
     pub model: String,
@@ -26,6 +28,7 @@ impl Default for LLMConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VoiceConfig {
     pub wake_enabled: bool,
     pub wake_phrases: Vec<String>,
@@ -55,6 +58,7 @@ impl Default for VoiceConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UIConfig {
     pub notch_y_offset: i32,
     pub theme_mode: String,
@@ -69,13 +73,89 @@ impl Default for UIConfig {
     }
 }
 
+pub fn default_tool_policies() -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    for t in [
+        "read_file",
+        "list_dir",
+        "get_system_info",
+        "search_web",
+        "clipboard_read",
+        "load_skill",
+        "save_memory",
+        "search_memory",
+    ] {
+        m.insert(t.to_string(), "allow".to_string());
+    }
+    for t in [
+        "write_file",
+        "run_powershell",
+        "open_app_or_url",
+        "clipboard_write",
+        "see_screen",
+    ] {
+        m.insert(t.to_string(), "ask".to_string());
+    }
+    m
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PermissionsConfig {
+    pub approval_mode: String, // "smart" | "ask_always" | "autonomous"
+    pub tool_policies: BTreeMap<String, String>, // "allow" | "ask" | "block"
+    pub allowed_paths: Vec<String>,
+}
+
+impl Default for PermissionsConfig {
+    fn default() -> Self {
+        Self {
+            approval_mode: "smart".to_string(),
+            tool_policies: default_tool_policies(),
+            allowed_paths: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServerConfig {
+    pub name: String,
+    pub transport: String, // "stdio" | "http"
+    pub command: String,
+    pub args: Vec<String>,
+    pub url: String,
+    pub env: BTreeMap<String, String>,
+    pub enabled: bool,
+    pub disabled_tools: Vec<String>,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            transport: "stdio".to_string(),
+            command: String::new(),
+            args: vec![],
+            url: String::new(),
+            env: BTreeMap::new(),
+            enabled: true,
+            disabled_tools: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MikoConfig {
     pub assistant_name: String,
     pub setup_completed: bool,
     pub llm: LLMConfig,
     pub voice: VoiceConfig,
     pub ui: UIConfig,
+    pub permissions: PermissionsConfig,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub disabled_skills: Vec<String>,
 }
 
 impl Default for MikoConfig {
@@ -86,6 +166,9 @@ impl Default for MikoConfig {
             llm: LLMConfig::default(),
             voice: VoiceConfig::default(),
             ui: UIConfig::default(),
+            permissions: PermissionsConfig::default(),
+            mcp_servers: vec![],
+            disabled_skills: vec![],
         }
     }
 }
@@ -97,10 +180,20 @@ pub fn data_dir() -> PathBuf {
     dir
 }
 
+pub fn custom_skills_dir() -> PathBuf {
+    let dir = data_dir().join("custom_skills");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
 pub fn load_config() -> MikoConfig {
     let path = data_dir().join("config.json");
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<MikoConfig>(&raw) {
+        if let Ok(mut cfg) = serde_json::from_str::<MikoConfig>(&raw) {
+            // Merge any newly added default tool policies on app update
+            for (k, v) in default_tool_policies() {
+                cfg.permissions.tool_policies.entry(k).or_insert(v);
+            }
             return cfg;
         }
     }

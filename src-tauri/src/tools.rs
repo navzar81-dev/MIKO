@@ -1,5 +1,6 @@
-use crate::config::LLMConfig;
+use crate::config::{LLMConfig, PermissionsConfig};
 use crate::llm::analyze_image;
+use crate::mcp::McpManager;
 use crate::memory::MemoryStore;
 use crate::skills::SkillRegistry;
 use base64::Engine;
@@ -88,13 +89,96 @@ pub fn tool_schemas() -> Vec<Value> {
     ]
 }
 
+pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
+    let explicit = perms
+        .tool_policies
+        .get(name)
+        .map(|s| s.as_str())
+        .unwrap_or("ask");
+    if explicit == "block" {
+        return "block".to_string();
+    }
+    match perms.approval_mode.as_str() {
+        "ask_always" => "ask".to_string(),
+        "autonomous" => "allow".to_string(),
+        _ => explicit.to_string(),
+    }
+}
+
+pub fn is_path_allowed(target: &str, allowed_paths: &[String]) -> bool {
+    if allowed_paths.is_empty() {
+        return true;
+    }
+    let norm_target = target.replace('/', "\\").to_ascii_lowercase();
+    allowed_paths.iter().any(|p| {
+        let norm_p = p.trim().replace('/', "\\").to_ascii_lowercase();
+        !norm_p.is_empty() && norm_target.starts_with(&norm_p)
+    })
+}
+
 pub async fn execute_tool(
+    name: &str,
+    args: Value,
+    llm_cfg: LLMConfig,
+    perms: PermissionsConfig,
+    memory: Arc<MemoryStore>,
+    skills: Arc<Mutex<SkillRegistry>>,
+    mcp: Arc<McpManager>,
+) -> String {
+    let args_summary = args.to_string();
+
+    if matches!(name, "read_file" | "write_file" | "list_dir") {
+        let p = args["path"].as_str().unwrap_or("");
+        if !is_path_allowed(p, &perms.allowed_paths) {
+            let msg = format!("Blocked: '{}' is outside allowed folder scope.", p);
+            memory.log_audit(name, &args_summary, "blocked", &msg);
+            return msg;
+        }
+    }
+
+    let policy = resolve_policy(name, &perms);
+    let mut execution_mode = "autonomous";
+    if policy == "block" {
+        let msg = format!("Action '{}' is blocked by user permission policy.", name);
+        memory.log_audit(name, &args_summary, "blocked", &msg);
+        return msg;
+    }
+    if policy == "ask" {
+        let tool_owned = name.to_string();
+        let args_owned: String = args_summary.chars().take(180).collect();
+        let approved = tokio::task::spawn_blocking(move || {
+            if tool_owned == "see_screen" {
+                ask_screen_permission()
+            } else {
+                ask_tool_permission(&tool_owned, &args_owned)
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if !approved {
+            let msg = format!("Action '{}' was declined by the user.", name);
+            memory.log_audit(name, &args_summary, "user_denied", &msg);
+            return msg;
+        }
+        execution_mode = "user_approved";
+    }
+
+    let result = execute_tool_inner(name, args, llm_cfg, memory.clone(), skills, mcp).await;
+    memory.log_audit(name, &args_summary, execution_mode, &result);
+    result
+}
+
+async fn execute_tool_inner(
     name: &str,
     args: Value,
     llm_cfg: LLMConfig,
     memory: Arc<MemoryStore>,
     skills: Arc<Mutex<SkillRegistry>>,
+    mcp: Arc<McpManager>,
 ) -> String {
+    if name.starts_with("mcp_") {
+        return mcp.call_tool(name, args).await;
+    }
     match name {
         "read_file" => {
             let p = args["path"].as_str().unwrap_or("");
@@ -183,12 +267,6 @@ pub async fn execute_tool(
         }
         "see_screen" => {
             let q = args["question"].as_str().unwrap_or("Describe what is on the screen.").to_string();
-            let allowed = tokio::task::spawn_blocking(ask_screen_permission)
-                .await
-                .unwrap_or(false);
-            if !allowed {
-                return "Screen capture was declined by the user.".to_string();
-            }
             let b64 = match tokio::task::spawn_blocking(capture_screen_b64).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => return format!("Screen capture failed: {}", e),
@@ -252,6 +330,27 @@ async fn duckduckgo_search(query: &str) -> String {
     } else {
         results.join("\n")
     }
+}
+
+fn ask_tool_permission(tool_name: &str, args_preview: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+    };
+    let msg = format!(
+        "MIKO is requesting permission to run:\n\nTool: {}\nArgs: {}\n\nAllow this action?",
+        tool_name, args_preview
+    );
+    let text: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+    let caption: Vec<u16> = "MIKO — Action Permission\0".encode_utf16().collect();
+    let res = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
+        )
+    };
+    res == IDYES
 }
 
 fn ask_screen_permission() -> bool {

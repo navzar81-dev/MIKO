@@ -1,3 +1,4 @@
+use crate::config::custom_skills_dir;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -7,6 +8,7 @@ use std::path::PathBuf;
 pub struct SkillInfo {
     pub name: String,
     pub description: String,
+    pub source: String, // "custom" | "bundled" | "local"
     #[serde(skip_serializing)]
     pub path: PathBuf,
 }
@@ -16,14 +18,17 @@ pub struct SkillRegistry {
 }
 
 impl SkillRegistry {
-    pub fn load(extra_dirs: Vec<PathBuf>) -> Self {
+    pub fn load(bundled_dirs: Vec<PathBuf>) -> Self {
         let mut skills = BTreeMap::new();
         let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string());
-        let mut dirs = extra_dirs;
-        dirs.push(PathBuf::from(&home).join(".agents").join("skills"));
-        dirs.push(PathBuf::from(&home).join(".gemini").join("config").join("skills"));
+        let mut sources: Vec<(PathBuf, &str)> = vec![(custom_skills_dir(), "custom")];
+        for d in bundled_dirs {
+            sources.push((d, "bundled"));
+        }
+        sources.push((PathBuf::from(&home).join(".agents").join("skills"), "local"));
+        sources.push((PathBuf::from(&home).join(".gemini").join("config").join("skills"), "local"));
 
-        for base in dirs {
+        for (base, src_label) in sources {
             let Ok(entries) = fs::read_dir(&base) else {
                 continue;
             };
@@ -40,14 +45,12 @@ impl SkillRegistry {
                     if desc.is_empty() {
                         desc = "MIKO skill".to_string();
                     }
-                    skills.insert(
-                        name.clone(),
-                        SkillInfo {
-                            name,
-                            description: desc,
-                            path: skill_file,
-                        },
-                    );
+                    skills.entry(name.clone()).or_insert(SkillInfo {
+                        name,
+                        description: desc,
+                        source: src_label.to_string(),
+                        path: skill_file,
+                    });
                 }
             }
         }
@@ -67,24 +70,62 @@ impl SkillRegistry {
         format!("Skill '{}' not found.", name)
     }
 
-    pub fn catalog(&self, max_items: usize) -> String {
-        if self.skills.is_empty() {
-            return "No skills indexed.".to_string();
-        }
-        let mut lines: Vec<String> = self
+    pub fn catalog(&self, max_items: usize, disabled: &[String]) -> String {
+        let active: Vec<&SkillInfo> = self
             .skills
             .values()
+            .filter(|s| !disabled.contains(&s.name))
+            .collect();
+        if active.is_empty() {
+            return "No active skills indexed.".to_string();
+        }
+        let mut lines: Vec<String> = active
+            .iter()
             .take(max_items)
             .map(|s| {
                 let d: String = s.description.chars().take(120).collect();
                 format!("- {}: {}", s.name, d)
             })
             .collect();
-        if self.skills.len() > max_items {
-            lines.push(format!("... and {} more skills (call load_skill).", self.skills.len() - max_items));
+        if active.len() > max_items {
+            lines.push(format!("... and {} more skills (call load_skill).", active.len() - max_items));
         }
         lines.join("\n")
     }
+}
+
+pub fn save_custom_skill(name: &str, description: &str, raw_markdown: &str) -> Result<String, String> {
+    let slug: String = name
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() {
+        return Err("Skill name is required.".to_string());
+    }
+    let dir = custom_skills_dir().join(&slug);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let content = if raw_markdown.trim_start().starts_with("---") {
+        raw_markdown.to_string()
+    } else {
+        let desc = if description.trim().is_empty() {
+            "Custom MIKO skill"
+        } else {
+            description.trim()
+        };
+        format!("---\nname: {}\ndescription: {}\n---\n\n{}", slug, desc, raw_markdown)
+    };
+    fs::write(dir.join("SKILL.md"), content).map_err(|e| e.to_string())?;
+    Ok(slug)
+}
+
+pub fn delete_custom_skill(name: &str) -> Result<(), String> {
+    let dir = custom_skills_dir().join(name.trim());
+    if dir.exists() {
+        fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn parse_frontmatter(text: &str) -> (String, String) {

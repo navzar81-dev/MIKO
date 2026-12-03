@@ -15,10 +15,11 @@
       </div>
       <nav class="sb-nav">
         <button class="nav-item active" data-tab="overview">Overview</button>
-        <button class="nav-item" data-tab="history">Conversation History</button>
-        <button class="nav-item" data-tab="memory">Persistent Memory</button>
-        <button class="nav-item" data-tab="skills">Skills &amp; MCP</button>
-        <button class="nav-item" data-tab="reminders">Reminders</button>
+        <button class="nav-item" data-tab="permissions">Permissions &amp; Safety</button>
+        <button class="nav-item" data-tab="connectors">Connectors &amp; MCP</button>
+        <button class="nav-item" data-tab="memory">Memory &amp; History</button>
+        <button class="nav-item" data-tab="skills">Skills &amp; Playbooks</button>
+        <button class="nav-item" data-tab="settings">Voice, Brain &amp; UI</button>
       </nav>
       <div class="sb-footer">
         <button id="dash-theme-btn" class="theme-btn">🌙 Dark Mode</button>
@@ -26,50 +27,214 @@
     </aside>
 
     <main class="content">
-      <!-- Overview -->
+      <!-- 1. Overview -->
       <section id="tab-overview" class="tab-panel">
         <h1>Overview</h1>
         <div class="cards-grid" id="overview-cards"></div>
+        <h2 class="sub-heading">Recent Tool &amp; Permission Activity</h2>
+        <div id="overview-audit" class="list-stack"></div>
       </section>
 
-      <!-- History -->
-      <section id="tab-history" class="tab-panel hidden">
+      <!-- 2. Permissions & Safety -->
+      <section id="tab-permissions" class="tab-panel hidden">
         <div class="panel-head">
-          <h1>Conversation History</h1>
+          <h1>Permissions &amp; Safety</h1>
+          <button id="btn-save-perms" class="primary">Save Policies</button>
+        </div>
+
+        <div class="card perm-top-card">
+          <div class="perm-grid">
+            <label>
+              Global Approval Mode
+              <select id="perm-mode">
+                <option value="smart">Smart (Auto-allow safe reads · Ask on system/writes)</option>
+                <option value="ask_always">Ask Always (Confirm every tool)</option>
+                <option value="autonomous">Autonomous (Allow all non-blocked tools)</option>
+              </select>
+            </label>
+            <label>
+              Allowed Folder Scope (comma-separated, blank = all)
+              <input id="perm-paths" type="text" placeholder="C:\Users\Name\Documents, C:\Projects" />
+            </label>
+          </div>
+          <div class="perm-legend" id="perm-summary-pills"></div>
+        </div>
+
+        <h2 class="sub-heading">Per-Tool Access Control (Allow · Ask · Block)</h2>
+        <div id="perm-matrix" class="list-stack"></div>
+
+        <div class="panel-head" style="margin-top:22px;">
+          <h2 class="sub-heading" style="margin:0;">Action Audit Log (Persisted Across Updates)</h2>
           <div class="row">
-            <input id="history-search" type="text" placeholder="Search messages..." />
-            <button id="btn-clear-history" class="danger">Clear All</button>
+            <select id="audit-filter">
+              <option value="all">All Actions</option>
+              <option value="autonomous">Autonomous</option>
+              <option value="user_approved">User Approved</option>
+              <option value="user_denied">User Denied</option>
+              <option value="blocked">Blocked</option>
+            </select>
+            <button id="btn-clear-audit" class="danger">Clear Log</button>
           </div>
         </div>
-        <div id="history-list" class="list-stack"></div>
+        <div id="audit-list" class="list-stack"></div>
       </section>
 
-      <!-- Memory -->
+      <!-- 3. Connectors & MCP -->
+      <section id="tab-connectors" class="tab-panel hidden">
+        <div class="panel-head">
+          <h1>Connectors &amp; MCP Hub</h1>
+          <div class="row">
+            <button id="btn-import-antigravity" title="Import from ~/.gemini/config/mcp_config.json">Import Local mcp_config.json</button>
+            <button id="btn-reload-mcp" class="primary">Reconnect All</button>
+          </div>
+        </div>
+
+        <h2 class="sub-heading">Standard AI Agent Connectors (One-Click Add)</h2>
+        <div id="preset-connectors" class="presets-grid"></div>
+
+        <h2 class="sub-heading">Configured MCP Servers</h2>
+        <div id="mcp-configured-list" class="list-stack"></div>
+
+        <h2 class="sub-heading">Add Custom MCP Server (stdio / HTTP)</h2>
+        <div class="card">
+          <div class="perm-grid">
+            <label>Server Name <input id="mcp-name" type="text" placeholder="e.g. my-server" /></label>
+            <label>Transport
+              <select id="mcp-transport">
+                <option value="stdio">Local Command (stdio)</option>
+                <option value="http">Remote Endpoint (HTTP JSON-RPC)</option>
+              </select>
+            </label>
+            <label id="mcp-cmd-wrap">Command <input id="mcp-cmd" type="text" placeholder="npx" /></label>
+            <label id="mcp-args-wrap">Arguments (space-separated) <input id="mcp-args" type="text" placeholder="-y @modelcontextprotocol/server-github" /></label>
+            <label id="mcp-url-wrap" class="hidden full">Server URL <input id="mcp-url" type="text" placeholder="https://example.com/mcp" /></label>
+            <label class="full">Isolated Environment Variables (KEY=VALUE per line)
+              <textarea id="mcp-env" rows="2" placeholder="GITHUB_PERSONAL_ACCESS_TOKEN=ghp_..."></textarea>
+            </label>
+          </div>
+          <div class="row" style="margin-top:10px; justify-content:space-between;">
+            <span id="mcp-test-status" class="muted-text"></span>
+            <div class="row">
+              <button id="btn-test-mcp">Test Connection</button>
+              <button id="btn-add-mcp" class="primary">Add &amp; Connect</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Memory & History -->
       <section id="tab-memory" class="tab-panel hidden">
         <div class="panel-head">
-          <h1>Persistent Memory</h1>
+          <h1>Memory &amp; History</h1>
+          <div class="row">
+            <button class="subtab-btn active" data-sub="facts">Pinned Facts</button>
+            <button class="subtab-btn" data-sub="history">Conversation History</button>
+          </div>
         </div>
-        <div class="row" style="margin-bottom: 14px;">
-          <input id="new-fact-input" type="text" placeholder="Add a fact or preference for MIKO to remember..." style="flex:1;" />
-          <button id="btn-add-fact" class="primary">Remember</button>
+
+        <div id="sub-facts">
+          <div class="row" style="margin-bottom:14px;">
+            <input id="new-fact-input" type="text" placeholder="Add a fact or preference for MIKO to remember..." style="flex:1;" />
+            <button id="btn-add-fact" class="primary">Remember</button>
+          </div>
+          <div id="memory-list" class="list-stack"></div>
         </div>
-        <div id="memory-list" class="list-stack"></div>
+
+        <div id="sub-history" class="hidden">
+          <div class="row" style="margin-bottom:14px;">
+            <input id="history-search" type="text" placeholder="Search conversation history..." style="flex:1;" />
+            <button id="btn-clear-history" class="danger">Clear All</button>
+          </div>
+          <div id="history-list" class="list-stack"></div>
+        </div>
       </section>
 
-      <!-- Skills & MCP -->
+      <!-- 5. Skills & Playbooks -->
       <section id="tab-skills" class="tab-panel hidden">
         <div class="panel-head">
-          <h1>Skills &amp; MCP</h1>
+          <h1>Skills &amp; Playbooks</h1>
           <input id="skills-search" type="text" placeholder="Filter skills..." />
         </div>
-        <div id="mcp-summary" class="card" style="margin-bottom: 14px;"></div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <div class="panel-head" style="margin-bottom:10px;">
+            <strong>Add Custom Skill (.md Upload or Text)</strong>
+            <label class="file-btn">
+              Upload .md File
+              <input id="skill-file-input" type="file" accept=".md,.txt" class="hidden" />
+            </label>
+          </div>
+          <div class="perm-grid">
+            <label>Skill Name <input id="skill-name" type="text" placeholder="e.g. morning-briefing" /></label>
+            <label>Short Description <input id="skill-desc" type="text" placeholder="Summarize tasks and news every morning" /></label>
+            <label class="full">Instructions (Markdown)
+              <textarea id="skill-body" rows="3" placeholder="# Morning Briefing&#10;1. Check reminders..."></textarea>
+            </label>
+          </div>
+          <div class="row" style="margin-top:8px; justify-content:flex-end;">
+            <button id="btn-save-skill" class="primary">Save Custom Skill</button>
+          </div>
+        </div>
+
         <div id="skills-list" class="list-stack"></div>
       </section>
 
-      <!-- Reminders -->
-      <section id="tab-reminders" class="tab-panel hidden">
-        <h1>Scheduled Reminders</h1>
-        <div id="reminders-list" class="list-stack"></div>
+      <!-- 6. Voice, Brain & UI -->
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="panel-head">
+          <h1>Voice, Brain &amp; UI</h1>
+          <button id="btn-dash-save-cfg" class="primary">Save Settings</button>
+        </div>
+        <div class="card">
+          <div class="perm-grid">
+            <label>AI Provider
+              <select id="d-provider">
+                <option value="gemini">Gemini</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="ollama">Ollama (Local)</option>
+                <option value="custom">Custom OpenAI-Compatible</option>
+              </select>
+            </label>
+            <label>Model <input id="d-model" type="text" /></label>
+            <label class="full">API Key <input id="d-apikey" type="password" /></label>
+            <label class="full">Base URL (optional) <input id="d-baseurl" type="text" /></label>
+            <label>Voice Language
+              <select id="d-lang">
+                <option value="en-US">English (US)</option>
+                <option value="hi-IN">Hindi (hi-IN)</option>
+                <option value="ar-AE">Arabic (ar-AE)</option>
+                <option value="es-ES">Spanish (es-ES)</option>
+                <option value="fr-FR">French (fr-FR)</option>
+                <option value="de-DE">German (de-DE)</option>
+                <option value="ja-JP">Japanese (ja-JP)</option>
+              </select>
+            </label>
+            <label>Neural Voice
+              <div class="row">
+                <select id="d-voice" style="flex:1;">
+                  <option value="en-US-JennyNeural">Jenny (US · Energetic)</option>
+                  <option value="en-US-AnaNeural">Ana (US · Extra Bubbly)</option>
+                  <option value="en-US-AvaNeural">Ava (US · Warm)</option>
+                  <option value="en-US-AriaNeural">Aria (US · Natural)</option>
+                  <option value="en-GB-SoniaNeural">Sonia (UK · British)</option>
+                  <option value="en-AU-NatashaNeural">Natasha (AU · Australian)</option>
+                  <option value="en-US-GuyNeural">Guy (US · Male)</option>
+                  <option value="en-US-AndrewNeural">Andrew (US · Warm Male)</option>
+                </select>
+                <button id="d-test-voice" type="button">▶</button>
+              </div>
+            </label>
+            <label class="full">Wake Phrases (comma-separated) <input id="d-wake-phrases" type="text" /></label>
+            <label>Notch Y-Offset (px) <input id="d-y-offset" type="number" min="0" max="120" /></label>
+            <div class="row" style="gap:14px; padding-top:16px;">
+              <label class="inline-check"><input id="d-tts" type="checkbox" /> Speak Replies</label>
+              <label class="inline-check"><input id="d-wake" type="checkbox" /> Wake Listener</label>
+              <label class="inline-check"><input id="d-barge" type="checkbox" /> Voice Barge-In</label>
+            </div>
+          </div>
+          <div id="d-save-status" class="muted-text" style="margin-top:8px;"></div>
+        </div>
       </section>
     </main>
   </div>

@@ -1,0 +1,374 @@
+use crate::config::McpServerConfig;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct McpDiscoveredTool {
+    pub exposed_name: String,
+    pub original_name: String,
+    pub description: String,
+    pub parameters: Value,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct McpServerStatus {
+    pub name: String,
+    pub transport: String,
+    pub connected: bool,
+    pub status_text: String,
+    pub tools: Vec<McpDiscoveredTool>,
+}
+
+struct StdioConn {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+}
+
+enum TransportConn {
+    Stdio(StdioConn),
+    Http { url: String, next_id: u64 },
+}
+
+pub struct McpManager {
+    conns: Mutex<BTreeMap<String, Arc<Mutex<TransportConn>>>>,
+    statuses: Mutex<BTreeMap<String, McpServerStatus>>,
+    tool_map: Mutex<BTreeMap<String, (String, String, Value)>>, // exposed -> (server, orig, schema)
+}
+
+impl McpManager {
+    pub fn new() -> Self {
+        Self {
+            conns: Mutex::new(BTreeMap::new()),
+            statuses: Mutex::new(BTreeMap::new()),
+            tool_map: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub async fn reload(&self, servers: &[McpServerConfig]) {
+        self.conns.lock().await.clear();
+        self.statuses.lock().await.clear();
+        self.tool_map.lock().await.clear();
+
+        for srv in servers {
+            if srv.name.trim().is_empty() {
+                continue;
+            }
+            if !srv.enabled {
+                self.statuses.lock().await.insert(
+                    srv.name.clone(),
+                    McpServerStatus {
+                        name: srv.name.clone(),
+                        transport: srv.transport.clone(),
+                        connected: false,
+                        status_text: "Disabled".to_string(),
+                        tools: vec![],
+                    },
+                );
+                continue;
+            }
+            match connect_and_list(srv).await {
+                Ok((conn, raw_tools)) => {
+                    let mut discovered = Vec::new();
+                    let mut tmap = self.tool_map.lock().await;
+                    for t in raw_tools {
+                        let orig = t["name"].as_str().unwrap_or("").to_string();
+                        if orig.is_empty() {
+                            continue;
+                        }
+                        let desc = t["description"].as_str().unwrap_or(&orig).to_string();
+                        let params = t
+                            .get("inputSchema")
+                            .cloned()
+                            .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+                        let exposed = format!(
+                            "mcp_{}_{}",
+                            srv.name.replace('-', "_"),
+                            orig.replace('-', "_")
+                        );
+                        let is_enabled = !srv.disabled_tools.contains(&orig);
+                        if is_enabled {
+                            let schema = json!({
+                                "name": exposed,
+                                "description": format!("[MCP:{}] {}", srv.name, desc),
+                                "parameters": params
+                            });
+                            tmap.insert(exposed.clone(), (srv.name.clone(), orig.clone(), schema));
+                        }
+                        discovered.push(McpDiscoveredTool {
+                            exposed_name: exposed,
+                            original_name: orig,
+                            description: desc,
+                            parameters: params,
+                            enabled: is_enabled,
+                        });
+                    }
+                    let count = discovered.iter().filter(|d| d.enabled).count();
+                    self.conns
+                        .lock()
+                        .await
+                        .insert(srv.name.clone(), Arc::new(Mutex::new(conn)));
+                    self.statuses.lock().await.insert(
+                        srv.name.clone(),
+                        McpServerStatus {
+                            name: srv.name.clone(),
+                            transport: srv.transport.clone(),
+                            connected: true,
+                            status_text: format!("Connected ({} active tools)", count),
+                            tools: discovered,
+                        },
+                    );
+                }
+                Err(err) => {
+                    self.statuses.lock().await.insert(
+                        srv.name.clone(),
+                        McpServerStatus {
+                            name: srv.name.clone(),
+                            transport: srv.transport.clone(),
+                            connected: false,
+                            status_text: format!("Unavailable: {}", err),
+                            tools: vec![],
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    pub async fn tool_schemas(&self) -> Vec<Value> {
+        self.tool_map
+            .lock()
+            .await
+            .values()
+            .map(|(_, _, s)| s.clone())
+            .collect()
+    }
+
+    pub async fn get_statuses(&self) -> Vec<McpServerStatus> {
+        self.statuses.lock().await.values().cloned().collect()
+    }
+
+    pub async fn call_tool(&self, exposed_name: &str, args: Value) -> String {
+        let entry = self.tool_map.lock().await.get(exposed_name).cloned();
+        let Some((srv_name, orig_name, _)) = entry else {
+            return format!("Unknown MCP tool: {}", exposed_name);
+        };
+        let conn_arc = self.conns.lock().await.get(&srv_name).cloned();
+        let Some(conn_arc) = conn_arc else {
+            return format!("MCP server '{}' is not connected.", srv_name);
+        };
+        let mut conn = conn_arc.lock().await;
+        match rpc_call(
+            &mut conn,
+            "tools/call",
+            json!({"name": orig_name, "arguments": args}),
+        )
+        .await
+        {
+            Ok(res) => {
+                let parts: Vec<String> = res["content"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|c| c["text"].as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if parts.is_empty() {
+                    res.to_string()
+                } else {
+                    parts.join("\n")
+                }
+            }
+            Err(e) => format!("MCP error ({}): {}", exposed_name, e),
+        }
+    }
+}
+
+pub async fn test_server_once(srv: &McpServerConfig) -> Result<Vec<String>, String> {
+    let (_conn, raw_tools) = connect_and_list(srv).await?;
+    Ok(raw_tools
+        .into_iter()
+        .filter_map(|t| t["name"].as_str().map(|s| s.to_string()))
+        .collect())
+}
+
+async fn connect_and_list(srv: &McpServerConfig) -> Result<(TransportConn, Vec<Value>), String> {
+    let mut conn = if srv.transport == "http" {
+        if srv.url.trim().is_empty() {
+            return Err("URL is empty".to_string());
+        }
+        TransportConn::Http {
+            url: srv.url.trim().to_string(),
+            next_id: 1,
+        }
+    } else {
+        if srv.command.trim().is_empty() {
+            return Err("Command is empty".to_string());
+        }
+        let mut cmd = Command::new(srv.command.trim());
+        cmd.args(&srv.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        for (k, v) in &srv.env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("Spawn failed: {}", e))?;
+        let stdin = child.stdin.take().ok_or("No stdin")?;
+        let stdout = child.stdout.take().ok_or("No stdout")?;
+        TransportConn::Stdio(StdioConn {
+            _child: child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 1,
+        })
+    };
+
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        rpc_call(
+            &mut conn,
+            "initialize",
+            json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "miko-rust", "version": "1.0.0"}
+            }),
+        ),
+    )
+    .await
+    .map_err(|_| "Initialize timed out".to_string())??;
+
+    // Best-effort initialized notification for stdio
+    if let TransportConn::Stdio(ref mut sc) = conn {
+        let notif = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+        let _ = sc.stdin.write_all(format!("{}\n", notif).as_bytes()).await;
+        let _ = sc.stdin.flush().await;
+    }
+
+    let list_res = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        rpc_call(&mut conn, "tools/list", json!({})),
+    )
+    .await
+    .map_err(|_| "tools/list timed out".to_string())??;
+
+    let tools = list_res["tools"].as_array().cloned().unwrap_or_default();
+    Ok((conn, tools))
+}
+
+async fn rpc_call(conn: &mut TransportConn, method: &str, params: Value) -> Result<Value, String> {
+    match conn {
+        TransportConn::Stdio(sc) => {
+            let id = sc.next_id;
+            sc.next_id += 1;
+            let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+            sc.stdin
+                .write_all(format!("{}\n", req).as_bytes())
+                .await
+                .map_err(|e| e.to_string())?;
+            sc.stdin.flush().await.map_err(|e| e.to_string())?;
+
+            let mut line = String::new();
+            for _ in 0..30 {
+                line.clear();
+                let n = sc
+                    .stdout
+                    .read_line(&mut line)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if n == 0 {
+                    return Err("EOF from MCP server".to_string());
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+                    if val.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                        if let Some(err) = val.get("error") {
+                            return Err(err.to_string());
+                        }
+                        return Ok(val.get("result").cloned().unwrap_or(Value::Null));
+                    }
+                }
+            }
+            Err("No matching JSON-RPC response".to_string())
+        }
+        TransportConn::Http { url, next_id } => {
+            let id = *next_id;
+            *next_id += 1;
+            let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            let resp = reqwest::Client::new()
+                .post(url.as_str())
+                .json(&req)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if let Some(err) = val.get("error") {
+                return Err(err.to_string());
+            }
+            Ok(val.get("result").cloned().unwrap_or(Value::Null))
+        }
+    }
+}
+
+pub fn parse_mcp_config_json(raw_json: Option<String>) -> Result<Vec<McpServerConfig>, String> {
+    let text = match raw_json {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => {
+            let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string());
+            let p = PathBuf::from(home).join(".gemini").join("config").join("mcp_config.json");
+            std::fs::read_to_string(&p)
+                .map_err(|e| format!("Could not read {}: {}", p.display(), e))?
+        }
+    };
+    let val: Value = serde_json::from_str(&text).map_err(|e| format!("Invalid JSON: {}", e))?;
+    let servers = val["mcpServers"]
+        .as_object()
+        .ok_or_else(|| "Missing 'mcpServers' object".to_string())?;
+
+    let mut out = Vec::new();
+    for (name, cfg) in servers {
+        let disabled = cfg["disabled"].as_bool().unwrap_or(false);
+        let url = cfg["url"].as_str().unwrap_or("").to_string();
+        let command = cfg["command"].as_str().unwrap_or("").to_string();
+        let transport = if !url.is_empty() && command.is_empty() {
+            "http".to_string()
+        } else {
+            "stdio".to_string()
+        };
+        let args = cfg["args"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        let mut env = BTreeMap::new();
+        if let Some(obj) = cfg["env"].as_object() {
+            for (k, v) in obj {
+                if let Some(sv) = v.as_str() {
+                    env.insert(k.clone(), sv.to_string());
+                }
+            }
+        }
+        out.push(McpServerConfig {
+            name: name.clone(),
+            transport,
+            command,
+            args,
+            url,
+            env,
+            enabled: !disabled,
+            disabled_tools: vec![],
+        });
+    }
+    Ok(out)
+}

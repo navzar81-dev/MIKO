@@ -19,6 +19,16 @@ pub struct StoredFact {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditEntry {
+    pub id: i64,
+    pub tool_name: String,
+    pub args_summary: String,
+    pub execution_mode: String, // "autonomous" | "user_approved" | "user_denied" | "blocked"
+    pub outcome: String,
+    pub created_at: String,
+}
+
 pub struct MemoryStore {
     conn: Mutex<Connection>,
 }
@@ -36,6 +46,14 @@ impl MemoryStore {
             CREATE TABLE IF NOT EXISTS facts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 note TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tool_name TEXT NOT NULL,
+                args_summary TEXT NOT NULL,
+                execution_mode TEXT NOT NULL,
+                outcome TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );",
         )?;
@@ -187,6 +205,58 @@ impl MemoryStore {
             "No matching memories found.".to_string()
         } else {
             lines.join("\n")
+        }
+    }
+
+    pub fn log_audit(&self, tool_name: &str, args_summary: &str, execution_mode: &str, outcome: &str) {
+        let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        let args_clip: String = args_summary.chars().take(240).collect();
+        let out_clip: String = outcome.chars().take(240).collect();
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "INSERT INTO audit_log (tool_name, args_summary, execution_mode, outcome, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![tool_name, args_clip, execution_mode, out_clip, now],
+            );
+        }
+    }
+
+    pub fn list_audit(&self, mode_filter: &str, limit: usize) -> Vec<AuditEntry> {
+        let Ok(conn) = self.conn.lock() else {
+            return vec![];
+        };
+        let mf = mode_filter.trim();
+        let sql = if mf.is_empty() || mf == "all" {
+            "SELECT id, tool_name, args_summary, execution_mode, outcome, created_at FROM audit_log ORDER BY id DESC LIMIT ?1"
+        } else {
+            "SELECT id, tool_name, args_summary, execution_mode, outcome, created_at FROM audit_log WHERE execution_mode = ?2 ORDER BY id DESC LIMIT ?1"
+        };
+        let Ok(mut stmt) = conn.prepare(sql) else {
+            return vec![];
+        };
+        let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<AuditEntry> {
+            Ok(AuditEntry {
+                id: r.get(0)?,
+                tool_name: r.get(1)?,
+                args_summary: r.get(2)?,
+                execution_mode: r.get(3)?,
+                outcome: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        };
+        let mapped = if mf.is_empty() || mf == "all" {
+            stmt.query_map(params![limit as i64], map_row)
+        } else {
+            stmt.query_map(params![limit as i64, mf], map_row)
+        };
+        mapped
+            .ok()
+            .map(|iter| iter.filter_map(|x| x.ok()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_audit(&self) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute("DELETE FROM audit_log", []);
         }
     }
 }

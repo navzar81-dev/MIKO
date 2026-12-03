@@ -1,12 +1,14 @@
 mod config;
 mod llm;
+mod mcp;
 mod memory;
 mod skills;
 mod tools;
 mod voice;
 
-use config::{data_dir, load_config, save_config, LLMConfig, MikoConfig};
-use memory::{MemoryStore, StoredFact, StoredMessage};
+use config::{data_dir, load_config, save_config, LLMConfig, McpServerConfig, MikoConfig};
+use mcp::{McpManager, McpServerStatus};
+use memory::{AuditEntry, MemoryStore, StoredFact, StoredMessage};
 use serde::Serialize;
 use serde_json::{json, Value};
 use skills::{SkillInfo, SkillRegistry};
@@ -21,6 +23,7 @@ pub struct AppState {
     pub cfg: Mutex<MikoConfig>,
     pub memory: Arc<MemoryStore>,
     pub skills: Arc<Mutex<SkillRegistry>>,
+    pub mcp: Arc<McpManager>,
     pub voice: Arc<VoiceEngine>,
     pub history: Mutex<Vec<(String, String)>>,
     pub conv_running: std::sync::atomic::AtomicBool,
@@ -47,7 +50,7 @@ fn build_system_prompt(state: &AppState) -> String {
     let (skills_count, catalog) = state
         .skills
         .lock()
-        .map(|s| (s.skills.len(), s.catalog(80)))
+        .map(|s| (s.skills.len(), s.catalog(80, &cfg.disabled_skills)))
         .unwrap_or((0, String::new()));
 
     let lang = if cfg.voice.language.is_empty() {
@@ -90,21 +93,28 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         h.clone()
     };
 
-    let cfg_llm = state.cfg.lock().unwrap().llm.clone();
-    let cfg_voice = state.cfg.lock().unwrap().voice.clone();
+    let (cfg_llm, cfg_voice, cfg_perms) = {
+        let c = state.cfg.lock().unwrap();
+        (c.llm.clone(), c.voice.clone(), c.permissions.clone())
+    };
     let sys_prompt = build_system_prompt(&state);
-    let schemas = tools::tool_schemas();
+    let mut schemas = tools::tool_schemas();
+    schemas.extend(state.mcp.tool_schemas().await);
 
     let app_for_status = app.clone();
     let mem_clone = state.memory.clone();
     let skills_clone = state.skills.clone();
+    let mcp_clone = state.mcp.clone();
     let llm_for_tool = cfg_llm.clone();
+    let perms_for_tool = cfg_perms.clone();
 
     let exec_cb: llm::ToolExec<'_> = Box::new(move |name, args| {
         let m = mem_clone.clone();
         let s = skills_clone.clone();
+        let mc = mcp_clone.clone();
         let l = llm_for_tool.clone();
-        Box::pin(async move { tools::execute_tool(&name, args, l, m, s).await })
+        let p = perms_for_tool.clone();
+        Box::pin(async move { tools::execute_tool(&name, args, l, p, m, s, mc).await })
     });
 
     let status_cb: llm::StatusCb<'_> = Box::new(move |kind, info| {
@@ -220,6 +230,93 @@ fn get_skills(state: tauri::State<'_, Arc<AppState>>) -> Vec<SkillInfo> {
         .lock()
         .map(|s| s.skills.values().cloned().collect())
         .unwrap_or_default()
+}
+
+#[tauri::command]
+fn read_skill_content(state: tauri::State<'_, Arc<AppState>>, name: String) -> String {
+    state
+        .skills
+        .lock()
+        .map(|s| s.load_skill(&name))
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn add_custom_skill(
+    state: tauri::State<'_, Arc<AppState>>,
+    name: String,
+    description: String,
+    content: String,
+) -> Result<String, String> {
+    let slug = skills::save_custom_skill(&name, &description, &content)?;
+    let bundled = PathBuf::from("bundled_skills");
+    if let Ok(mut guard) = state.skills.lock() {
+        *guard = SkillRegistry::load(vec![bundled]);
+    }
+    Ok(slug)
+}
+
+#[tauri::command]
+fn remove_custom_skill(state: tauri::State<'_, Arc<AppState>>, name: String) -> Result<(), String> {
+    skills::delete_custom_skill(&name)?;
+    let bundled = PathBuf::from("bundled_skills");
+    if let Ok(mut guard) = state.skills.lock() {
+        *guard = SkillRegistry::load(vec![bundled]);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_audit_log(state: tauri::State<'_, Arc<AppState>>, mode_filter: String) -> Vec<AuditEntry> {
+    state.memory.list_audit(&mode_filter, 120)
+}
+
+#[tauri::command]
+fn clear_audit_log(state: tauri::State<'_, Arc<AppState>>) {
+    state.memory.clear_audit();
+}
+
+#[tauri::command]
+async fn get_mcp_status(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<McpServerStatus>, ()> {
+    Ok(state.mcp.get_statuses().await)
+}
+
+#[tauri::command]
+async fn reload_mcp(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<McpServerStatus>, ()> {
+    let servers = state.cfg.lock().unwrap().mcp_servers.clone();
+    state.mcp.reload(&servers).await;
+    Ok(state.mcp.get_statuses().await)
+}
+
+#[tauri::command]
+async fn test_mcp_server(server: McpServerConfig) -> Value {
+    match mcp::test_server_once(&server).await {
+        Ok(tools) => json!({"ok": true, "tools": tools}),
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+#[tauri::command]
+async fn import_mcp_json(
+    state: tauri::State<'_, Arc<AppState>>,
+    raw_json: Option<String>,
+) -> Result<Value, String> {
+    let imported = mcp::parse_mcp_config_json(raw_json)?;
+    let count = imported.len();
+    let servers = {
+        let mut cfg = state.cfg.lock().unwrap();
+        for srv in imported {
+            if let Some(existing) = cfg.mcp_servers.iter_mut().find(|s| s.name == srv.name) {
+                *existing = srv;
+            } else {
+                cfg.mcp_servers.push(srv);
+            }
+        }
+        save_config(&cfg);
+        cfg.mcp_servers.clone()
+    };
+    state.mcp.reload(&servers).await;
+    Ok(json!({"ok": true, "count": count}))
 }
 
 #[tauri::command]
@@ -426,12 +523,15 @@ pub fn run() {
 
     let bundled = PathBuf::from("bundled_skills");
     let skills = Arc::new(Mutex::new(SkillRegistry::load(vec![bundled])));
+    let mcp = Arc::new(McpManager::new());
     let voice = Arc::new(VoiceEngine::new());
+    let initial_mcp_servers = cfg.mcp_servers.clone();
 
     let state = Arc::new(AppState {
         cfg: Mutex::new(cfg),
         memory,
         skills,
+        mcp: mcp.clone(),
         voice,
         history: Mutex::new(recent),
         conv_running: std::sync::atomic::AtomicBool::new(false),
@@ -464,6 +564,12 @@ pub fn run() {
             let handle = app.handle().clone();
             let _ = app.global_shortcut().on_shortcut(shortcut, move |_app, _sc, _ev| {
                 let _ = handle.emit("miko-event", json!({"event": "toggle_hotkey", "data": {}}));
+            });
+
+            // Connect enabled MCP servers in background
+            let mcp_boot = mcp.clone();
+            tauri::async_runtime::spawn(async move {
+                mcp_boot.reload(&initial_mcp_servers).await;
             });
 
             // Background wake-word loop
@@ -518,6 +624,15 @@ pub fn run() {
             add_memory,
             delete_memory,
             get_skills,
+            read_skill_content,
+            add_custom_skill,
+            remove_custom_skill,
+            get_audit_log,
+            clear_audit_log,
+            get_mcp_status,
+            reload_mcp,
+            test_mcp_server,
+            import_mcp_json,
             test_connection,
             detect_ollama,
             calibrate_mic,
@@ -550,5 +665,27 @@ mod tests {
     #[test]
     fn test_clean_speech() {
         assert_eq!(voice::clean_text_for_speech("Hi 😊 **MIKO**!"), "Hi MIKO!");
+    }
+
+    #[test]
+    fn test_permissions_and_paths() {
+        let mut p = config::PermissionsConfig::default();
+        assert_eq!(tools::resolve_policy("read_file", &p), "allow");
+        assert_eq!(tools::resolve_policy("run_powershell", &p), "ask");
+        assert_eq!(tools::resolve_policy("mcp_github_create_issue", &p), "ask");
+        p.approval_mode = "ask_always".to_string();
+        assert_eq!(tools::resolve_policy("read_file", &p), "ask");
+        p.allowed_paths = vec![r"C:\Projects".to_string()];
+        assert!(tools::is_path_allowed(r"C:\Projects\app\main.rs", &p.allowed_paths));
+        assert!(!tools::is_path_allowed(r"C:\Windows\System32", &p.allowed_paths));
+    }
+
+    #[test]
+    fn test_mcp_config_import() {
+        let raw = r#"{"mcpServers":{"github":{"command":"npx","args":["-y","@modelcontextprotocol/server-github"],"env":{"GITHUB_TOKEN":"x"}}}}"#;
+        let parsed = mcp::parse_mcp_config_json(Some(raw.to_string())).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "github");
+        assert_eq!(parsed[0].transport, "stdio");
     }
 }
