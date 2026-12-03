@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title></title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="root" class="state-idle">
+    <!-- 3D Glossy Two-Eyes Notch Pill -->
+    <div id="notch-pill" title="Drag to move · Click or press Ctrl+Space to open MIKO">
+      <div class="eyes-wrap">
+        <div class="eye left-eye"></div>
+        <div class="eye right-eye"></div>
+      </div>
+      <button id="btn-pill-close" title="Exit MIKO">×</button>
+    </div>
+
+    <!-- Expandable Command Drawer -->
+    <div id="drawer" class="hidden">
+      <div class="drawer-header">
+        <div class="brand">
+          <span class="dot"></span>
+          <strong>MIKO</strong>
+          <span id="model-badge" class="badge">connecting...</span>
+        </div>
+        <div class="header-actions">
+          <button id="btn-dashboard" title="Open MIKO Dashboard">⊞</button>
+          <button id="btn-theme-toggle" title="Toggle Dark / Light mode">🌙</button>
+          <button id="btn-tts-toggle" class="active" title="Toggle voice replies (ON)">🔊</button>
+          <button id="btn-clear" title="Clear conversation">Clear</button>
+          <button id="btn-settings" title="Settings">⚙</button>
+          <button id="btn-collapse" title="Collapse">▲</button>
+        </div>
+      </div>
+
+      <!-- Main Chat View -->
+      <div id="chat-view">
+        <div id="messages">
+          <div class="msg assistant">
+            Hi! Say <strong>"Hey Miko"</strong>, <strong>"Miko Wake Up"</strong>, or <strong>"Wake Up Buddy"</strong>—or type an instruction below.
+          </div>
+        </div>
+        <div id="tool-status" class="hidden"></div>
+        <div class="input-row">
+          <button id="btn-mic" title="Voice command">🎤</button>
+          <input id="prompt-input" type="text" placeholder="Ask MIKO anything..." autocomplete="off" />
+          <button id="btn-send">Send</button>
+        </div>
+      </div>
+
+      <!-- Settings View -->
+      <div id="settings-view" class="hidden">
+        <div class="settings-grid">
+          <label>
+            Provider
+            <select id="cfg-provider">
+              <option value="gemini">Gemini</option>
+              <option value="openai">OpenAI</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="ollama">Ollama (Local)</option>
+              <option value="custom">Custom OpenAI-Compatible</option>
+            </select>
+          </label>
+          <label>
+            Model
+            <input id="cfg-model" type="text" placeholder="gemini-2.5-flash / llama3.2 / gpt-4o" />
+          </label>
+          <label class="full">
+            API Key (leave blank for Ollama/local or env var)
+            <input id="cfg-apikey" type="password" placeholder="sk-... / AIza..." />
+          </label>
+          <label class="full">
+            Base URL (optional, e.g. http://localhost:11434/v1)
+            <input id="cfg-baseurl" type="text" placeholder="Auto-selected by provider" />
+          </label>
+          <label class="full">
+            Wake Phrases (comma-separated)
+            <input id="cfg-wake-phrases" type="text" />
+          </label>
+          <label>
+            Notch Y-Offset (px)
+            <input id="cfg-y-offset" type="number" min="0" max="120" value="6" />
+          </label>
+          <label>
+            Voice Language
+            <select id="cfg-language">
+              <option value="en-US">English (US)</option>
+              <option value="hi-IN">Hindi (hi-IN)</option>
+              <option value="ar-AE">Arabic (ar-AE)</option>
+              <option value="es-ES">Spanish (es-ES)</option>
+              <option value="fr-FR">French (fr-FR)</option>
+              <option value="de-DE">German (de-DE)</option>
+              <option value="ja-JP">Japanese (ja-JP)</option>
+            </select>
+          </label>
+          <label>
+            Voice Model
+            <div style="display:flex;gap:4px;">
+              <select id="cfg-tts-voice" style="flex:1;">
+                <option value="en-US-JennyNeural">Jenny (US · Energetic)</option>
+                <option value="en-US-AnaNeural">Ana (US · Extra Bubbly)</option>
+                <option value="en-US-AvaNeural">Ava (US · Warm)</option>
+                <option value="en-US-AriaNeural">Aria (US · Natural)</option>
+                <option value="en-GB-SoniaNeural">Sonia (UK · British)</option>
+                <option value="en-AU-NatashaNeural">Natasha (AU · Australian)</option>
+                <option value="en-US-GuyNeural">Guy (US · Male)</option>
+                <option value="en-US-AndrewNeural">Andrew (US · Warm Male)</option>
+              </select>
+              <button id="btn-test-voice" type="button" title="Preview selected voice">▶</button>
+            </div>
+          </label>
+          <label class="checkbox-row">
+            <input id="cfg-tts" type="checkbox" checked />
+            Speak Replies (TTS)
+          </label>
+          <label class="checkbox-row">
+            <input id="cfg-wake-enabled" type="checkbox" checked />
+            Wake Word Listener
+          </label>
+          <label class="checkbox-row">
+            <input id="cfg-barge-in" type="checkbox" />
+            Voice Barge-In (Headphones)
+          </label>
+        </div>
+        <div class="settings-footer">
+          <div>
+            <button id="btn-quit" class="danger">Quit MIKO</button>
+            <button id="btn-snap" title="Snap MIKO back below the camera notch">Snap to Notch</button>
+            <button id="btn-open-setup" title="Open First-Run Setup Wizard">Setup Wizard</button>
+          </div>
+          <div>
+            <button id="btn-cancel-settings">Back</button>
+            <button id="btn-save-settings" class="primary">Save</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Modern 3-Step Setup Wizard -->
+      <div id="setup-view" class="hidden">
+        <div class="setup-stepper">
+          <span class="step-pill active" data-step="1">1. Brain</span>
+          <span class="step-pill" data-step="2">2. Voice &amp; Mic</span>
+          <span class="step-pill" data-step="3">3. Ready</span>
+        </div>
+
+        <!-- Step 1: AI Brain -->
+        <div class="setup-step" data-step="1">
+          <div class="setup-title">Choose MIKO's AI Brain</div>
+          <div class="provider-cards" id="setup-provider-cards">
+            <button type="button" class="p-card active" data-provider="gemini">Gemini</button>
+            <button type="button" class="p-card" data-provider="openai">OpenAI</button>
+            <button type="button" class="p-card" data-provider="anthropic">Anthropic</button>
+            <button type="button" class="p-card" data-provider="ollama">Ollama</button>
+            <button type="button" class="p-card" data-provider="custom">Custom</button>
+          </div>
+          <div class="setup-fields">
+            <input id="setup-model" type="text" placeholder="Model (e.g. gemini-2.5-flash)" />
+            <input id="setup-apikey" type="password" placeholder="API Key (not needed for Ollama)" />
+            <input id="setup-baseurl" type="text" class="hidden" placeholder="Base URL (e.g. http://localhost:11434/v1)" />
+          </div>
+          <div id="setup-ollama-hint" class="setup-status hidden"></div>
+          <div class="setup-row">
+            <button id="btn-setup-test" type="button">Test Connection</button>
+            <span id="setup-conn-status" class="setup-status"></span>
+          </div>
+          <div class="setup-nav">
+            <button id="btn-setup-skip" type="button">Skip</button>
+            <button id="btn-setup-next-1" type="button" class="primary">Next →</button>
+          </div>
+        </div>
+
+        <!-- Step 2: Voice & Auto-Mic -->
+        <div class="setup-step hidden" data-step="2">
+          <div class="setup-title">Voice &amp; Auto-Mic Calibration</div>
+          <div class="setup-row">
+            <button id="btn-setup-calibrate" type="button" class="primary">🎤 Auto-Calibrate Mic (1s)</button>
+            <span id="setup-mic-status" class="setup-status">Click to detect mic</span>
+          </div>
+          <div class="setup-fields">
+            <div style="display:flex;gap:6px;">
+              <select id="setup-voice" style="flex:1;">
+                <option value="en-US-JennyNeural">Jenny (US · Energetic)</option>
+                <option value="en-US-AnaNeural">Ana (US · Extra Bubbly)</option>
+                <option value="en-US-AvaNeural">Ava (US · Warm)</option>
+                <option value="en-US-AriaNeural">Aria (US · Natural)</option>
+                <option value="en-GB-SoniaNeural">Sonia (UK · British)</option>
+                <option value="en-AU-NatashaNeural">Natasha (AU · Australian)</option>
+                <option value="en-US-GuyNeural">Guy (US · Male)</option>
+                <option value="en-US-AndrewNeural">Andrew (US · Warm Male)</option>
+              </select>
+              <button id="btn-setup-preview-voice" type="button">▶</button>
+            </div>
+            <input id="setup-wake-phrases" type="text" placeholder="hey miko, miko wake up, wake up buddy" />
+          </div>
+          <div class="setup-nav">
+            <button id="btn-setup-back-2" type="button">← Back</button>
+            <button id="btn-setup-next-2" type="button" class="primary">Next →</button>
+          </div>
+        </div>
+
+        <!-- Step 3: Position & Finish -->
+        <div class="setup-step hidden" data-step="3">
+          <div class="setup-title">Position &amp; Launch</div>
+          <div class="setup-summary" id="setup-summary"></div>
+          <div class="setup-row" style="margin-top:8px;">
+            <label style="font-size:11.5px;color:#cbd5e1;">Notch Y-Offset (px):
+              <input id="setup-y-offset" type="number" min="0" max="120" value="6" style="width:64px;margin-left:6px;" />
+            </label>
+            <button id="btn-setup-snap" type="button">Snap to Notch</button>
+          </div>
+          <div class="setup-nav">
+            <button id="btn-setup-back-3" type="button">← Back</button>
+            <button id="btn-setup-finish" type="button" class="primary">Finish &amp; Launch MIKO</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

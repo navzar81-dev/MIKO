@@ -1,0 +1,35 @@
+[package]
+name = "miko-rust"
+version = "1.0.0"
+description = "MIKO - Pure Rust floating notch AI assistant"
+authors = ["MIKO Contributors"]
+edition = "2021"
+
+[lib]
+name = "miko_rust_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = "0.4"
+sysinfo = "0.33"
+arboard = "3"
+xcap = "0.3"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+cpal = "0.15"
+hound = "3.5"
+rodio = "0.20"
+tts = "0.26"
+msedge-tts = "0.4"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }

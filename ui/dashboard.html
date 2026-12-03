@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MIKO Dashboard</title>
+  <link rel="stylesheet" href="dashboard.css" />
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sb-brand">
+        <span class="sb-dot"></span>
+        <span>MIKO</span>
+      </div>
+      <nav class="sb-nav">
+        <button class="nav-item active" data-tab="overview">Overview</button>
+        <button class="nav-item" data-tab="history">Conversation History</button>
+        <button class="nav-item" data-tab="memory">Persistent Memory</button>
+        <button class="nav-item" data-tab="skills">Skills &amp; MCP</button>
+        <button class="nav-item" data-tab="reminders">Reminders</button>
+      </nav>
+      <div class="sb-footer">
+        <button id="dash-theme-btn" class="theme-btn">🌙 Dark Mode</button>
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- Overview -->
+      <section id="tab-overview" class="tab-panel">
+        <h1>Overview</h1>
+        <div class="cards-grid" id="overview-cards"></div>
+      </section>
+
+      <!-- History -->
+      <section id="tab-history" class="tab-panel hidden">
+        <div class="panel-head">
+          <h1>Conversation History</h1>
+          <div class="row">
+            <input id="history-search" type="text" placeholder="Search messages..." />
+            <button id="btn-clear-history" class="danger">Clear All</button>
+          </div>
+        </div>
+        <div id="history-list" class="list-stack"></div>
+      </section>
+
+      <!-- Memory -->
+      <section id="tab-memory" class="tab-panel hidden">
+        <div class="panel-head">
+          <h1>Persistent Memory</h1>
+        </div>
+        <div class="row" style="margin-bottom: 14px;">
+          <input id="new-fact-input" type="text" placeholder="Add a fact or preference for MIKO to remember..." style="flex:1;" />
+          <button id="btn-add-fact" class="primary">Remember</button>
+        </div>
+        <div id="memory-list" class="list-stack"></div>
+      </section>
+
+      <!-- Skills & MCP -->
+      <section id="tab-skills" class="tab-panel hidden">
+        <div class="panel-head">
+          <h1>Skills &amp; MCP</h1>
+          <input id="skills-search" type="text" placeholder="Filter skills..." />
+        </div>
+        <div id="mcp-summary" class="card" style="margin-bottom: 14px;"></div>
+        <div id="skills-list" class="list-stack"></div>
+      </section>
+
+      <!-- Reminders -->
+      <section id="tab-reminders" class="tab-panel hidden">
+        <h1>Scheduled Reminders</h1>
+        <div id="reminders-list" class="list-stack"></div>
+      </section>
+    </main>
+  </div>
+  <script src="dashboard.js"></script>
+</body>
+</html>

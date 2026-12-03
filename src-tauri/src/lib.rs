@@ -1,0 +1,554 @@
+mod config;
+mod llm;
+mod memory;
+mod skills;
+mod tools;
+mod voice;
+
+use config::{data_dir, load_config, save_config, LLMConfig, MikoConfig};
+use memory::{MemoryStore, StoredFact, StoredMessage};
+use serde::Serialize;
+use serde_json::{json, Value};
+use skills::{SkillInfo, SkillRegistry};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WindowEvent};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
+use voice::{match_wake_phrase, normalize_phrase, VoiceEngine};
+
+pub struct AppState {
+    pub cfg: Mutex<MikoConfig>,
+    pub memory: Arc<MemoryStore>,
+    pub skills: Arc<Mutex<SkillRegistry>>,
+    pub voice: Arc<VoiceEngine>,
+    pub history: Mutex<Vec<(String, String)>>,
+    pub conv_running: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Serialize)]
+struct StatusPayload {
+    provider: String,
+    model: String,
+    skills_count: usize,
+    voice_available: bool,
+    wake_phrases: Vec<String>,
+}
+
+fn build_system_prompt(state: &AppState) -> String {
+    let cfg = state.cfg.lock().unwrap().clone();
+    let facts: Vec<String> = state
+        .memory
+        .list_facts()
+        .into_iter()
+        .take(20)
+        .map(|f| format!("- {}", f.note))
+        .collect();
+    let (skills_count, catalog) = state
+        .skills
+        .lock()
+        .map(|s| (s.skills.len(), s.catalog(80)))
+        .unwrap_or((0, String::new()));
+
+    let lang = if cfg.voice.language.is_empty() {
+        "en-US".to_string()
+    } else {
+        cfg.voice.language.clone()
+    };
+    let lang_rule = if lang == "en-US" {
+        "Always respond in clear English unless the user explicitly asks you to use another language.".to_string()
+    } else {
+        format!("Respond in {} by default, unless asked otherwise.", lang)
+    };
+
+    format!(
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
+        cfg.assistant_name,
+        cfg.voice.wake_phrases.join(", "),
+        lang_rule,
+        facts.join("\n"),
+        skills_count,
+        catalog,
+        lang_rule
+    )
+}
+
+async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, speak_reply: bool) {
+    let clean = text.trim().to_string();
+    if clean.is_empty() {
+        return;
+    }
+    let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "thinking"}}));
+    state.memory.add_message("user", &clean);
+    let history_snapshot = {
+        let mut h = state.history.lock().unwrap();
+        h.push(("user".to_string(), clean));
+        if h.len() > 16 {
+            let drain_len = h.len() - 16;
+            h.drain(0..drain_len);
+        }
+        h.clone()
+    };
+
+    let cfg_llm = state.cfg.lock().unwrap().llm.clone();
+    let cfg_voice = state.cfg.lock().unwrap().voice.clone();
+    let sys_prompt = build_system_prompt(&state);
+    let schemas = tools::tool_schemas();
+
+    let app_for_status = app.clone();
+    let mem_clone = state.memory.clone();
+    let skills_clone = state.skills.clone();
+    let llm_for_tool = cfg_llm.clone();
+
+    let exec_cb: llm::ToolExec<'_> = Box::new(move |name, args| {
+        let m = mem_clone.clone();
+        let s = skills_clone.clone();
+        let l = llm_for_tool.clone();
+        Box::pin(async move { tools::execute_tool(&name, args, l, m, s).await })
+    });
+
+    let status_cb: llm::StatusCb<'_> = Box::new(move |kind, info| {
+        let a = app_for_status.clone();
+        Box::pin(async move {
+            if kind == "tool_call" {
+                let _ = a.emit("miko-event", json!({"event": "state", "data": {"state": "acting"}}));
+            }
+            let _ = a.emit("miko-event", json!({"event": kind, "data": info}));
+        })
+    });
+
+    match llm::run_agent_turn(&cfg_llm, &sys_prompt, &history_snapshot, &schemas, exec_cb, status_cb).await {
+        Ok(reply) => {
+            state.memory.add_message("assistant", &reply);
+            {
+                let mut h = state.history.lock().unwrap();
+                h.push(("assistant".to_string(), reply.clone()));
+                if h.len() > 16 {
+                    let drain_len = h.len() - 16;
+                    h.drain(0..drain_len);
+                }
+            }
+            let next_state = if speak_reply { "speaking" } else { "idle" };
+            let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": next_state}}));
+            let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": reply}}));
+            if speak_reply {
+                let v = state.voice.clone();
+                let vc = cfg_voice.clone();
+                let r = reply.clone();
+                let _ = tokio::task::spawn_blocking(move || v.speak_blocking(&r, &vc)).await;
+            }
+        }
+        Err(err) => {
+            let _ = app.emit("miko-event", json!({"event": "error", "data": {"message": err}}));
+        }
+    }
+    let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+}
+
+#[tauri::command]
+fn get_status(state: tauri::State<'_, Arc<AppState>>) -> StatusPayload {
+    let cfg = state.cfg.lock().unwrap();
+    let skills_count = state.skills.lock().map(|s| s.skills.len()).unwrap_or(0);
+    StatusPayload {
+        provider: cfg.llm.provider.clone(),
+        model: cfg.llm.model.clone(),
+        skills_count,
+        voice_available: true,
+        wake_phrases: cfg.voice.wake_phrases.clone(),
+    }
+}
+
+#[tauri::command]
+fn get_config(state: tauri::State<'_, Arc<AppState>>) -> MikoConfig {
+    state.cfg.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn update_config(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, payload: MikoConfig) {
+    let mut guard = state.cfg.lock().unwrap();
+    if guard.voice.language != payload.voice.language {
+        state.history.lock().unwrap().clear();
+    }
+    *guard = payload.clone();
+    save_config(&payload);
+    let _ = app.emit("miko-event", json!({"event": "config_updated", "data": payload}));
+}
+
+#[tauri::command]
+fn send_prompt(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, text: String, speak: bool) {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        process_prompt(app, st, text, speak).await;
+    });
+}
+
+#[tauri::command]
+fn stop_speaking(state: tauri::State<'_, Arc<AppState>>) {
+    state.voice.stop_speaking();
+}
+
+#[tauri::command]
+fn clear_history(state: tauri::State<'_, Arc<AppState>>) {
+    state.history.lock().unwrap().clear();
+    state.memory.clear_messages();
+}
+
+#[tauri::command]
+fn get_history(state: tauri::State<'_, Arc<AppState>>, query: String) -> Vec<StoredMessage> {
+    state.memory.list_messages(&query, 100)
+}
+
+#[tauri::command]
+fn get_memory(state: tauri::State<'_, Arc<AppState>>) -> Vec<StoredFact> {
+    state.memory.list_facts()
+}
+
+#[tauri::command]
+fn add_memory(state: tauri::State<'_, Arc<AppState>>, note: String) -> i64 {
+    state.memory.add_fact(&note)
+}
+
+#[tauri::command]
+fn delete_memory(state: tauri::State<'_, Arc<AppState>>, id: i64) {
+    state.memory.delete_fact(id);
+}
+
+#[tauri::command]
+fn get_skills(state: tauri::State<'_, Arc<AppState>>) -> Vec<SkillInfo> {
+    state
+        .skills
+        .lock()
+        .map(|s| s.skills.values().cloned().collect())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn test_connection(payload: LLMConfig) -> Value {
+    let exec_cb: llm::ToolExec<'_> = Box::new(|_, _| Box::pin(async { String::new() }));
+    let status_cb: llm::StatusCb<'_> = Box::new(|_, _| Box::pin(async {}));
+    match llm::run_agent_turn(
+        &payload,
+        "Reply with only: Connected.",
+        &[("user".to_string(), "ping".to_string())],
+        &[],
+        exec_cb,
+        status_cb,
+    )
+    .await
+    {
+        Ok(r) => json!({"ok": true, "reply": r}),
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+#[tauri::command]
+async fn detect_ollama() -> Value {
+    if let Ok(r) = reqwest::Client::new()
+        .get("http://localhost:11434/api/tags")
+        .send()
+        .await
+    {
+        if let Ok(val) = r.json::<Value>().await {
+            let models: Vec<String> = val["models"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            return json!({"ok": true, "models": models});
+        }
+    }
+    json!({"ok": false, "models": []})
+}
+
+#[tauri::command]
+fn calibrate_mic(state: tauri::State<'_, Arc<AppState>>) -> Value {
+    match state.voice.calibrate_mic() {
+        Ok((dev, rms, thresh)) => {
+            let mut cfg = state.cfg.lock().unwrap();
+            cfg.voice.mic_energy_threshold = thresh;
+            save_config(&cfg);
+            json!({"ok": true, "device": dev, "ambient_rms": rms, "recommended_threshold": thresh})
+        }
+        Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+#[tauri::command]
+fn test_voice(state: tauri::State<'_, Arc<AppState>>, tts_voice: Option<String>) {
+    let v = state.voice.clone();
+    let mut vc = state.cfg.lock().unwrap().voice.clone();
+    if let Some(chosen) = tts_voice {
+        if !chosen.trim().is_empty() {
+            vc.tts_voice = chosen;
+        }
+    }
+    vc.tts_enabled = true;
+    std::thread::spawn(move || {
+        v.speak_blocking("Hi! This is how I sound as MIKO.", &vc);
+    });
+}
+
+#[tauri::command]
+fn toggle_conversation(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    if state.voice.is_speaking.load(Ordering::SeqCst) {
+        state.voice.stop_speaking();
+        return;
+    }
+    if state.voice.in_conversation.load(Ordering::SeqCst) {
+        state.voice.in_conversation.store(false, Ordering::SeqCst);
+        let _ = app.emit("miko-event", json!({"event": "conversation_mode", "data": {"active": false}}));
+        let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+        return;
+    }
+    start_conv_task(app, state.inner().clone(), String::new());
+}
+
+fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: String) {
+    if state.conv_running.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    state.voice.in_conversation.store(true, Ordering::SeqCst);
+    let _ = app.emit("miko-event", json!({"event": "conversation_mode", "data": {"active": true}}));
+
+    tauri::async_runtime::spawn(async move {
+        if !initial_remainder.trim().is_empty() {
+            let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": initial_remainder}}));
+            process_prompt(app.clone(), state.clone(), initial_remainder, true).await;
+        }
+        while state.voice.in_conversation.load(Ordering::SeqCst) {
+            let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
+            let (thresh, lang, llm_cfg, voice_cfg) = {
+                let c = state.cfg.lock().unwrap();
+                (c.voice.mic_energy_threshold, c.voice.language.clone(), c.llm.clone(), c.voice.clone())
+            };
+            let v = state.voice.clone();
+            let pcm = tokio::task::spawn_blocking(move || v.listen_utterance(8, thresh))
+                .await
+                .unwrap_or_default();
+            if !state.voice.in_conversation.load(Ordering::SeqCst) {
+                break;
+            }
+            let cmd = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
+            if cmd.is_empty() {
+                continue;
+            }
+            let norm = normalize_phrase(&cmd);
+            if ["stop listening", "go to sleep", "bye miko", "sleep miko"]
+                .iter()
+                .any(|sp| norm.contains(sp))
+            {
+                let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": cmd}}));
+                let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "speaking"}}));
+                let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": "Okay, I'll be here if you need me."}}));
+                let v2 = state.voice.clone();
+                let _ = tokio::task::spawn_blocking(move || v2.speak_blocking("Okay, I'll be here if you need me.", &voice_cfg)).await;
+                break;
+            }
+            let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": cmd}}));
+            process_prompt(app.clone(), state.clone(), cmd, true).await;
+        }
+        state.voice.in_conversation.store(false, Ordering::SeqCst);
+        state.conv_running.store(false, Ordering::SeqCst);
+        let _ = app.emit("miko-event", json!({"event": "conversation_mode", "data": {"active": false}}));
+        let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+    });
+}
+
+#[tauri::command]
+fn set_expanded(app: AppHandle, expanded: bool) {
+    if let Some(win) = app.get_webview_window("main") {
+        let (w, h) = if expanded { (460.0, 398.0) } else { (124.0, 64.0) };
+        if let (Ok(pos), Ok(size), Ok(sf)) = (win.outer_position(), win.outer_size(), win.scale_factor()) {
+            let cur_w = size.width as f64 / sf;
+            let cur_x = pos.x as f64 / sf;
+            let cur_y = pos.y as f64 / sf;
+            let new_x = (cur_x + cur_w / 2.0 - w / 2.0).max(0.0);
+            let _ = win.set_size(LogicalSize::new(w, h));
+            let _ = win.set_position(LogicalPosition::new(new_x, cur_y));
+        } else {
+            let _ = win.set_size(LogicalSize::new(w, h));
+        }
+    }
+}
+
+#[tauri::command]
+fn snap_to_notch(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    let y_off = state.cfg.lock().unwrap().ui.notch_y_offset as f64;
+    if let Some(win) = app.get_webview_window("main") {
+        if let (Ok(Some(mon)), Ok(size), Ok(sf)) = (win.current_monitor(), win.outer_size(), win.scale_factor()) {
+            let mon_w = mon.size().width as f64 / sf;
+            let win_w = size.width as f64 / sf;
+            let x = (mon_w - win_w) / 2.0;
+            let _ = win.set_position(LogicalPosition::new(x, y_off));
+        }
+    }
+}
+
+#[tauri::command]
+fn move_by(app: AppHandle, dx: f64, dy: f64) {
+    if let Some(win) = app.get_webview_window("main") {
+        if let (Ok(pos), Ok(sf)) = (win.outer_position(), win.scale_factor()) {
+            let nx = pos.x as f64 / sf + dx;
+            let ny = pos.y as f64 / sf + dy;
+            let _ = win.set_position(LogicalPosition::new(nx, ny));
+        }
+    }
+}
+
+#[tauri::command]
+fn open_dashboard(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("dashboard") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+fn set_theme(app: AppHandle, mode: String) {
+    let _ = app.emit("miko-event", json!({"event": "theme_changed", "data": mode}));
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let cfg = load_config();
+    let db_path = data_dir().join("miko_memory.db");
+    let memory = Arc::new(MemoryStore::open(db_path).expect("Failed to open SQLite DB"));
+    let recent = memory.get_recent(16);
+
+    let bundled = PathBuf::from("bundled_skills");
+    let skills = Arc::new(Mutex::new(SkillRegistry::load(vec![bundled])));
+    let voice = Arc::new(VoiceEngine::new());
+
+    let state = Arc::new(AppState {
+        cfg: Mutex::new(cfg),
+        memory,
+        skills,
+        voice,
+        history: Mutex::new(recent),
+        conv_running: std::sync::atomic::AtomicBool::new(false),
+    });
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(state.clone())
+        .on_window_event(|window, event| {
+            if window.label() == "dashboard" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
+        .setup(move |app| {
+            // Position main pill below notch
+            if let Some(win) = app.get_webview_window("main") {
+                let y_off = state.cfg.lock().unwrap().ui.notch_y_offset as f64;
+                if let Ok(Some(mon)) = win.current_monitor() {
+                    let sf = win.scale_factor().unwrap_or(1.0);
+                    let mon_w = mon.size().width as f64 / sf;
+                    let _ = win.set_position(LogicalPosition::new((mon_w - 124.0) / 2.0, y_off));
+                }
+            }
+
+            // Global Ctrl+Space toggle
+            let shortcut = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
+            let handle = app.handle().clone();
+            let _ = app.global_shortcut().on_shortcut(shortcut, move |_app, _sc, _ev| {
+                let _ = handle.emit("miko-event", json!({"event": "toggle_hotkey", "data": {}}));
+            });
+
+            // Background wake-word loop
+            let app_wake = app.handle().clone();
+            let st_wake = state.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let (wake_on, in_conv, speaking, thresh, wake_phrases, llm_cfg) = {
+                        let c = st_wake.cfg.lock().unwrap();
+                        (
+                            c.voice.wake_enabled,
+                            st_wake.voice.in_conversation.load(Ordering::SeqCst),
+                            st_wake.voice.is_speaking.load(Ordering::SeqCst),
+                            c.voice.mic_energy_threshold,
+                            c.voice.wake_phrases.clone(),
+                            c.llm.clone(),
+                        )
+                    };
+                    if !wake_on || in_conv || speaking {
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        continue;
+                    }
+                    let v = st_wake.voice.clone();
+                    let pcm = tokio::task::spawn_blocking(move || v.listen_utterance(10, thresh))
+                        .await
+                        .unwrap_or_default();
+                    if pcm.is_empty() {
+                        continue;
+                    }
+                    let txt = voice::transcribe_pcm_16k(&pcm, "en-US", &llm_cfg).await;
+                    if !txt.is_empty() {
+                        let (matched, rem) = match_wake_phrase(&txt, &wake_phrases);
+                        if matched {
+                            let _ = app_wake.emit("miko-event", json!({"event": "wake", "data": {"remainder": rem}}));
+                            start_conv_task(app_wake.clone(), st_wake.clone(), rem);
+                        }
+                    }
+                }
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_status,
+            get_config,
+            update_config,
+            send_prompt,
+            stop_speaking,
+            clear_history,
+            get_history,
+            get_memory,
+            add_memory,
+            delete_memory,
+            get_skills,
+            test_connection,
+            detect_ollama,
+            calibrate_mic,
+            test_voice,
+            toggle_conversation,
+            set_expanded,
+            snap_to_notch,
+            move_by,
+            open_dashboard,
+            set_theme,
+            quit_app,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wake_matching() {
+        let phrases = vec!["hey miko".to_string(), "miko wake up".to_string()];
+        assert!(match_wake_phrase("Hey Miko", &phrases).0);
+        assert!(match_wake_phrase("himiko", &phrases).0);
+        assert!(match_wake_phrase("हिमिको", &phrases).0);
+        assert!(!match_wake_phrase("random noise", &phrases).0);
+    }
+
+    #[test]
+    fn test_clean_speech() {
+        assert_eq!(voice::clean_text_for_speech("Hi 😊 **MIKO**!"), "Hi MIKO!");
+    }
+}
