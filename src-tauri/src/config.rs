@@ -22,7 +22,7 @@ impl Default for LLMConfig {
             api_key: std::env::var("GEMINI_API_KEY").unwrap_or_default(),
             base_url: String::new(),
             temperature: 0.4,
-            max_tool_steps: 8,
+            max_tool_steps: 12,
         }
     }
 }
@@ -84,6 +84,12 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "load_skill",
         "save_memory",
         "search_memory",
+        "media_control",
+        "list_windows",
+        "focus_window",
+        "wait_ms",
+        "list_browser_tabs",
+        "ui_inspect",
     ] {
         m.insert(t.to_string(), "allow".to_string());
     }
@@ -93,6 +99,13 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "open_app_or_url",
         "clipboard_write",
         "see_screen",
+        "switch_browser_tab",
+        "ui_click",
+        "mouse_click",
+        "mouse_scroll",
+        "type_text",
+        "press_hotkey",
+        "word_write_draft",
     ] {
         m.insert(t.to_string(), "ask".to_string());
     }

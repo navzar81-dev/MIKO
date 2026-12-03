@@ -1,4 +1,5 @@
 mod config;
+mod hands;
 mod llm;
 mod mcp;
 mod memory;
@@ -12,8 +13,9 @@ use memory::{AuditEntry, MemoryStore, StoredFact, StoredMessage};
 use serde::Serialize;
 use serde_json::{json, Value};
 use skills::{SkillInfo, SkillRegistry};
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
@@ -26,7 +28,9 @@ pub struct AppState {
     pub mcp: Arc<McpManager>,
     pub voice: Arc<VoiceEngine>,
     pub history: Mutex<Vec<(String, String)>>,
-    pub conv_running: std::sync::atomic::AtomicBool,
+    pub conv_running: AtomicBool,
+    pub abort_actions: Arc<AtomicBool>,
+    pub approved_app_pids: Arc<Mutex<HashSet<u32>>>,
 }
 
 #[derive(Serialize)]
@@ -65,7 +69,7 @@ fn build_system_prompt(state: &AppState) -> String {
     };
 
     format!(
-        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Desktop Action Priority (\"Hands\")\n- **Tier 1 (Prefer first):** Use `media_control` for play/pause/next/volume, `word_write_draft` for Microsoft Word documents/reports (ALWAYS leave the document open and unsaved for user review unless explicitly asked to save to a file path), `list_windows` / `focus_window` / `wait_ms` to swap between apps, and `list_browser_tabs` / `switch_browser_tab` to inspect or switch active browser tabs. When switching tabs and multiple matches or no specific tab was named, list the open tabs via `list_browser_tabs` and ask the user to clarify which tab to move to.\n- **Tier 2 (UI Automation):** Use `ui_inspect` then `ui_click` to click named controls cleanly.\n- **Tier 3 (Mouse/Keyboard Fallback):** Use `see_screen` (passing its screen size into `mouse_click`), `type_text`, `press_hotkey`, and `mouse_scroll` when UIA cannot see custom elements.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
@@ -81,6 +85,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
     if clean.is_empty() {
         return;
     }
+    state.abort_actions.store(false, Ordering::SeqCst);
     let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "thinking"}}));
     state.memory.add_message("user", &clean);
     let history_snapshot = {
@@ -105,6 +110,8 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
     let mem_clone = state.memory.clone();
     let skills_clone = state.skills.clone();
     let mcp_clone = state.mcp.clone();
+    let abort_clone = state.abort_actions.clone();
+    let pids_clone = state.approved_app_pids.clone();
     let llm_for_tool = cfg_llm.clone();
     let perms_for_tool = cfg_perms.clone();
 
@@ -112,9 +119,11 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         let m = mem_clone.clone();
         let s = skills_clone.clone();
         let mc = mcp_clone.clone();
+        let ab = abort_clone.clone();
+        let ap = pids_clone.clone();
         let l = llm_for_tool.clone();
         let p = perms_for_tool.clone();
-        Box::pin(async move { tools::execute_tool(&name, args, l, p, m, s, mc).await })
+        Box::pin(async move { tools::execute_tool(&name, args, l, p, m, s, mc, ab, ap).await })
     });
 
     let status_cb: llm::StatusCb<'_> = Box::new(move |kind, info| {
@@ -194,6 +203,7 @@ fn send_prompt(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, text: Str
 
 #[tauri::command]
 fn stop_speaking(state: tauri::State<'_, Arc<AppState>>) {
+    state.abort_actions.store(true, Ordering::SeqCst);
     state.voice.stop_speaking();
 }
 
@@ -534,7 +544,9 @@ pub fn run() {
         mcp: mcp.clone(),
         voice,
         history: Mutex::new(recent),
-        conv_running: std::sync::atomic::AtomicBool::new(false),
+        conv_running: AtomicBool::new(false),
+        abort_actions: Arc::new(AtomicBool::new(false)),
+        approved_app_pids: Arc::new(Mutex::new(HashSet::new())),
     });
 
     tauri::Builder::default()
@@ -689,5 +701,35 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].name, "github");
         assert_eq!(parsed[0].transport, "stdio");
+    }
+
+    #[test]
+    fn test_hands_normalize_coords() {
+        let (nx, ny) = hands::normalize_coords(960, 540, 1920, 1080);
+        assert!((nx - 32785).abs() <= 25);
+        assert!((ny - 32798).abs() <= 35);
+        assert_eq!(hands::normalize_coords(-50, -10, 1920, 1080), (0, 0));
+        assert_eq!(hands::normalize_coords(5000, 3000, 1920, 1080), (65535, 65535));
+    }
+
+    #[test]
+    fn test_hands_parse_vk() {
+        assert_eq!(hands::parse_vk("ctrl"), Some(0x11));
+        assert_eq!(hands::parse_vk("alt"), Some(0x12));
+        assert_eq!(hands::parse_vk("enter"), Some(0x0D));
+        assert_eq!(hands::parse_vk("s"), Some(0x53));
+        assert_eq!(hands::parse_vk("f5"), Some(0x74));
+        assert_eq!(hands::parse_vk("nonexistent_key"), None);
+    }
+
+    #[test]
+    fn test_hands_default_policies() {
+        let mut p = config::PermissionsConfig::default();
+        assert_eq!(tools::resolve_policy("media_control", &p), "allow");
+        assert_eq!(tools::resolve_policy("list_browser_tabs", &p), "allow");
+        assert_eq!(tools::resolve_policy("mouse_click", &p), "ask");
+        assert_eq!(tools::resolve_policy("word_write_draft", &p), "ask");
+        p.tool_policies.insert("mouse_click".to_string(), "block".to_string());
+        assert_eq!(tools::resolve_policy("mouse_click", &p), "block");
     }
 }

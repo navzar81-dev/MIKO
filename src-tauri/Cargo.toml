@@ -33,4 +33,4 @@ rodio = "0.20"
 tts = "0.26"
 msedge-tts = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
-windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse"] }

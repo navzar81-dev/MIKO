@@ -33,6 +33,19 @@ const BUILTIN_TOOLS = [
   { name: "open_app_or_url", desc: "Launch Windows apps or URLs" },
   { name: "clipboard_write", desc: "Write text to Windows clipboard" },
   { name: "see_screen", desc: "Capture & analyze laptop screen" },
+  { name: "media_control", desc: "Play/pause, skip tracks & adjust volume" },
+  { name: "list_windows", desc: "List open Windows apps & titles" },
+  { name: "focus_window", desc: "Switch focus to a running application" },
+  { name: "wait_ms", desc: "Brief pause while apps launch" },
+  { name: "list_browser_tabs", desc: "List open browser tabs across Edge/Chrome" },
+  { name: "switch_browser_tab", desc: "Switch to a specific browser tab" },
+  { name: "ui_inspect", desc: "Inspect clickable UI controls in a window" },
+  { name: "ui_click", desc: "Click a named UI control via Accessibility" },
+  { name: "mouse_click", desc: "Move mouse & click at screen coordinates" },
+  { name: "mouse_scroll", desc: "Scroll mouse wheel up or down" },
+  { name: "type_text", desc: "Type text into active application" },
+  { name: "press_hotkey", desc: "Press keyboard shortcuts (e.g. Ctrl+S)" },
+  { name: "word_write_draft", desc: "Draft report in Microsoft Word for review" },
 ];
 
 let toastTimer = null;
@@ -120,7 +133,7 @@ async function loadOverview() {
 function renderAuditRow(a) {
   const badgeCls =
     a.execution_mode === "autonomous" ? "pill-allow" :
-    a.execution_mode === "user_approved" ? "pill-ask" : "pill-block";
+    (a.execution_mode === "user_approved" || a.execution_mode === "app_session_approved") ? "pill-ask" : "pill-block";
   return `<div class="list-item">
     <div>
       <div class="item-meta">${a.created_at} · <strong>${a.tool_name}</strong></div>
@@ -145,10 +158,17 @@ async function loadPermissions() {
     }
   }
 
+  const DEFAULT_ALLOW_TOOLS = new Set([
+    "read_file", "list_dir", "get_system_info", "search_web", "clipboard_read",
+    "load_skill", "save_memory", "search_memory", "media_control",
+    "list_windows", "focus_window", "wait_ms", "list_browser_tabs", "ui_inspect"
+  ]);
+  const defaultPol = (name) => DEFAULT_ALLOW_TOOLS.has(name) ? "allow" : "ask";
+
   const policies = perms.tool_policies || {};
   const counts = { allow: 0, ask: 0, block: 0 };
   allTools.forEach((t) => {
-    const p = policies[t.name] || "ask";
+    const p = policies[t.name] || defaultPol(t.name);
     counts[p] = (counts[p] || 0) + 1;
   });
   document.getElementById("perm-summary-pills").innerHTML =
@@ -158,7 +178,7 @@ async function loadPermissions() {
 
   const matrix = document.getElementById("perm-matrix");
   matrix.innerHTML = allTools.map((t) => {
-    const val = policies[t.name] || "ask";
+    const val = policies[t.name] || defaultPol(t.name);
     return `<div class="list-item">
       <div>
         <div class="item-meta"><strong>${t.name}</strong></div>
