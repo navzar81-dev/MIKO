@@ -657,6 +657,8 @@ mod tests {
     fn test_wake_matching() {
         let phrases = vec!["hey miko".to_string(), "miko wake up".to_string()];
         assert!(match_wake_phrase("Hey Miko", &phrases).0);
+        assert!(match_wake_phrase("Hi Miko", &phrases).0);
+        assert!(match_wake_phrase("High Miko", &phrases).0);
         assert!(match_wake_phrase("himiko", &phrases).0);
         assert!(match_wake_phrase("हिमिको", &phrases).0);
         assert!(!match_wake_phrase("random noise", &phrases).0);

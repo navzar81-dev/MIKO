@@ -26,6 +26,8 @@ pub fn match_wake_phrase(transcript: &str, wake_phrases: &[String]) -> (bool, St
         .replace("hemiko", "hey miko")
         .replace("himiko", "hey miko")
         .replace("hi miko", "hey miko")
+        .replace("high miko", "hey miko")
+        .replace("i miko", "hey miko")
         .replace("hay miko", "hey miko")
         .replace("a miko", "hey miko")
         .replace("meeko", "miko")
@@ -260,8 +262,9 @@ impl VoiceEngine {
         let mut voiced: Vec<i16> = Vec::new();
         let mut speech_started = false;
         let mut silent_blocks = 0;
-        let mut noise_floor = 25.0_f32;
-        let max_thresh = (threshold_cfg as f32).clamp(45.0, 90.0);
+        let mut warmup_blocks = 0;
+        let mut noise_floor = 0.0_f32;
+        let cfg_thresh = (threshold_cfg as f32).clamp(60.0, 900.0);
         let start = Instant::now();
 
         while start.elapsed() < Duration::from_secs(max_wait_secs) {
@@ -280,8 +283,16 @@ impl VoiceEngine {
                     pre_roll.pop_front();
                 }
                 pre_roll.push_back(resampled);
-                noise_floor = 0.9 * noise_floor + 0.1 * rms;
-                let dyn_thresh = (noise_floor * 2.4 + 18.0).min(max_thresh).max(45.0);
+                if warmup_blocks == 0 {
+                    noise_floor = rms;
+                } else {
+                    noise_floor = 0.85 * noise_floor + 0.15 * rms;
+                }
+                warmup_blocks += 1;
+                if warmup_blocks < 3 {
+                    continue;
+                }
+                let dyn_thresh = (noise_floor * 1.9 + 25.0).max(cfg_thresh * 0.75).max(55.0);
                 if rms >= dyn_thresh {
                     speech_started = true;
                     for p in pre_roll.drain(..) {
@@ -290,12 +301,13 @@ impl VoiceEngine {
                 }
             } else {
                 voiced.extend_from_slice(&resampled);
-                if rms < (noise_floor * 1.8).max(35.0) {
+                let silence_thresh = (noise_floor * 1.35 + 15.0).max(cfg_thresh * 0.55);
+                if rms < silence_thresh {
                     silent_blocks += 1;
                 } else {
                     silent_blocks = 0;
                 }
-                if silent_blocks >= 8 || voiced.len() >= 16000 * 8 {
+                if silent_blocks >= 6 || voiced.len() >= 16000 * 8 {
                     break;
                 }
             }
