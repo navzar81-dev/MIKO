@@ -1,0 +1,65 @@
+# Terms and Conditions of Use — MIKO
+
+**Effective Date:** December 3, 2026  
+**Project:** MIKO (Rust / Tauri v2 Desktop Companion)  
+**Repository:** https://github.com/navzar81-dev/MIKO  
+
+By downloading, installing, compiling, or using **MIKO** ("the Software"), you ("the User") acknowledge that you have read, understood, and agree to be bound by these Terms and Conditions, in addition to the [Apache License, Version 2.0](LICENSE). If you do not agree to these terms, do not download, install, or use the Software.
+
+---
+
+## 1. Relationship to the Apache License 2.0
+The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (`MIKO_1.0.0_x64-setup.exe`), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
+
+---
+
+## 2. User Responsibility During Installation & Execution
+1. **Voluntary Installation at Your Own Risk:** Installing and running MIKO on Windows or any other operating system is strictly voluntary and done entirely at your own risk. You are solely responsible for verifying system compatibility, maintaining backups of important files, and ensuring the Software is appropriate for your environment.
+2. **System Permissions & Tool Execution:** MIKO is an agentic desktop assistant capable of executing local actions—including reading/writing files, running PowerShell commands, launching applications or URLs, capturing screenshots (`see_screen`), accessing clipboard data, and connecting to external Model Context Protocol (MCP) servers.
+3. **Approval Modes & Oversight:** MIKO provides a **Permissions & Safety** dashboard (`Smart`, `Ask Always`, and `Autonomous` modes, plus per-tool `Allow` / `Ask` / `Block` rules and folder scoping).
+   - **You are solely responsible** for configuring these permission policies and reviewing any confirmation prompt before approving an action.
+   - Enabling `Autonomous` mode or setting sensitive tools (such as `run_powershell`, `write_file`, or external MCP tools) to `Allow` transfers full responsibility for every resulting system change directly to you.
+
+---
+
+## 3. AI-Generated Outputs & Unintended Actions
+1. **Non-Deterministic Behavior:** MIKO relies on Large Language Models (LLMs) that may hallucinate, misinterpret voice/text instructions, generate inaccurate answers, or propose unintended commands or file edits.
+2. **No Guarantee of Accuracy:** You must independently verify all AI-generated advice, financial/medical/legal information, code, or shell commands before relying on or executing them.
+
+---
+
+## 4. Prohibited & Misuse Conduct
+You agree **not** to use MIKO for any unlawful, unauthorized, or harmful purpose, including but not limited to:
+- Unauthorized access to computers, networks, accounts, or data;
+- Deploying malware, automated abuse, scraping in violation of third-party terms, or bypassing security controls;
+- Any activity that violates applicable local, national, or international laws or regulations.
+
+Any misuse of the Software is strictly the responsibility of the User.
+
+---
+
+## 5. Third-Party Services, APIs & MCP Connectors
+MIKO integrates with third-party services at your configuration, including LLM providers (e.g., Google Gemini, OpenAI, Anthropic, Ollama), Microsoft Edge Neural TTS, and third-party MCP servers/connectors.
+- The developers do not control, endorse, or guarantee the availability, security, privacy, or pricing of any third-party API, model, or MCP server.
+- You are solely responsible for your API keys, credentials, usage charges, and compliance with each third party's terms of service and privacy policy.
+
+---
+
+## 6. Disclaimer of Warranties ("AS IS")
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SOFTWARE IS PROVIDED **"AS IS"** AND **"AS AVAILABLE"**, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT, SECURITY, OR RELIABILITY. THE DEVELOPERS AND CONTRIBUTORS DO NOT WARRANT THAT THE SOFTWARE WILL BE ERROR-FREE, UNINTERRUPTED, OR FREE OF HARMFUL SIDE EFFECTS.
+
+---
+
+## 7. Limitation of Liability
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE AUTHORS, DEVELOPERS, COPYRIGHT HOLDERS, OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, CONSEQUENTIAL, OR PUNITIVE DAMAGES WHATSOEVER—INCLUDING BUT NOT LIMITED TO:
+- **System damage, OS instability, or hardware/software failure**;
+- **Loss, corruption, or deletion of files, data, databases, or credentials**;
+- **Unintended PowerShell/file/application executions or third-party API charges**;
+- **Loss of profits, business interruption, or security breaches**;
+
+ARISING OUT OF OR IN ANY WAY RELATED TO THE DOWNLOAD, INSTALLATION, CONFIGURATION, USE, MISUSE, OR INABILITY TO USE THE SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+---
+
+## 8. Indemnification
+You agree to indemnify and hold harmless the developers and contributors of MIKO from any claims, damages, losses, or expenses arising from your installation, configuration, use, or misuse of the Software, or your violation of these Terms or any third-party rights.

@@ -162,6 +162,7 @@ The installer is generated at:
 
 ---
 
-## License
+## License & Terms
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+* **License:** [Apache License, Version 2.0](LICENSE)
+* **Terms & Conditions:** [TERMS.md](TERMS.md) — By downloading, installing, or using MIKO, you accept full responsibility for installation, permission policies, and all actions executed on your system. The Software is provided **"AS IS"** with zero developer liability for system damage, data loss, or misuse.
