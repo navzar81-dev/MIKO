@@ -487,8 +487,11 @@ button.danger {
   display: flex;
   flex-direction: column;
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   margin-top: 8px;
   justify-content: space-between;
+  padding-right: 2px;
 }
 
 .setup-stepper {
@@ -577,6 +580,9 @@ button.danger {
 .setup-status {
   font-size: 11px;
   color: var(--text-muted);
+  max-height: 54px;
+  overflow-y: auto;
+  word-break: break-word;
 }
 
 .setup-status.ok {
