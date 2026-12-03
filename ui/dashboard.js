@@ -539,6 +539,29 @@ async function loadSettingsTab() {
   document.getElementById("d-barge").checked = Boolean(currentConfig.voice.voice_barge_in);
 }
 
+document.getElementById("d-provider").addEventListener("change", (e) => {
+  const p = e.target.value;
+  const baseEl = document.getElementById("d-baseurl");
+  const modelEl = document.getElementById("d-model");
+  if (p === "openrouter") {
+    baseEl.value = "https://openrouter.ai/api/v1";
+    const m = modelEl.value.trim();
+    if (!m || !m.includes("/")) modelEl.value = "google/gemini-2.5-flash";
+  } else if (p === "ollama") {
+    baseEl.value = "http://localhost:11434/v1";
+    if (!modelEl.value.trim()) modelEl.value = "llama3.2";
+  } else if (p === "gemini") {
+    baseEl.value = "";
+    if (!modelEl.value.trim() || modelEl.value.includes("/")) modelEl.value = "gemini-2.5-flash";
+  } else if (p === "openai") {
+    baseEl.value = "";
+    if (!modelEl.value.trim() || modelEl.value.includes("/")) modelEl.value = "gpt-4o-mini";
+  } else if (p === "anthropic") {
+    baseEl.value = "";
+    if (!modelEl.value.trim() || modelEl.value.includes("/")) modelEl.value = "claude-3-5-sonnet-latest";
+  }
+});
+
 document.getElementById("d-test-voice").addEventListener("click", () => {
   invoke("test_voice", { ttsVoice: document.getElementById("d-voice").value });
 });

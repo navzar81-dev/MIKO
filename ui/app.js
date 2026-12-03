@@ -254,9 +254,18 @@ const providerDefaults = {
   gemini: { model: "gemini-2.5-flash", baseUrl: "" },
   openai: { model: "gpt-4o-mini", baseUrl: "" },
   anthropic: { model: "claude-3-5-sonnet-latest", baseUrl: "" },
+  openrouter: { model: "google/gemini-2.5-flash", baseUrl: "https://openrouter.ai/api/v1" },
   ollama: { model: "llama3.2", baseUrl: "http://localhost:11434/v1" },
   custom: { model: "", baseUrl: "http://localhost:1234/v1" },
 };
+
+document.getElementById("cfg-provider").addEventListener("change", (e) => {
+  const p = e.target.value;
+  const def = providerDefaults[p];
+  if (!def) return;
+  document.getElementById("cfg-baseurl").value = def.baseUrl || "";
+  if (def.model) document.getElementById("cfg-model").value = def.model;
+});
 
 function showSetupStep(step) {
   document.querySelectorAll(".step-pill").forEach((el) => el.classList.toggle("active", Number(el.dataset.step) === step));
@@ -281,7 +290,7 @@ function selectSetupProvider(p) {
   document.getElementById("setup-baseurl").classList.toggle("hidden", !needUrl);
   document.getElementById("setup-apikey").classList.toggle("hidden", p === "ollama");
   document.getElementById("setup-model").value = providerDefaults[p].model;
-  if (needUrl) document.getElementById("setup-baseurl").value = providerDefaults[p].baseUrl;
+  document.getElementById("setup-baseurl").value = providerDefaults[p].baseUrl || "";
 }
 
 async function openSetupWizard() {

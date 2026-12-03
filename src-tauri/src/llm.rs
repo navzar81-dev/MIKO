@@ -16,6 +16,7 @@ fn resolve_key(cfg: &LLMConfig) -> String {
     let var = match cfg.provider.as_str() {
         "gemini" => "GEMINI_API_KEY",
         "openai" | "custom" => "OPENAI_API_KEY",
+        "openrouter" => "OPENROUTER_API_KEY",
         "anthropic" => "ANTHROPIC_API_KEY",
         _ => "",
     };
@@ -32,6 +33,7 @@ fn resolve_base_url(cfg: &LLMConfig) -> String {
     }
     match cfg.provider.as_str() {
         "openai" => "https://api.openai.com/v1",
+        "openrouter" => "https://openrouter.ai/api/v1",
         "ollama" => "http://localhost:11434/v1",
         "custom" => "http://localhost:1234/v1",
         "gemini" => "https://generativelanguage.googleapis.com/v1beta",
@@ -89,6 +91,11 @@ async fn run_openai_compat(
         let mut req = client.post(format!("{}/chat/completions", base)).json(&payload);
         if !key.is_empty() {
             req = req.bearer_auth(&key);
+        }
+        if cfg.provider == "openrouter" {
+            req = req
+                .header("HTTP-Referer", "https://miko-assistant.netlify.app")
+                .header("X-Title", "MIKO");
         }
         let resp = req.send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
@@ -352,6 +359,11 @@ pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Re
     let mut req = client.post(format!("{}/chat/completions", base)).json(&payload);
     if !key.is_empty() {
         req = req.bearer_auth(&key);
+    }
+    if cfg.provider == "openrouter" {
+        req = req
+            .header("HTTP-Referer", "https://miko-assistant.netlify.app")
+            .header("X-Title", "MIKO");
     }
     let resp = req.send().await.map_err(|e| e.to_string())?;
     let data: Value = resp.json().await.map_err(|e| e.to_string())?;
