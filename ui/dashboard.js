@@ -109,13 +109,13 @@ async function loadOverview() {
     invoke("get_audit_log", { modeFilter: "all" }),
   ]);
   const policies = currentConfig?.permissions?.tool_policies || {};
-  const autoCount = Object.values(policies).filter((v) => v === "allow").length;
-  const askCount = Object.values(policies).filter((v) => v === "ask").length;
+  const allowCount = Object.values(policies).filter((v) => v === "allow").length;
+  const blockCount = Object.values(policies).filter((v) => v !== "allow").length;
   const connCount = mcpList.filter((m) => m.connected).length;
 
   const cards = [
     { label: "AI Brain", value: `${st.provider} · ${st.model}` },
-    { label: "Security Mode", value: `${currentConfig?.permissions?.approval_mode || "smart"} (${autoCount} auto / ${askCount} ask)` },
+    { label: "Security Mode", value: `${currentConfig?.permissions?.approval_mode || "smart"} (${allowCount} allow / ${blockCount} block)` },
     { label: "MCP Connectors", value: `${connCount} / ${mcpList.length} connected` },
     { label: "Skills Indexed", value: `${st.skills_count}` },
   ];
@@ -148,7 +148,8 @@ function renderAuditRow(a) {
 async function loadPermissions() {
   currentConfig = await invoke("get_config");
   const perms = currentConfig.permissions;
-  document.getElementById("perm-mode").value = perms.approval_mode || "smart";
+  const modeVal = perms.approval_mode === "ask_always" ? "block_all" : (perms.approval_mode || "smart");
+  document.getElementById("perm-mode").value = modeVal;
   document.getElementById("perm-paths").value = (perms.allowed_paths || []).join(", ");
 
   const mcpList = await invoke("get_mcp_status");
@@ -160,34 +161,38 @@ async function loadPermissions() {
   }
 
   const DEFAULT_ALLOW_TOOLS = new Set([
-    "read_file", "list_dir", "get_system_info", "search_web", "clipboard_read",
-    "load_skill", "save_memory", "search_memory", "play_music", "media_control",
-    "list_windows", "focus_window", "wait_ms", "list_browser_tabs", "ui_inspect"
+    "read_file", "list_dir", "get_system_info", "search_web", "clipboard_read", "clipboard_write",
+    "load_skill", "save_memory", "search_memory", "open_app_or_url", "see_screen", "play_music",
+    "media_control", "list_windows", "focus_window", "wait_ms", "list_browser_tabs",
+    "switch_browser_tab", "ui_inspect", "ui_click", "mouse_click", "mouse_scroll",
+    "type_text", "press_hotkey", "word_write_draft"
   ]);
-  const defaultPol = (name) => DEFAULT_ALLOW_TOOLS.has(name) ? "allow" : "ask";
+  const defaultPol = (name) => DEFAULT_ALLOW_TOOLS.has(name) ? "allow" : "block";
+  const normPol = (raw, name) => {
+    const v = raw || defaultPol(name);
+    return v === "allow" ? "allow" : "block";
+  };
 
   const policies = perms.tool_policies || {};
-  const counts = { allow: 0, ask: 0, block: 0 };
+  const counts = { allow: 0, block: 0 };
   allTools.forEach((t) => {
-    const p = policies[t.name] || defaultPol(t.name);
+    const p = normPol(policies[t.name], t.name);
     counts[p] = (counts[p] || 0) + 1;
   });
   document.getElementById("perm-summary-pills").innerHTML =
-    `<span class="pill-badge pill-allow">Autonomous (Allow): ${counts.allow}</span>` +
-    `<span class="pill-badge pill-ask">Permission Required (Ask): ${counts.ask}</span>` +
+    `<span class="pill-badge pill-allow">Allowed: ${counts.allow}</span>` +
     `<span class="pill-badge pill-block">Blocked: ${counts.block}</span>`;
 
   const matrix = document.getElementById("perm-matrix");
   matrix.innerHTML = allTools.map((t) => {
-    const val = policies[t.name] || defaultPol(t.name);
+    const val = normPol(policies[t.name], t.name);
     return `<div class="list-item">
       <div>
         <div class="item-meta"><strong>${t.name}</strong></div>
         <div class="item-body">${escapeHtml(t.desc)}</div>
       </div>
       <select class="tool-policy-sel" data-tool="${t.name}">
-        <option value="allow" ${val === "allow" ? "selected" : ""}>Allow (Autonomous)</option>
-        <option value="ask" ${val === "ask" ? "selected" : ""}>Ask Permission</option>
+        <option value="allow" ${val === "allow" ? "selected" : ""}>Allow</option>
         <option value="block" ${val === "block" ? "selected" : ""}>Block</option>
       </select>
     </div>`;

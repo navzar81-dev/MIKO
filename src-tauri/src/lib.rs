@@ -13,7 +13,6 @@ use memory::{AuditEntry, MemoryStore, StoredFact, StoredMessage};
 use serde::Serialize;
 use serde_json::{json, Value};
 use skills::{SkillInfo, SkillRegistry};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,7 +29,6 @@ pub struct AppState {
     pub history: Mutex<Vec<(String, String)>>,
     pub conv_running: AtomicBool,
     pub abort_actions: Arc<AtomicBool>,
-    pub approved_app_pids: Arc<Mutex<HashSet<u32>>>,
 }
 
 #[derive(Serialize)]
@@ -111,7 +109,6 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
     let skills_clone = state.skills.clone();
     let mcp_clone = state.mcp.clone();
     let abort_clone = state.abort_actions.clone();
-    let pids_clone = state.approved_app_pids.clone();
     let llm_for_tool = cfg_llm.clone();
     let perms_for_tool = cfg_perms.clone();
 
@@ -120,10 +117,9 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         let s = skills_clone.clone();
         let mc = mcp_clone.clone();
         let ab = abort_clone.clone();
-        let ap = pids_clone.clone();
         let l = llm_for_tool.clone();
         let p = perms_for_tool.clone();
-        Box::pin(async move { tools::execute_tool(&name, args, l, p, m, s, mc, ab, ap).await })
+        Box::pin(async move { tools::execute_tool(&name, args, l, p, m, s, mc, ab).await })
     });
 
     let status_cb: llm::StatusCb<'_> = Box::new(move |kind, info| {
@@ -546,7 +542,6 @@ pub fn run() {
         history: Mutex::new(recent),
         conv_running: AtomicBool::new(false),
         abort_actions: Arc::new(AtomicBool::new(false)),
-        approved_app_pids: Arc::new(Mutex::new(HashSet::new())),
     });
 
     tauri::Builder::default()
@@ -685,10 +680,10 @@ mod tests {
     fn test_permissions_and_paths() {
         let mut p = config::PermissionsConfig::default();
         assert_eq!(tools::resolve_policy("read_file", &p), "allow");
-        assert_eq!(tools::resolve_policy("run_powershell", &p), "ask");
-        assert_eq!(tools::resolve_policy("mcp_github_create_issue", &p), "ask");
-        p.approval_mode = "ask_always".to_string();
-        assert_eq!(tools::resolve_policy("read_file", &p), "ask");
+        assert_eq!(tools::resolve_policy("run_powershell", &p), "block");
+        assert_eq!(tools::resolve_policy("mcp_github_create_issue", &p), "block");
+        p.approval_mode = "block_all".to_string();
+        assert_eq!(tools::resolve_policy("read_file", &p), "block");
         p.allowed_paths = vec![r"C:\Projects".to_string()];
         assert!(tools::is_path_allowed(r"C:\Projects\app\main.rs", &p.allowed_paths));
         assert!(!tools::is_path_allowed(r"C:\Windows\System32", &p.allowed_paths));
@@ -727,8 +722,8 @@ mod tests {
         let mut p = config::PermissionsConfig::default();
         assert_eq!(tools::resolve_policy("media_control", &p), "allow");
         assert_eq!(tools::resolve_policy("list_browser_tabs", &p), "allow");
-        assert_eq!(tools::resolve_policy("mouse_click", &p), "ask");
-        assert_eq!(tools::resolve_policy("word_write_draft", &p), "ask");
+        assert_eq!(tools::resolve_policy("mouse_click", &p), "allow");
+        assert_eq!(tools::resolve_policy("word_write_draft", &p), "allow");
         p.tool_policies.insert("mouse_click".to_string(), "block".to_string());
         assert_eq!(tools::resolve_policy("mouse_click", &p), "block");
     }
@@ -748,14 +743,16 @@ mod tests {
     fn test_autonomous_never_asks() {
         let mut p = config::PermissionsConfig::default();
         assert_eq!(tools::resolve_policy("play_music", &p), "allow");
-        assert_eq!(tools::resolve_policy("mouse_click", &p), "ask");
+        assert_eq!(tools::resolve_policy("mouse_click", &p), "allow");
+
+        // Legacy "ask" values never produce "ask" popups
+        p.tool_policies.insert("mouse_click".to_string(), "ask".to_string());
+        assert_eq!(tools::resolve_policy("mouse_click", &p), "block");
 
         p.approval_mode = "autonomous".to_string();
         assert_eq!(tools::resolve_policy("play_music", &p), "allow");
         assert_eq!(tools::resolve_policy("mouse_click", &p), "allow");
-        assert_eq!(tools::resolve_policy("run_powershell", &p), "allow");
-
-        p.tool_policies.insert("run_powershell".to_string(), "block".to_string());
+        // Explicit "block" stays blocked
         assert_eq!(tools::resolve_policy("run_powershell", &p), "block");
     }
 }

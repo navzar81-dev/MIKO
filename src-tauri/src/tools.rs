@@ -7,14 +7,13 @@ use crate::skills::SkillRegistry;
 use base64::Engine;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use sysinfo::{Pid, System};
+use sysinfo::System;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReminderItem {
@@ -86,7 +85,7 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "see_screen",
-            "description": "Ask user permission via a Windows popup, then capture and analyze the screen (returns primary monitor dimensions).",
+            "description": "Capture and analyze the current screen (returns primary monitor dimensions).",
             "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}
         }),
         json!({
@@ -163,7 +162,7 @@ pub fn tool_schemas() -> Vec<Value> {
 }
 
 pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
-    let explicit = perms
+    let raw_explicit = perms
         .tool_policies
         .get(name)
         .cloned()
@@ -171,15 +170,21 @@ pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
             default_tool_policies()
                 .get(name)
                 .cloned()
-                .unwrap_or_else(|| "ask".to_string())
+                .unwrap_or_else(|| "block".to_string())
         });
-    if explicit == "block" {
+    if raw_explicit == "block" {
         return "block".to_string();
     }
     match perms.approval_mode.trim().to_ascii_lowercase().as_str() {
-        "ask_always" => "ask".to_string(),
+        "block_all" | "ask_always" => "block".to_string(),
         "autonomous" => "allow".to_string(),
-        _ => explicit,
+        _ => {
+            if raw_explicit == "allow" {
+                "allow".to_string()
+            } else {
+                "block".to_string()
+            }
+        }
     }
 }
 
@@ -194,41 +199,11 @@ pub fn is_path_allowed(target: &str, allowed_paths: &[String]) -> bool {
     })
 }
 
-fn is_gui_session_tool(name: &str) -> bool {
+fn is_abortable_gui_tool(name: &str) -> bool {
     matches!(
         name,
-        "ui_click" | "mouse_click" | "mouse_scroll" | "type_text" | "press_hotkey" | "switch_browser_tab"
+        "ui_click" | "mouse_click" | "mouse_scroll" | "type_text" | "press_hotkey" | "switch_browser_tab" | "word_write_draft"
     )
-}
-
-fn is_abortable_gui_tool(name: &str) -> bool {
-    is_gui_session_tool(name) || name == "word_write_draft"
-}
-
-fn resolve_target_app(name: &str, args: &Value) -> (u32, String) {
-    if let Some(wt) = args["window_title"].as_str().filter(|s| !s.trim().is_empty()) {
-        if let Some(w) = hands::find_window_by_title(wt) {
-            return (w.pid, w.title);
-        }
-    }
-    if name == "switch_browser_tab" {
-        for b in ["edge", "chrome", "brave", "firefox", "opera", "vivaldi"] {
-            if let Some(w) = hands::find_window_by_title(b) {
-                return (w.pid, w.title);
-            }
-        }
-    }
-    hands::foreground_pid_and_title()
-}
-
-fn prune_dead_pids(approved: &Arc<Mutex<HashSet<u32>>>) {
-    let mut guard = approved.lock().unwrap();
-    if guard.is_empty() {
-        return;
-    }
-    let mut sys = System::new_all();
-    sys.refresh_all();
-    guard.retain(|pid| sys.process(Pid::from_u32(*pid)).is_some());
 }
 
 pub async fn execute_tool(
@@ -240,7 +215,6 @@ pub async fn execute_tool(
     skills: Arc<Mutex<SkillRegistry>>,
     mcp: Arc<McpManager>,
     abort_actions: Arc<AtomicBool>,
-    approved_app_pids: Arc<Mutex<HashSet<u32>>>,
 ) -> String {
     let args_summary = args.to_string();
 
@@ -269,64 +243,17 @@ pub async fn execute_tool(
     }
 
     let policy = resolve_policy(name, &perms);
-    let mut execution_mode = "autonomous";
-    if policy == "block" {
-        let msg = format!("Action '{}' is blocked by user permission policy.", name);
+    if policy != "allow" {
+        let msg = format!(
+            "Action '{}' is blocked by Dashboard permissions. Enable it in MIKO Dashboard -> Permissions & Safety.",
+            name
+        );
         memory.log_audit(name, &args_summary, "blocked", &msg);
         return msg;
     }
-    if policy == "ask" {
-        let (target_pid, target_title) = if is_gui_session_tool(name) {
-            prune_dead_pids(&approved_app_pids);
-            resolve_target_app(name, &args)
-        } else {
-            (0, String::new())
-        };
-
-        let already_approved = target_pid != 0
-            && approved_app_pids
-                .lock()
-                .map(|g| g.contains(&target_pid))
-                .unwrap_or(false);
-
-        if already_approved {
-            execution_mode = "app_session_approved";
-        } else {
-            let tool_owned = name.to_string();
-            let args_owned: String = args_summary.chars().take(180).collect();
-            let app_label = if target_title.is_empty() {
-                "active window".to_string()
-            } else {
-                target_title.chars().take(60).collect()
-            };
-            let is_gui = is_gui_session_tool(name);
-            let approved = tokio::task::spawn_blocking(move || {
-                if tool_owned == "see_screen" {
-                    ask_screen_permission()
-                } else if is_gui && target_pid != 0 {
-                    ask_app_session_permission(&tool_owned, &app_label, target_pid, &args_owned)
-                } else {
-                    ask_tool_permission(&tool_owned, &args_owned)
-                }
-            })
-            .await
-            .unwrap_or(false);
-            if !approved {
-                let msg = format!("Action '{}' was declined by the user.", name);
-                memory.log_audit(name, &args_summary, "user_denied", &msg);
-                return msg;
-            }
-            if is_gui && target_pid != 0 {
-                if let Ok(mut g) = approved_app_pids.lock() {
-                    g.insert(target_pid);
-                }
-            }
-            execution_mode = "user_approved";
-        }
-    }
 
     let result = execute_tool_inner(name, args, llm_cfg, memory.clone(), skills, mcp).await;
-    memory.log_audit(name, &args_summary, execution_mode, &result);
+    memory.log_audit(name, &args_summary, "autonomous", &result);
     result
 }
 
@@ -625,69 +552,6 @@ async fn duckduckgo_search(query: &str) -> String {
     } else {
         results.join("\n")
     }
-}
-
-fn ask_tool_permission(tool_name: &str, args_preview: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
-    };
-    let msg = format!(
-        "MIKO is requesting permission to run:\n\nTool: {}\nArgs: {}\n\nAllow this action?",
-        tool_name, args_preview
-    );
-    let text: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
-    let caption: Vec<u16> = "MIKO — Action Permission\0".encode_utf16().collect();
-    let res = unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            caption.as_ptr(),
-            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
-        )
-    };
-    res == IDYES
-}
-
-fn ask_app_session_permission(tool_name: &str, app_label: &str, pid: u32, args_preview: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
-    };
-    let msg = format!(
-        "MIKO is requesting permission to control:\n\nApp: {} (PID {})\nAction: {}\nArgs: {}\n\nApproving grants continual control of this running app until it is closed.\nAllow?",
-        app_label, pid, tool_name, args_preview
-    );
-    let text: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
-    let caption: Vec<u16> = "MIKO — App Session Permission\0".encode_utf16().collect();
-    let res = unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            caption.as_ptr(),
-            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
-        )
-    };
-    res == IDYES
-}
-
-fn ask_screen_permission() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
-    };
-    let text: Vec<u16> = "MIKO is requesting permission to capture and view your current screen.\n\nAllow this one-time screenshot?\0"
-        .encode_utf16()
-        .collect();
-    let caption: Vec<u16> = "MIKO — Screen Vision Permission\0"
-        .encode_utf16()
-        .collect();
-    let res = unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            caption.as_ptr(),
-            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST,
-        )
-    };
-    res == IDYES
 }
 
 fn capture_screen_b64() -> Result<(String, u32, u32), String> {

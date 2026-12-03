@@ -47,9 +47,9 @@
             <label>
               Global Approval Mode
               <select id="perm-mode">
-                <option value="smart">Smart (Auto-allow safe reads · Ask on system/writes)</option>
-                <option value="ask_always">Ask Always (Confirm every tool)</option>
+                <option value="smart">Custom (Strict Per-Tool Allow / Block)</option>
                 <option value="autonomous">Autonomous (Allow all non-blocked tools)</option>
+                <option value="block_all">Lockdown (Block all tools)</option>
               </select>
             </label>
             <label>
@@ -60,7 +60,7 @@
           <div class="perm-legend" id="perm-summary-pills"></div>
         </div>
 
-        <h2 class="sub-heading">Per-Tool Access Control (Allow · Ask · Block)</h2>
+        <h2 class="sub-heading">Per-Tool Access Control (Allow · Block)</h2>
         <div id="perm-matrix" class="list-stack"></div>
 
         <div class="panel-head" style="margin-top:22px;">

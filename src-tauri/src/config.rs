@@ -81,26 +81,20 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "get_system_info",
         "search_web",
         "clipboard_read",
+        "clipboard_write",
         "load_skill",
         "save_memory",
         "search_memory",
+        "open_app_or_url",
+        "see_screen",
         "play_music",
         "media_control",
         "list_windows",
         "focus_window",
         "wait_ms",
         "list_browser_tabs",
-        "ui_inspect",
-    ] {
-        m.insert(t.to_string(), "allow".to_string());
-    }
-    for t in [
-        "write_file",
-        "run_powershell",
-        "open_app_or_url",
-        "clipboard_write",
-        "see_screen",
         "switch_browser_tab",
+        "ui_inspect",
         "ui_click",
         "mouse_click",
         "mouse_scroll",
@@ -108,7 +102,10 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "press_hotkey",
         "word_write_draft",
     ] {
-        m.insert(t.to_string(), "ask".to_string());
+        m.insert(t.to_string(), "allow".to_string());
+    }
+    for t in ["run_powershell", "write_file"] {
+        m.insert(t.to_string(), "block".to_string());
     }
     m
 }
@@ -116,8 +113,8 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PermissionsConfig {
-    pub approval_mode: String, // "smart" | "ask_always" | "autonomous"
-    pub tool_policies: BTreeMap<String, String>, // "allow" | "ask" | "block"
+    pub approval_mode: String, // "smart" | "autonomous" | "block_all"
+    pub tool_policies: BTreeMap<String, String>, // "allow" | "block"
     pub allowed_paths: Vec<String>,
 }
 
