@@ -141,7 +141,79 @@ body.theme-light {
 
 ---
 
-## 7. Quick Brand Rules (Do / Don't)
+## 7. Website Palette (Dark & Light Mode — `miko-assistant.netlify.app`)
+
+Source of truth: [website/styles.css](https://github.com/navzar81-dev/MIKO) (`miko-assistant/website/styles.css`).
+
+### Website Surface & Brand Tokens
+
+| Role | CSS Token | Dark Mode *(Default)* | Light Mode (`body.theme-light`) |
+|---|---|---|---|
+| **Page Background** | `--bg` | `#12161c` | `#f4f6f8` |
+| **Card / Bento / Video Band** | `--bg-card` | `#181e26` | `#ffffff` |
+| **Sticky Glass Nav** | `--bg-nav` | `rgba(18, 22, 28, 0.82)` | `rgba(244, 246, 248, 0.86)` |
+| **Hairline Border** | `--border` | `rgba(148, 163, 184, 0.16)` | `rgba(15, 23, 42, 0.12)` |
+| **Primary Text** | `--text` | `#edf2f7` | `#0f172a` |
+| **Muted Body / Meta** | `--muted` | `#94a3b8` | `#475569` |
+| **Primary CTA Fill** | `--accent` | `#10b981` | `#059669` |
+| **Primary CTA Text** | *(static)* | `#ffffff` | `#ffffff` |
+| **Badge / Pill Fill** | `--accent-soft` | `rgba(52, 211, 153, 0.14)` | `rgba(5, 150, 105, 0.12)` |
+| **Badge / Pill Text** | `--accent-text` | `#a7f3d0` | `#065f46` |
+
+### Website Interactive 3D Hero & Orbiting States
+
+* **3D Pill Body Gradient:** `radial-gradient(circle at 50% 20%, #2a313e 0%, #131720 52%, #080a0f 100%)`
+* **Nav Mini Pill:** `#12161e` with border `rgba(255, 255, 255, 0.2)` and eyes `#f8fafc`
+* **Top Gloss Reflection:** `linear-gradient(180deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0) 100%)`
+* **Idle Eyes & Glow:** `#f8fafc` (`box-shadow: 0 0 18px rgba(248, 250, 252, 0.65)`)
+
+| Website State Class | Orbit Color (`--web-orbit-color`) | Orbit Tip (`--web-orbit-tip`) | Mid Ring (`--web-orbit-mid`) | Outer Glow (`--web-orbit-glow`) | Eye Fill & Glow |
+|---|---|---|---|---|---|
+| `state-listening` | `#34d399` | `#a7f3d0` | `rgba(52, 211, 153, 0.55)` | `rgba(52, 211, 153, 0.38)` | `#d1fae5` · `rgba(52, 211, 153, 0.9)` |
+| `state-thinking` | `#fbbf24` | `#fde68a` | `rgba(251, 191, 36, 0.55)` | `rgba(251, 191, 36, 0.32)` | `#fef3c7` · `rgba(251, 191, 36, 0.85)` |
+| `state-acting` | `#fb7185` | `#fda4af` | `rgba(251, 113, 133, 0.55)` | `rgba(251, 113, 133, 0.36)` | `#ffe4e6` · `rgba(251, 113, 133, 0.9)` |
+| `state-speaking` | `#38bdf8` | `#bae6fd` | `rgba(56, 189, 248, 0.55)` | `rgba(56, 189, 248, 0.36)` | `#e0f2fe` · `rgba(56, 189, 248, 0.9)` |
+
+### Launch Video Band Tokens
+
+| Element | Value |
+|---|---|
+| **Video Frame Canvas** | `#0b1116` |
+| **Video Frame Border** | `1px solid rgba(52, 211, 153, 0.4)` |
+| **Mute / Unmute Pill Fill** | `rgba(15, 23, 32, 0.85)` |
+| **Mute / Unmute Pill Text & Border** | `#edf2f7` · `1px solid rgba(52, 211, 153, 0.45)` |
+
+### Copy-Paste Website CSS Tokens
+
+```css
+:root {
+  --bg: #12161c;
+  --bg-card: #181e26;
+  --bg-nav: rgba(18, 22, 28, 0.82);
+  --border: rgba(148, 163, 184, 0.16);
+  --text: #edf2f7;
+  --muted: #94a3b8;
+  --accent: #10b981;
+  --accent-soft: rgba(52, 211, 153, 0.14);
+  --accent-text: #a7f3d0;
+}
+
+body.theme-light {
+  --bg: #f4f6f8;
+  --bg-card: #ffffff;
+  --bg-nav: rgba(244, 246, 248, 0.86);
+  --border: rgba(15, 23, 42, 0.12);
+  --text: #0f172a;
+  --muted: #475569;
+  --accent: #059669;
+  --accent-soft: rgba(5, 150, 105, 0.12);
+  --accent-text: #065f46;
+}
+```
+
+---
+
+## 8. Quick Brand Rules (Do / Don't)
 
 * **Do** keep dark mode backgrounds in the cool blue-slate family (`#0e1217`–`#1a2029`) rather than pure `#000000` flat black or warm grays.
 * **Do** reserve `#34d399`, `#fbbf24`, `#fb7185`, and `#38bdf8` exclusively for mascot state lighting and matching status indicators so users learn MIKO's visual vocabulary instinctively.
