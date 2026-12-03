@@ -35,6 +35,17 @@ const BUILTIN_TOOLS = [
   { name: "see_screen", desc: "Capture & analyze laptop screen" },
 ];
 
+let toastTimer = null;
+function showToast(msg, isError = false) {
+  const el = document.getElementById("dash-toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.toggle("error", Boolean(isError));
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+}
+
 function applyTheme(mode) {
   const isLight = mode === "light";
   document.body.classList.toggle("theme-light", isLight);
@@ -165,18 +176,28 @@ async function loadPermissions() {
 }
 
 document.getElementById("btn-save-perms").addEventListener("click", async () => {
-  if (!currentConfig) return;
-  currentConfig.permissions.approval_mode = document.getElementById("perm-mode").value;
-  currentConfig.permissions.allowed_paths = document
-    .getElementById("perm-paths")
-    .value.split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  document.querySelectorAll(".tool-policy-sel").forEach((sel) => {
-    currentConfig.permissions.tool_policies[sel.dataset.tool] = sel.value;
-  });
-  await invoke("update_config", { payload: currentConfig });
-  await loadPermissions();
+  const btn = document.getElementById("btn-save-perms");
+  try {
+    currentConfig = currentConfig || (await invoke("get_config"));
+    currentConfig.permissions = currentConfig.permissions || { approval_mode: "smart", tool_policies: {}, allowed_paths: [] };
+    currentConfig.permissions.tool_policies = currentConfig.permissions.tool_policies || {};
+    currentConfig.permissions.approval_mode = document.getElementById("perm-mode").value;
+    currentConfig.permissions.allowed_paths = document
+      .getElementById("perm-paths")
+      .value.split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    document.querySelectorAll(".tool-policy-sel").forEach((sel) => {
+      currentConfig.permissions.tool_policies[sel.dataset.tool] = sel.value;
+    });
+    await invoke("update_config", { payload: currentConfig });
+    await loadPermissions();
+    btn.textContent = "Saved ✓";
+    showToast("Permissions & policies saved");
+    setTimeout(() => { btn.textContent = "Save Policies"; }, 1800);
+  } catch (err) {
+    showToast(`Failed to save policies: ${err}`, true);
+  }
 });
 
 async function loadAuditLog() {
@@ -194,6 +215,7 @@ document.getElementById("audit-filter").addEventListener("change", loadAuditLog)
 document.getElementById("btn-clear-audit").addEventListener("click", async () => {
   await invoke("clear_audit_log");
   await loadAuditLog();
+  showToast("Audit log cleared");
 });
 
 // 3. Connectors & MCP
@@ -510,6 +532,7 @@ document.getElementById("btn-dash-save-cfg").addEventListener("click", async () 
   currentConfig.voice.voice_barge_in = document.getElementById("d-barge").checked;
   await invoke("update_config", { payload: currentConfig });
   document.getElementById("d-save-status").textContent = "Settings saved.";
+  showToast("Settings saved");
 });
 
 function escapeHtml(s) {
