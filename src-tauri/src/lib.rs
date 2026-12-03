@@ -69,7 +69,7 @@ fn build_system_prompt(state: &AppState) -> String {
     };
 
     format!(
-        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Desktop Action Priority (\"Hands\")\n- **Tier 1 (Prefer first):** Use `media_control` for play/pause/next/volume, `word_write_draft` for Microsoft Word documents/reports (ALWAYS leave the document open and unsaved for user review unless explicitly asked to save to a file path), `list_windows` / `focus_window` / `wait_ms` to swap between apps, and `list_browser_tabs` / `switch_browser_tab` to inspect or switch active browser tabs. When switching tabs and multiple matches or no specific tab was named, list the open tabs via `list_browser_tabs` and ask the user to clarify which tab to move to.\n- **Tier 2 (UI Automation):** Use `ui_inspect` then `ui_click` to click named controls cleanly.\n- **Tier 3 (Mouse/Keyboard Fallback):** Use `see_screen` (passing its screen size into `mouse_click`), `type_text`, `press_hotkey`, and `mouse_scroll` when UIA cannot see custom elements.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Desktop Action Priority (\"Hands\")\n- **Music & Media:** ALWAYS use `play_music(query, source)` when the user asks to play a song, artist, video, or playlist (default source `\"youtube\"`, or `\"spotify\"` only if requested). NEVER use `mouse_click` or `ui_click` to hunt for Play buttons. Use `media_control` for play_pause/next/prev/volume.\n- **Tier 1 (Structured App & Tab Control):** Use `word_write_draft` for Microsoft Word documents/reports (ALWAYS leave the document open and unsaved for user review unless explicitly asked to save to a file path), `list_windows` / `focus_window` / `wait_ms` to swap between apps, and `list_browser_tabs` / `switch_browser_tab` to inspect or switch active browser tabs. If `switch_browser_tab` returns multiple matches or the user didn't specify a tab name, list the open tabs and ask the user to clarify which tab to move to.\n- **Tier 2 (UI Automation):** Use `ui_inspect` then `ui_click` to click named controls cleanly.\n- **Tier 3 (Mouse/Keyboard Fallback):** Use `see_screen` (passing its screen size into `mouse_click`), `type_text`, `press_hotkey`, and `mouse_scroll` when UIA cannot see custom elements.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
@@ -731,5 +731,31 @@ mod tests {
         assert_eq!(tools::resolve_policy("word_write_draft", &p), "ask");
         p.tool_policies.insert("mouse_click".to_string(), "block".to_string());
         assert_eq!(tools::resolve_policy("mouse_click", &p), "block");
+    }
+
+    #[test]
+    fn test_extract_youtube_video_id() {
+        let sample = r#"{"videoRenderer":{"videoId":"jfKfPfyJRdk","title":"lofi"}}"#;
+        assert_eq!(
+            hands::extract_youtube_video_id(sample),
+            Some("jfKfPfyJRdk".to_string())
+        );
+        assert_eq!(hands::extract_youtube_video_id("{\"videoId\":\"short\"}"), None);
+        assert_eq!(hands::extract_youtube_video_id("<html>no id</html>"), None);
+    }
+
+    #[test]
+    fn test_autonomous_never_asks() {
+        let mut p = config::PermissionsConfig::default();
+        assert_eq!(tools::resolve_policy("play_music", &p), "allow");
+        assert_eq!(tools::resolve_policy("mouse_click", &p), "ask");
+
+        p.approval_mode = "autonomous".to_string();
+        assert_eq!(tools::resolve_policy("play_music", &p), "allow");
+        assert_eq!(tools::resolve_policy("mouse_click", &p), "allow");
+        assert_eq!(tools::resolve_policy("run_powershell", &p), "allow");
+
+        p.tool_policies.insert("run_powershell".to_string(), "block".to_string());
+        assert_eq!(tools::resolve_policy("run_powershell", &p), "block");
     }
 }

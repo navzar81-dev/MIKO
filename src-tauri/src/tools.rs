@@ -90,6 +90,11 @@ pub fn tool_schemas() -> Vec<Value> {
             "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}
         }),
         json!({
+            "name": "play_music",
+            "description": "Play a song, artist, or playlist seamlessly on YouTube (default) or Spotify without clicking UI buttons.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "source": {"type": "string", "description": "youtube or spotify"}}, "required": ["query"]}
+        }),
+        json!({
             "name": "media_control",
             "description": "Send native Windows media/volume keys (play_pause, next, prev, stop, volume_up, volume_down, mute).",
             "parameters": {"type": "object", "properties": {"action": {"type": "string"}}, "required": ["action"]}
@@ -171,7 +176,7 @@ pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
     if explicit == "block" {
         return "block".to_string();
     }
-    match perms.approval_mode.as_str() {
+    match perms.approval_mode.trim().to_ascii_lowercase().as_str() {
         "ask_always" => "ask".to_string(),
         "autonomous" => "allow".to_string(),
         _ => explicit,
@@ -433,6 +438,13 @@ async fn execute_tool_inner(
                 Ok(desc) => format!("{}\n\n[Screen size: {}x{}]", desc, w, h),
                 Err(e) => format!("Vision error: {}", e),
             }
+        }
+        "play_music" => {
+            let query = args["query"].as_str().unwrap_or("").to_string();
+            let src = args["source"].as_str().map(|s| s.to_string());
+            hands::play_music(&query, src.as_deref())
+                .await
+                .unwrap_or_else(|e| e)
         }
         "media_control" => {
             let action = args["action"].as_str().unwrap_or("").to_string();

@@ -33,6 +33,7 @@ const BUILTIN_TOOLS = [
   { name: "open_app_or_url", desc: "Launch Windows apps or URLs" },
   { name: "clipboard_write", desc: "Write text to Windows clipboard" },
   { name: "see_screen", desc: "Capture & analyze laptop screen" },
+  { name: "play_music", desc: "Play a song/playlist directly on YouTube or Spotify" },
   { name: "media_control", desc: "Play/pause, skip tracks & adjust volume" },
   { name: "list_windows", desc: "List open Windows apps & titles" },
   { name: "focus_window", desc: "Switch focus to a running application" },
@@ -160,7 +161,7 @@ async function loadPermissions() {
 
   const DEFAULT_ALLOW_TOOLS = new Set([
     "read_file", "list_dir", "get_system_info", "search_web", "clipboard_read",
-    "load_skill", "save_memory", "search_memory", "media_control",
+    "load_skill", "save_memory", "search_memory", "play_music", "media_control",
     "list_windows", "focus_window", "wait_ms", "list_browser_tabs", "ui_inspect"
   ]);
   const defaultPol = (name) => DEFAULT_ALLOW_TOOLS.has(name) ? "allow" : "ask";

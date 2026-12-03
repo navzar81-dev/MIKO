@@ -419,6 +419,7 @@ if ($out.Count -eq 0) {{ 'No open browser tabs found via UI Automation.' }} else
 }
 
 /// Switches to an open browser tab matching `title_contains` using Windows UI Automation.
+/// If multiple tabs match and none is an exact title match, returns the numbered matches so the user can clarify.
 pub fn switch_browser_tab(title_contains: &str) -> Result<String, String> {
     let needle = title_contains.trim().replace('\'', "''");
     if needle.is_empty() {
@@ -433,6 +434,7 @@ $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Window
 $tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
 $needle = '{needle}'.ToLower()
 $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
+$matches = @()
 foreach ($w in $wins) {{
   $wt = $w.Current.Name
   if (-not $wt) {{ continue }}
@@ -442,17 +444,29 @@ foreach ($w in $wins) {{
   foreach ($t in $tabs) {{
     $n = $t.Current.Name
     if ($n -and $n.ToLower().Contains($needle)) {{
-      try {{
-        $pat = $t.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-        $pat.Select()
-      }} catch {{}}
-      $hwnd = [IntPtr]$w.Current.NativeWindowHandle
-      Write-Output "SELECTED|$($hwnd.ToInt64())|$n"
-      exit 0
+      $matches += [PSCustomObject]@{{ Tab = $t; Win = $w; Name = $n }}
     }}
   }}
 }}
-Write-Output 'NOT_FOUND'
+if ($matches.Count -eq 0) {{ Write-Output 'NOT_FOUND'; exit 0 }}
+$exact = $matches | Where-Object {{ $_.Name.ToLower() -eq $needle }} | Select-Object -First 1
+if (-not $exact -and $matches.Count -eq 1) {{ $exact = $matches[0] }}
+if ($exact) {{
+  try {{
+    $pat = $exact.Tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    $pat.Select()
+  }} catch {{}}
+  $hwnd = [IntPtr]$exact.Win.Current.NativeWindowHandle
+  Write-Output "SELECTED|$($hwnd.ToInt64())|$($exact.Name)"
+  exit 0
+}}
+$i = 1
+$lines = @("MULTIPLE")
+foreach ($m in ($matches | Select-Object -First 15)) {{
+  $lines += "  [$i] $($m.Name)"
+  $i++
+}}
+$lines -join "`n"
 "#
     );
     let res = run_ps_hidden(&script)?;
@@ -468,6 +482,12 @@ Write-Output 'NOT_FOUND'
             }
             return Ok(format!("Switched to browser tab '{}'.", tab_name));
         }
+    }
+    if let Some(rest) = res.strip_prefix("MULTIPLE\n") {
+        return Ok(format!(
+            "Multiple open browser tabs match '{}':\n{}\nAsk the user which tab to switch to.",
+            title_contains, rest
+        ));
     }
     Err(format!("No open browser tab matched '{}'.", title_contains))
 }
@@ -547,28 +567,46 @@ if ($target) {{
 }}
 if ($null -eq $el) {{ Write-Output 'NO_WIN'; exit 0 }}
 $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$allowedTypes = @('Button','TabItem','MenuItem','Edit','Hyperlink','ListItem','CheckBox','ComboBox')
+$escaped = [regex]::Escape($ctrl)
+$best = $null
+$bestScore = 99
 foreach ($c in $all) {{
   $n = $c.Current.Name
-  if ($n -and $n.ToLower().Contains($ctrl)) {{
-    try {{
-      $inv = $c.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-      $inv.Invoke()
-      Write-Output "INVOKED|$n"
-      exit 0
-    }} catch {{}}
-    try {{
-      $sel = $c.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-      $sel.Select()
-      Write-Output "INVOKED|$n"
-      exit 0
-    }} catch {{}}
-    $r = $c.Current.BoundingRectangle
-    if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {{
-      $cx = [int]($r.X + $r.Width / 2)
-      $cy = [int]($r.Y + $r.Height / 2)
-      Write-Output "CLICK|$cx|$cy|$n"
-      exit 0
-    }}
+  if (-not $n) {{ continue }}
+  $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
+  if ($tp -notin $allowedTypes) {{ continue }}
+  $nLow = $n.ToLower().Trim()
+  $score = 99
+  if ($nLow -eq $ctrl) {{ $score = 0 }}
+  elseif ($nLow -match "(^|\b)$escaped(\b|$)") {{ $score = 1 }}
+  elseif ($nLow.Contains($ctrl)) {{ $score = 2 }}
+  if ($score -lt $bestScore) {{
+    $best = $c
+    $bestScore = $score
+    if ($score -eq 0) {{ break }}
+  }}
+}}
+if ($null -ne $best) {{
+  $n = $best.Current.Name
+  try {{
+    $inv = $best.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $inv.Invoke()
+    Write-Output "INVOKED|$n"
+    exit 0
+  }} catch {{}}
+  try {{
+    $sel = $best.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    $sel.Select()
+    Write-Output "INVOKED|$n"
+    exit 0
+  }} catch {{}}
+  $r = $best.Current.BoundingRectangle
+  if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {{
+    $cx = [int]($r.X + $r.Width / 2)
+    $cy = [int]($r.Y + $r.Height / 2)
+    Write-Output "CLICK|$cx|$cy|$n"
+    exit 0
   }}
 }}
 Write-Output 'NOT_FOUND'
@@ -665,4 +703,80 @@ try {{
         )),
         other => Ok(other),
     }
+}
+
+fn encode_query_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// Extracts the first valid 11-character YouTube videoId from YouTube search HTML.
+pub fn extract_youtube_video_id(html: &str) -> Option<String> {
+    let marker = "\"videoId\":\"";
+    for part in html.split(marker).skip(1) {
+        if let Some(end) = part.find('"') {
+            let candidate = &part[..end];
+            if candidate.len() == 11
+                && candidate
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn open_url_hidden(url: &str) -> Result<(), String> {
+    let escaped = url.replace('\'', "''");
+    run_ps_hidden(&format!("Start-Process '{}'", escaped)).map(|_| ())
+}
+
+/// Plays a song, artist, or playlist seamlessly on YouTube (default) or Spotify with zero UI clicking.
+pub async fn play_music(query: &str, source: Option<&str>) -> Result<String, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("Provide a song, artist, or playlist name to play.".to_string());
+    }
+    let encoded = encode_query_component(q);
+    let src = source.unwrap_or("youtube").trim().to_ascii_lowercase();
+
+    if src == "spotify" {
+        let uri = format!("spotify:search:{}", encoded.replace('+', "%20"));
+        if open_url_hidden(&uri).is_ok() {
+            return Ok(format!("Opened Spotify directly to '{}'.", q));
+        }
+    }
+
+    let search_url = format!("https://www.youtube.com/results?search_query={}", encoded);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    if let Ok(resp) = client
+        .get(&search_url)
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        .send()
+        .await
+    {
+        if let Ok(html) = resp.text().await {
+            if let Some(vid) = extract_youtube_video_id(&html) {
+                let watch_url = format!("https://www.youtube.com/watch?v={}&autoplay=1", vid);
+                open_url_hidden(&watch_url)?;
+                return Ok(format!("Playing '{}' on YouTube ({}).", q, watch_url));
+            }
+        }
+    }
+
+    open_url_hidden(&search_url)?;
+    Ok(format!("Opened YouTube search results for '{}'.", q))
 }

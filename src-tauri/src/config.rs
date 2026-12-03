@@ -84,6 +84,7 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "load_skill",
         "save_memory",
         "search_memory",
+        "play_music",
         "media_control",
         "list_windows",
         "focus_window",
