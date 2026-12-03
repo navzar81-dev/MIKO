@@ -1,0 +1,79 @@
+MIKO — END-USER LICENSE AGREEMENT & TERMS OF USE
+Effective Date: December 3, 2026
+Project: MIKO (Rust / Tauri v2 Desktop Companion)
+Repository: https://github.com/navzar81-dev/MIKO
+Website: https://miko-assistant.netlify.app
+
+PLEASE READ THIS AGREEMENT CAREFULLY BEFORE INSTALLING OR USING MIKO.
+BY CLICKING "I AGREE", INSTALLING, OR RUNNING THIS SOFTWARE, YOU AGREE TO BE BOUND BY THESE TERMS AND CONDITIONS IN ADDITION TO THE APACHE LICENSE, VERSION 2.0. IF YOU DO NOT AGREE, DO NOT INSTALL OR USE THIS SOFTWARE.
+
+======================================================================
+1. VOLUNTARY INSTALLATION & USER RESPONSIBILITY
+======================================================================
+Installing and running MIKO on Windows is strictly voluntary and done entirely at your own risk. You are solely responsible for:
+- Verifying compatibility with your operating system, hardware, and installed software;
+- Maintaining independent backups of all important files, databases, and system configurations prior to installation and use;
+- Determining whether MIKO is suitable for your personal or organizational environment.
+
+======================================================================
+2. SYSTEM PERMISSIONS & AGENTIC TOOL EXECUTION
+======================================================================
+MIKO is an agentic desktop companion capable of executing local actions on your computer when invoked or configured, including:
+- Reading and writing local files;
+- Executing Windows PowerShell commands (run_powershell);
+- Launching applications or URLs (open_app_or_url);
+- Capturing screenshots (see_screen) and reading/writing clipboard contents;
+- Connecting to external Model Context Protocol (MCP) servers (stdio or HTTP).
+
+MIKO includes a Permissions & Safety Dashboard (Smart, Ask Always, and Autonomous modes, per-tool Allow/Ask/Block rules, folder scoping, and an Action Audit Log). YOU ARE SOLELY RESPONSIBLE for configuring these permission policies and reviewing any confirmation prompt before approving an action. Enabling Autonomous mode or setting sensitive tools to Allow transfers full responsibility for every resulting system change directly to you.
+
+======================================================================
+3. AI-GENERATED OUTPUTS & UNINTENDED ACTIONS
+======================================================================
+MIKO relies on Large Language Models (LLMs) that are probabilistic and may produce inaccurate, incomplete, or unintended responses, commands, or file edits. You must independently verify all AI outputs, code, and shell commands before relying on or executing them.
+
+======================================================================
+4. PROHIBITED USE & MISUSE
+======================================================================
+You agree NOT to use MIKO for any unlawful, unauthorized, or harmful purpose, including unauthorized access to systems/data, deploying malware, automated abuse, or violating applicable laws or third-party terms. Any misuse of MIKO is solely the responsibility of the User.
+
+======================================================================
+5. THIRD-PARTY SERVICES, APIS & MCP CONNECTORS
+======================================================================
+MIKO integrates with third-party LLM providers (e.g., Google Gemini, OpenAI, Anthropic, Ollama), Microsoft Edge Neural TTS, and third-party MCP servers configured by you. The developers do not control, endorse, or guarantee the availability, security, privacy, or pricing of any third-party service. You are solely responsible for your API keys, credentials, and usage charges.
+
+======================================================================
+6. DISCLAIMER OF WARRANTIES ("AS IS")
+======================================================================
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT, SECURITY, OR RELIABILITY. THE DEVELOPERS DO NOT WARRANT THAT THE SOFTWARE WILL BE ERROR-FREE OR UNINTERRUPTED.
+
+======================================================================
+7. LIMITATION OF LIABILITY (ZERO DEVELOPER LIABILITY)
+======================================================================
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE AUTHORS, DEVELOPERS, COPYRIGHT HOLDERS, OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, CONSEQUENTIAL, OR PUNITIVE DAMAGES WHATSOEVER — INCLUDING BUT NOT LIMITED TO:
+- System damage, OS instability, or hardware/software failure;
+- Loss, corruption, or deletion of files, data, databases, or credentials;
+- Unintended PowerShell, file, or application executions or third-party API charges;
+- Loss of profits, business interruption, or security breaches;
+
+ARISING OUT OF OR IN ANY WAY RELATED TO THE DOWNLOAD, INSTALLATION, CONFIGURATION, USE, MISUSE, OR INABILITY TO USE THE SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+======================================================================
+8. INDEMNIFICATION
+======================================================================
+You agree to indemnify and hold harmless the developers and contributors of MIKO from any claims, damages, losses, or expenses arising from your installation, configuration, use, or misuse of the Software.
+
+======================================================================
+9. APACHE LICENSE, VERSION 2.0 (SOURCE CODE)
+======================================================================
+Copyright 2026 MIKO Contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at:
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the LICENSE file in the repository for the full Apache License 2.0 text.

@@ -43,6 +43,7 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
-    "resources": ["../bundled_skills"]
+    "resources": ["../bundled_skills"],
+    "licenseFile": "../EULA.txt"
   }
 }
