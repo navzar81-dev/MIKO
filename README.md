@@ -77,4 +77,4 @@ The installer is generated at `src-tauri\target\release\bundle\nsis\MIKO_1.0.0_x
 ---
 
 ## License
-[MIT](LICENSE)
+[Apache-2.0](LICENSE)
