@@ -2,7 +2,10 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-5.06%20MB%20NSIS-34d399.svg)]()
+[![Installer](https://img.shields.io/badge/Installer-5.06%20MB%20NSIS-34d399.svg)](https://miko-assistant.netlify.app)
+[![Website](https://img.shields.io/badge/Website-miko--assistant.netlify.app-10b981.svg)](https://miko-assistant.netlify.app)
+
+**Website & Windows Installer:** https://miko-assistant.netlify.app
 
 **MIKO** is an ultra-lightweight (**~5.06 MB** Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, hands-free neural voice, persistent SQLite memory, a **3-tier Permissions Gate with Action Audit Log**, a **Connectors & MCP Hub**, and **Custom Markdown Skills** — all inside a calm **Nordic Slate & Sage** interface.
 
