@@ -22,6 +22,10 @@
         <button class="nav-item" data-tab="settings">Voice, Brain &amp; UI</button>
       </nav>
       <div class="sb-footer">
+        <div class="sb-version-row">
+          <span id="dash-version" class="version-pill">v1.1.0</span>
+          <button id="btn-check-update" class="update-check-btn">Check Updates</button>
+        </div>
         <button id="dash-theme-btn" class="theme-btn">🌙 Dark Mode</button>
       </div>
     </aside>
@@ -30,6 +34,13 @@
       <!-- 1. Overview -->
       <section id="tab-overview" class="tab-panel">
         <h1>Overview</h1>
+        <div id="update-banner" class="update-banner hidden">
+          <div>
+            <strong id="update-banner-title">Update available</strong>
+            <div id="update-banner-notes" class="muted"></div>
+          </div>
+          <button id="btn-install-update" class="primary">Install Update &amp; Restart</button>
+        </div>
         <div class="cards-grid" id="overview-cards"></div>
         <h2 class="sub-heading">Recent Tool &amp; Permission Activity</h2>
         <div id="overview-audit" class="list-stack"></div>

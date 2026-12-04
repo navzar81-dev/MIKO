@@ -6,6 +6,7 @@ const notchPill = document.getElementById("notch-pill");
 const drawer = document.getElementById("drawer");
 const messagesEl = document.getElementById("messages");
 const toolStatusEl = document.getElementById("tool-status");
+const toolStatusTextEl = document.getElementById("tool-status-text");
 const promptInput = document.getElementById("prompt-input");
 const modelBadge = document.getElementById("model-badge");
 const ttsToggleBtn = document.getElementById("btn-tts-toggle");
@@ -15,6 +16,9 @@ const micBtn = document.getElementById("btn-mic");
 const chatView = document.getElementById("chat-view");
 const settingsView = document.getElementById("settings-view");
 const setupView = document.getElementById("setup-view");
+const drawerUpdateBar = document.getElementById("drawer-update-bar");
+const drawerUpdateText = document.getElementById("drawer-update-text");
+const drawerUpdateBtn = document.getElementById("btn-drawer-update");
 
 let expanded = false;
 let currentConfig = null;
@@ -25,15 +29,64 @@ function escapeHtml(s) {
   return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+const FRIENDLY_ACTION_NAMES = {
+  read_file: "Reading a file",
+  write_file: "Saving a file",
+  list_dir: "Browsing folder",
+  run_powershell: "Running system command",
+  search_web: "Searching the web",
+  open_app_or_url: "Opening app or link",
+  get_system_info: "Checking PC health",
+  clipboard_read: "Reading clipboard",
+  clipboard_write: "Copying to clipboard",
+  load_skill: "Reading skill guide",
+  save_memory: "Saving memory",
+  search_memory: "Searching memory",
+  see_screen: "Looking at your screen",
+  play_music: "Playing music",
+  media_control: "Controlling media",
+  list_windows: "Checking open apps",
+  focus_window: "Switching window",
+  wait_ms: "Waiting briefly",
+  list_browser_tabs: "Checking browser tabs",
+  switch_browser_tab: "Switching browser tab",
+  navigate_browser_tab: "Opening link in existing tab",
+  close_browser_tab: "Closing browser tab",
+  ui_inspect: "Inspecting app controls",
+  ui_click: "Clicking app control",
+  mouse_click: "Clicking on screen",
+  mouse_scroll: "Scrolling screen",
+  type_text: "Typing text",
+  press_hotkey: "Pressing shortcut",
+  word_write_draft: "Writing in Microsoft Word",
+};
+
+function friendlyActionText(name) {
+  if (FRIENDLY_ACTION_NAMES[name]) return FRIENDLY_ACTION_NAMES[name];
+  if (String(name).startsWith("mcp_")) return `Running ${name.slice(4).replace(/_/g, " ")}`;
+  return `Running ${name.replace(/_/g, " ")}`;
+}
+
+function setBtnIcon(btn, symbolId) {
+  const useEl = btn?.querySelector("use");
+  if (useEl) useEl.setAttribute("href", symbolId);
+}
+
 function applyTheme(mode) {
   themeMode = mode === "light" ? "light" : "dark";
   document.body.classList.toggle("theme-light", themeMode === "light");
-  themeToggleBtn.textContent = themeMode === "light" ? "☀️" : "🌙";
+  setBtnIcon(themeToggleBtn, themeMode === "light" ? "#i-sun" : "#i-moon");
+  const label = themeMode === "light" ? "Light mode (click for Dark)" : "Dark mode (click for Light)";
+  themeToggleBtn.title = label;
+  themeToggleBtn.setAttribute("aria-label", label);
 }
 
 function syncTtsButton() {
-  ttsToggleBtn.textContent = ttsReplyEnabled ? "🔊" : "🔇";
+  setBtnIcon(ttsToggleBtn, ttsReplyEnabled ? "#i-vol" : "#i-vol-off");
   ttsToggleBtn.classList.toggle("active", ttsReplyEnabled);
+  const label = ttsReplyEnabled ? "Voice replies on" : "Voice replies muted";
+  ttsToggleBtn.title = label;
+  ttsToggleBtn.setAttribute("aria-label", label);
 }
 
 function setEyeState(state) {
@@ -57,7 +110,9 @@ function appendMessage(role, text) {
 
 async function refreshStatus() {
   const st = await invoke("get_status");
-  modelBadge.textContent = `${st.provider}:${st.model} · ${st.skills_count} skills`;
+  const shortModel = String(st.model || "").split("/").pop() || st.model;
+  modelBadge.textContent = shortModel;
+  modelBadge.title = `v${st.version || "1.1.0"} · ${st.provider}:${st.model} · ${st.skills_count} skills`;
 }
 
 async function init() {
@@ -76,7 +131,10 @@ listen("miko-event", (e) => {
   if (event === "state") {
     setEyeState(data.state);
     if (data.state === "idle") toolStatusEl.classList.add("hidden");
-    micBtn.textContent = data.state === "speaking" ? "⏹" : "🎤";
+    const isSpeaking = data.state === "speaking";
+    setBtnIcon(micBtn, isSpeaking ? "#i-stop" : "#i-mic");
+    micBtn.title = isSpeaking ? "Stop speaking (Esc)" : "Voice command";
+    micBtn.setAttribute("aria-label", micBtn.title);
   } else if (event === "conversation_mode") {
     micBtn.classList.toggle("active", Boolean(data.active));
   } else if (event === "wake") {
@@ -85,7 +143,7 @@ listen("miko-event", (e) => {
     appendMessage("user", data.text);
   } else if (event === "tool_call") {
     setEyeState("acting");
-    toolStatusEl.textContent = `Running: ${data.name}...`;
+    toolStatusTextEl.textContent = `${friendlyActionText(data.name)}...`;
     toolStatusEl.classList.remove("hidden");
   } else if (event === "reply") {
     toolStatusEl.classList.add("hidden");
@@ -103,15 +161,41 @@ listen("miko-event", (e) => {
     refreshStatus();
   } else if (event === "toggle_hotkey") {
     setExpanded(!expanded);
+  } else if (event === "update_available" && data?.version) {
+    if (drawerUpdateText) drawerUpdateText.textContent = `MIKO v${data.version} ready`;
+    drawerUpdateBar?.classList.remove("hidden");
+  } else if (event === "update_downloading") {
+    if (drawerUpdateBtn) {
+      drawerUpdateBtn.disabled = true;
+      drawerUpdateBtn.textContent = "Updating...";
+    }
   }
 });
+
+drawerUpdateBtn?.addEventListener("click", async () => {
+  drawerUpdateBtn.disabled = true;
+  drawerUpdateBtn.textContent = "Updating...";
+  try {
+    await invoke("install_update");
+  } catch (err) {
+    appendMessage("error", `Update failed: ${err}`);
+    drawerUpdateBtn.disabled = false;
+    drawerUpdateBtn.textContent = "Update";
+  }
+});
+
+async function sendPromptText(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return;
+  appendMessage("user", text);
+  await invoke("send_prompt", { text, speak: ttsReplyEnabled });
+}
 
 async function sendPrompt() {
   const text = promptInput.value.trim();
   if (!text) return;
-  appendMessage("user", text);
   promptInput.value = "";
-  await invoke("send_prompt", { text, speak: ttsReplyEnabled });
+  await sendPromptText(text);
 }
 
 // Dragging on pill
@@ -178,6 +262,20 @@ document.getElementById("btn-collapse").addEventListener("click", () => setExpan
 document.getElementById("btn-send").addEventListener("click", sendPrompt);
 promptInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") sendPrompt();
+});
+document.querySelectorAll(".quick-chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    const prompt = chip.dataset.prompt || "";
+    if (!prompt) return;
+    if (chip.dataset.action === "send") {
+      sendPromptText(prompt);
+    } else {
+      promptInput.value = prompt;
+      promptInput.focus();
+      const pos = chip.dataset.cursor ? Number(chip.dataset.cursor) : prompt.length;
+      promptInput.setSelectionRange(pos, pos);
+    }
+  });
 });
 micBtn.addEventListener("click", () => invoke("toggle_conversation"));
 document.getElementById("btn-clear").addEventListener("click", async () => {

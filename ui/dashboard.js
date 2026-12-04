@@ -84,11 +84,59 @@ function applyTheme(mode) {
   document.getElementById("dash-theme-btn").textContent = isLight ? "☀️ Light Mode" : "🌙 Dark Mode";
 }
 
+function showUpdateBanner(info) {
+  const banner = document.getElementById("update-banner");
+  const title = document.getElementById("update-banner-title");
+  const notes = document.getElementById("update-banner-notes");
+  if (!banner || !info?.version) return;
+  title.textContent = `MIKO v${info.version} is available`;
+  notes.textContent = info.notes || "Signed desktop update ready to download and install.";
+  banner.classList.remove("hidden");
+}
+
 async function init() {
   currentConfig = await invoke("get_config");
   applyTheme(currentConfig.ui?.theme_mode || "dark");
+  try {
+    const ver = await invoke("get_app_version");
+    const badge = document.getElementById("dash-version");
+    if (badge && ver) badge.textContent = `v${ver}`;
+  } catch (_) {}
   await loadOverview();
 }
+
+document.getElementById("btn-check-update")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-check-update");
+  btn.disabled = true;
+  btn.textContent = "Checking...";
+  try {
+    const res = await invoke("check_for_update");
+    if (res.available) {
+      showUpdateBanner(res);
+      showToast(`Update v${res.version} available!`);
+    } else {
+      showToast(`MIKO v${res.current_version} is up to date.`);
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Check Updates";
+  }
+});
+
+document.getElementById("btn-install-update")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-install-update");
+  btn.disabled = true;
+  btn.textContent = "Downloading & installing...";
+  try {
+    await invoke("install_update");
+  } catch (err) {
+    showToast(String(err), true);
+    btn.disabled = false;
+    btn.textContent = "Install Update & Restart";
+  }
+});
 
 document.getElementById("dash-theme-btn").addEventListener("click", async () => {
   const next = document.body.classList.contains("theme-light") ? "dark" : "light";
@@ -105,6 +153,16 @@ listen("miko-event", (e) => {
   if (e.payload?.event === "config_updated" && e.payload.data) {
     currentConfig = e.payload.data;
     applyTheme(currentConfig.ui?.theme_mode || "dark");
+  }
+  if (e.payload?.event === "update_available" && e.payload.data) {
+    showUpdateBanner(e.payload.data);
+  }
+  if (e.payload?.event === "update_downloading") {
+    const btn = document.getElementById("btn-install-update");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Downloading & installing...";
+    }
   }
 });
 
@@ -146,6 +204,7 @@ async function loadOverview() {
   const modeKey = currentConfig?.permissions?.approval_mode || "smart";
 
   const cards = [
+    { label: "App Version", value: `v${st.version || "1.1.0"}` },
     { label: "AI Brain", value: `${st.provider} · ${st.model}` },
     { label: "Security Mode", value: `${modeLabels[modeKey] || modeKey} (${allowCount} allow / ${askCount} ask / ${blockCount} block)` },
     { label: "MCP Connectors", value: `${connCount} / ${mcpList.length} connected` },

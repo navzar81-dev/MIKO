@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
+use tauri_plugin_updater::UpdaterExt;
 use voice::{match_wake_phrase, normalize_phrase, VoiceEngine};
 
 pub struct AppState {
@@ -38,6 +39,7 @@ pub struct AppState {
 
 #[derive(Serialize)]
 struct StatusPayload {
+    version: String,
     provider: String,
     model: String,
     skills_count: usize,
@@ -254,6 +256,7 @@ fn get_status(state: tauri::State<'_, Arc<AppState>>) -> StatusPayload {
     let cfg = state.cfg.lock().unwrap();
     let skills_count = state.skills.lock().map(|s| s.skills.len()).unwrap_or(0);
     StatusPayload {
+        version: env!("CARGO_PKG_VERSION").to_string(),
         provider: cfg.llm.provider.clone(),
         model: cfg.llm.model.clone(),
         skills_count,
@@ -649,6 +652,79 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+#[derive(Serialize, Clone)]
+struct UpdateCheckResult {
+    available: bool,
+    current_version: String,
+    version: Option<String>,
+    notes: Option<String>,
+}
+
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+async fn check_for_update(app: AppHandle) -> Result<UpdateCheckResult, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let updater = app.updater().map_err(|e| format!("Updater init error: {e}"))?;
+    match updater.check().await {
+        Ok(Some(update)) => {
+            let info = UpdateCheckResult {
+                available: true,
+                current_version,
+                version: Some(update.version.clone()),
+                notes: update.body.clone(),
+            };
+            let _ = app.emit(
+                "miko-event",
+                json!({
+                    "event": "update_available",
+                    "data": {
+                        "version": info.version,
+                        "notes": info.notes,
+                        "current_version": info.current_version
+                    }
+                }),
+            );
+            Ok(info)
+        }
+        Ok(None) => Ok(UpdateCheckResult {
+            available: false,
+            current_version,
+            version: None,
+            notes: None,
+        }),
+        Err(e) => Err(format!("Update check failed: {e}")),
+    }
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let updater = app.updater().map_err(|e| format!("Updater init error: {e}"))?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|e| format!("Update check failed: {e}"))?
+    else {
+        return Err("No update available".to_string());
+    };
+    let _ = app.emit(
+        "miko-event",
+        json!({"event": "update_downloading", "data": {"version": update.version}}),
+    );
+    update
+        .download_and_install(|_chunk, _total| {}, || {})
+        .await
+        .map_err(|e| format!("Update install failed: {e}"))?;
+    #[allow(unreachable_code)]
+    {
+        app.restart();
+        Ok(())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -681,6 +757,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state.clone())
         .on_window_event(|window, event| {
             if window.label() == "dashboard" {
@@ -769,10 +846,34 @@ pub fn run() {
                 }
             });
 
+            // Background signed update check 5s after startup
+            let app_upd = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if let Ok(updater) = app_upd.updater() {
+                    if let Ok(Some(update)) = updater.check().await {
+                        let _ = app_upd.emit(
+                            "miko-event",
+                            json!({
+                                "event": "update_available",
+                                "data": {
+                                    "version": update.version,
+                                    "notes": update.body,
+                                    "current_version": env!("CARGO_PKG_VERSION")
+                                }
+                            }),
+                        );
+                    }
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_status,
+            get_app_version,
+            check_for_update,
+            install_update,
             get_config,
             update_config,
             send_prompt,

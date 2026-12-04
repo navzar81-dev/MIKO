@@ -7,6 +7,87 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <!-- Uniform 16px Lucide-style SVG Sprite (Zero Emojis) -->
+  <svg class="svg-sprite" aria-hidden="true">
+    <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+      <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+      <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+      <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+    </symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+    </symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="4"></circle>
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+    </symbol>
+    <symbol id="i-vol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+      <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+    </symbol>
+    <symbol id="i-vol-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+      <line x1="22" y1="9" x2="16" y2="15"></line>
+      <line x1="16" y1="9" x2="22" y2="15"></line>
+    </symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 6h18"></path>
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path>
+    </symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="4" y1="21" x2="4" y2="14"></line>
+      <line x1="4" y1="10" x2="4" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="12"></line>
+      <line x1="12" y1="8" x2="12" y2="3"></line>
+      <line x1="20" y1="21" x2="20" y2="16"></line>
+      <line x1="20" y1="12" x2="20" y2="3"></line>
+      <line x1="2" y1="14" x2="6" y2="14"></line>
+      <line x1="10" y1="8" x2="14" y2="8"></line>
+      <line x1="18" y1="16" x2="22" y2="16"></line>
+    </symbol>
+    <symbol id="i-chev-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m18 15-6-6-6 6"></path>
+    </symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+      <line x1="12" y1="19" x2="12" y2="22"></line>
+    </symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+    </symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m5 12 7-7 7 7"></path>
+      <path d="M12 19V5"></path>
+    </symbol>
+    <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="6 4 20 12 6 20 6 4"></polygon>
+    </symbol>
+    <symbol id="i-screen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+      <line x1="8" y1="21" x2="16" y2="21"></line>
+      <line x1="12" y1="17" x2="12" y2="21"></line>
+    </symbol>
+    <symbol id="i-music" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 18V5l12-2v13"></path>
+      <circle cx="6" cy="18" r="3"></circle>
+      <circle cx="18" cy="16" r="3"></circle>
+    </symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+      <polyline points="14 2 14 8 20 8"></polyline>
+      <line x1="16" y1="13" x2="8" y2="13"></line>
+      <line x1="16" y1="17" x2="8" y2="17"></line>
+    </symbol>
+    <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M18 6 6 18"></path>
+      <path d="m6 6 12 12"></path>
+    </symbol>
+  </svg>
+
   <div id="root" class="state-idle">
     <!-- 3D Glossy Two-Eyes Notch Pill -->
     <div id="notch-pill" title="Drag to move · Click or press Ctrl+Space to open MIKO">
@@ -14,39 +95,49 @@
         <div class="eye left-eye"></div>
         <div class="eye right-eye"></div>
       </div>
-      <button id="btn-pill-close" title="Exit MIKO">×</button>
+      <button id="btn-pill-close" type="button" title="Exit MIKO" aria-label="Exit MIKO"><svg class="ico ico-xs"><use href="#i-x"></use></svg></button>
     </div>
 
-    <!-- Expandable Command Drawer -->
+    <!-- Expandable Command Drawer (Bento Companion) -->
     <div id="drawer" class="hidden">
       <div class="drawer-header">
         <div class="brand">
           <span class="dot"></span>
           <strong>MIKO</strong>
-          <span id="model-badge" class="badge">connecting...</span>
+          <span id="model-badge" class="model-sub">connecting...</span>
         </div>
-        <div class="header-actions">
-          <button id="btn-dashboard" title="Open MIKO Dashboard">⊞</button>
-          <button id="btn-theme-toggle" title="Toggle Dark / Light mode">🌙</button>
-          <button id="btn-tts-toggle" class="active" title="Toggle voice replies (ON)">🔊</button>
-          <button id="btn-clear" title="Clear conversation">Clear</button>
-          <button id="btn-settings" title="Settings">⚙</button>
-          <button id="btn-collapse" title="Collapse">▲</button>
+        <div class="header-capsule" role="toolbar" aria-label="MIKO drawer actions">
+          <button id="btn-dashboard" type="button" class="icon-btn" title="Open MIKO Dashboard" aria-label="Open MIKO Dashboard"><svg class="ico ico-sm"><use href="#i-grid"></use></svg></button>
+          <button id="btn-theme-toggle" type="button" class="icon-btn" title="Toggle Dark / Light mode" aria-label="Toggle Dark or Light mode"><svg class="ico ico-sm"><use href="#i-moon"></use></svg></button>
+          <button id="btn-tts-toggle" type="button" class="icon-btn active" title="Voice replies on" aria-label="Toggle voice replies"><svg class="ico ico-sm"><use href="#i-vol"></use></svg></button>
+          <button id="btn-clear" type="button" class="icon-btn" title="Clear conversation" aria-label="Clear conversation"><svg class="ico ico-sm"><use href="#i-trash"></use></svg></button>
+          <button id="btn-settings" type="button" class="icon-btn" title="Quick settings" aria-label="Quick settings"><svg class="ico ico-sm"><use href="#i-sliders"></use></svg></button>
+          <button id="btn-collapse" type="button" class="icon-btn" title="Collapse drawer" aria-label="Collapse drawer"><svg class="ico ico-sm"><use href="#i-chev-up"></use></svg></button>
         </div>
       </div>
 
       <!-- Main Chat View -->
       <div id="chat-view">
-        <div id="messages">
-          <div class="msg assistant">
-            Hi! Say <strong>"Hey Miko"</strong>, <strong>"Miko Wake Up"</strong>, or <strong>"Wake Up Buddy"</strong>—or type an instruction below.
-          </div>
+        <div id="drawer-update-bar" class="drawer-update-bar hidden">
+          <span id="drawer-update-text">Update available</span>
+          <button id="btn-drawer-update" type="button" class="primary">Update</button>
         </div>
-        <div id="tool-status" class="hidden"></div>
-        <div class="input-row">
-          <button id="btn-mic" title="Voice command">🎤</button>
+        <div id="messages">
+          <div class="msg assistant">Hi! Say "Hey Miko" or ask me anything below.</div>
+        </div>
+        <div id="tool-status" class="hidden">
+          <span class="status-pulse"></span>
+          <span id="tool-status-text">Working...</span>
+        </div>
+        <div class="quick-chips" role="group" aria-label="Quick actions">
+          <button type="button" class="quick-chip" data-action="send" data-prompt="What is currently on my screen?"><svg class="ico ico-sm"><use href="#i-screen"></use></svg>Check screen</button>
+          <button type="button" class="quick-chip" data-action="prefill" data-prompt="Play  on YouTube Music" data-cursor="5"><svg class="ico ico-sm"><use href="#i-music"></use></svg>Play music</button>
+          <button type="button" class="quick-chip" data-action="prefill" data-prompt="Write a Word document about "><svg class="ico ico-sm"><use href="#i-doc"></use></svg>Draft in Word</button>
+        </div>
+        <div class="input-row composer">
+          <button id="btn-mic" type="button" class="pill-mic" title="Voice command" aria-label="Voice command"><svg class="ico"><use href="#i-mic"></use></svg></button>
           <input id="prompt-input" type="text" placeholder="Ask MIKO anything..." autocomplete="off" />
-          <button id="btn-send">Send</button>
+          <button id="btn-send" type="button" class="pill-send" title="Send message" aria-label="Send message"><svg class="ico"><use href="#i-arrow-up"></use></svg></button>
         </div>
       </div>
 
@@ -109,7 +200,7 @@
                 <option value="en-US-GuyNeural">Guy (US · Male)</option>
                 <option value="en-US-AndrewNeural">Andrew (US · Warm Male)</option>
               </select>
-              <button id="btn-test-voice" type="button" title="Preview selected voice">▶</button>
+              <button id="btn-test-voice" type="button" class="icon-chip-btn" title="Preview selected voice" aria-label="Preview selected voice"><svg class="ico ico-sm"><use href="#i-play"></use></svg></button>
             </div>
           </label>
           <label class="checkbox-row">
@@ -173,7 +264,7 @@
         <div class="setup-step hidden" data-step="2">
           <div class="setup-title">Voice &amp; Auto-Mic Calibration</div>
           <div class="setup-row">
-            <button id="btn-setup-calibrate" type="button" class="primary">🎤 Auto-Calibrate Mic (1s)</button>
+            <button id="btn-setup-calibrate" type="button" class="primary icon-text-btn"><svg class="ico ico-sm"><use href="#i-mic"></use></svg>Auto-Calibrate Mic (1s)</button>
             <span id="setup-mic-status" class="setup-status">Click to detect mic</span>
           </div>
           <div class="setup-fields">
@@ -188,7 +279,7 @@
                 <option value="en-US-GuyNeural">Guy (US · Male)</option>
                 <option value="en-US-AndrewNeural">Andrew (US · Warm Male)</option>
               </select>
-              <button id="btn-setup-preview-voice" type="button">▶</button>
+              <button id="btn-setup-preview-voice" type="button" class="icon-chip-btn" title="Preview voice" aria-label="Preview voice"><svg class="ico ico-sm"><use href="#i-play"></use></svg></button>
             </div>
             <input id="setup-wake-phrases" type="text" placeholder="hey miko, miko wake up, wake up buddy" />
           </div>

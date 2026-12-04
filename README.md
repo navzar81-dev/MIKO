@@ -2,12 +2,12 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-3.10%20MB%20NSIS-34d399.svg)](https://miko-assistant.netlify.app)
+[![Installer](https://img.shields.io/badge/Installer-v1.1.0%20NSIS-34d399.svg)](https://miko-assistant.netlify.app)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.netlify.app-10b981.svg)](https://miko-assistant.netlify.app)
 
 **Website & Windows Installer:** https://miko-assistant.netlify.app
 
-**MIKO** is an ultra-lightweight (**~3.10 MB** Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, hands-free neural voice, persistent SQLite memory, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **Connectors & MCP Hub**, and **Custom Markdown Skills** — all inside a calm **Nordic Slate & Sage** interface.
+**MIKO** is an ultra-lightweight (**~3.26 MB** Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, hands-free neural voice, persistent SQLite memory, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **Connectors & MCP Hub**, and **Custom Markdown Skills** — all inside a calm **Nordic Slate & Sage** interface.
 
 <p align="center">
   <img src="docs/screenshots/website-hero.png" alt="MIKO Floating Pill Companion Showcase" width="820" />
@@ -19,7 +19,7 @@
 
 | Metric | Legacy Electron Build | Native Rust + Tauri v2 |
 |---|---|---|
-| **Installer Size** | ~353 MB | **3.10 MB** (~114× smaller) |
+| **Installer Size** | ~353 MB | **3.26 MB** (~108× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
 | **Startup & RAM** | Heavy multi-process | Instant launch, minimal memory |
 | **Security & Control** | Direct tool execution | 3-tier Permissions Gate + SQLite Audit Log |
@@ -151,7 +151,7 @@ npm run build
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.0.0_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.1.0_x64-setup.exe`
 
 ---
 
@@ -169,3 +169,13 @@ The installer is generated at:
 
 * **License:** [Apache License, Version 2.0](LICENSE)
 * **Terms & Conditions:** [TERMS.md](TERMS.md) — By downloading, installing, or using MIKO, you accept full responsibility for installation, permission policies, and all actions executed on your system. The Software is provided **"AS IS"** with zero developer liability for system damage, data loss, or misuse.
+
+---
+
+## Versioning & Signed Auto-Updates (`v1.1.0+`)
+
+- **Bento Companion Drawer & Custom Permission Popups**: Polished rounded drawer with SVG icon controls, plain-English action names, and risk color-coded permission popups.
+- **Signed Auto-Updater (`tauri-plugin-updater`)**: Checks `https://miko-assistant.netlify.app/updates/latest.json` on startup (and on demand in the Dashboard or Drawer) using Minisign signature verification before installing updates in passive mode.
+- **Release Scripts**:
+  - `scripts\bump-version.ps1 -Version X.Y.Z` — bumps SemVer across `package.json`, `Cargo.toml`, `tauri.conf.json`, and `CHANGELOG.md`.
+  - `scripts\publish-update-manifest.ps1 -Version X.Y.Z` — copies the signed NSIS installer and writes `updates/latest.json` for Netlify deployment.
