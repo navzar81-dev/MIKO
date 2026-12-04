@@ -1,8 +1,8 @@
 # MIKO Project Summary & Migration Guide
 
 **Version:** `1.0.0` (Pure Rust + Tauri v2 Edition)  
-**Primary App Repository:** `C:\Users\User\.gemini\antigravity\scratch\miko-rust`  
-**Website & Legacy Prototype Repository:** `C:\Users\User\.gemini\antigravity\scratch\miko-assistant`  
+**Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
+**Website & Legacy Prototype Repository:** `C:\Users\User\Software Projects\miko-assistant`  
 **Status:** Production-built, tested, pushed to GitHub, and live on Netlify.
 
 ---
