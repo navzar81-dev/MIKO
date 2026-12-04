@@ -5,10 +5,10 @@ use std::process::Command;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, TRUE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowTextW,
@@ -109,6 +109,16 @@ pub fn is_failsafe_corner() -> bool {
     let mut pt = POINT { x: 100, y: 100 };
     let ok = unsafe { GetCursorPos(&mut pt) };
     ok != 0 && pt.x <= 2 && pt.y <= 2
+}
+
+/// Global panic key check: returns true if `Esc` (`VK_ESCAPE`) is currently held down anywhere on Windows.
+pub fn is_escape_pressed() -> bool {
+    unsafe { (GetAsyncKeyState(0x1B) as u16 & 0x8000) != 0 }
+}
+
+/// Returns true if either the top-left failsafe corner or global `Esc` panic stop is triggered.
+pub fn is_panic_triggered() -> bool {
+    is_failsafe_corner() || is_escape_pressed()
 }
 
 /// Converts pixel coordinates `(x, y)` on a `screen_w x screen_h` display into normalized `0..=65535` absolute coordinates.
@@ -342,7 +352,7 @@ pub fn type_text(text: &str, press_enter: bool) -> Result<String, String> {
     Ok(format!("Typed {} characters.", char_count))
 }
 
-fn run_ps_hidden(script: &str) -> Result<String, String> {
+fn run_ps_hidden_with_env(script: &str, envs: &[(&str, &str)]) -> Result<String, String> {
     let tmp = std::env::temp_dir().join(format!(
         "miko_hands_{}.ps1",
         std::time::SystemTime::now()
@@ -351,11 +361,14 @@ fn run_ps_hidden(script: &str) -> Result<String, String> {
             .unwrap_or(0)
     ));
     let _ = fs::write(&tmp, script.as_bytes());
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&tmp)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+        .creation_flags(CREATE_NO_WINDOW);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let output = cmd.output();
     let _ = fs::remove_file(&tmp);
     match output {
         Ok(out) => {
@@ -375,101 +388,97 @@ fn run_ps_hidden(script: &str) -> Result<String, String> {
 
 /// Lists open tabs across running desktop browsers using Windows UI Automation.
 pub fn list_browser_tabs(browser_hint: Option<&str>) -> String {
-    let hint = browser_hint.unwrap_or("").replace('\'', "''");
-    let script = format!(
-        r#"
+    let script = r#"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
 $tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
-$hint = '{hint}'.ToLower()
+$hint = "$env:MIKO_HINT".ToLower()
 $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
 $out = @()
-foreach ($w in $wins) {{
+foreach ($w in $wins) {
   $wt = $w.Current.Name
-  if (-not $wt) {{ continue }}
+  if (-not $wt) { continue }
   $wtLow = $wt.ToLower()
   $isBrowser = ($wtLow -match 'edge|chrome|brave|firefox|opera|vivaldi')
-  if ($hint -and ($wtLow -notlike "*$hint*")) {{ continue }}
-  if (-not $hint -and -not $isBrowser) {{ continue }}
+  if ($hint -and ($wtLow -notlike "*$hint*")) { continue }
+  if (-not $hint -and -not $isBrowser) { continue }
   $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
-  if ($tabs.Count -gt 0) {{
+  if ($tabs.Count -gt 0) {
     $out += "Window [PID $($w.Current.ProcessId)]: $wt"
     $i = 1
-    foreach ($t in $tabs) {{
+    foreach ($t in $tabs) {
       $n = $t.Current.Name
-      if ($n) {{
+      if ($n) {
         $sel = ''
-        try {{
+        try {
           $pat = $t.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-          if ($pat.Current.IsSelected) {{ $sel = ' (Active)' }}
-        }} catch {{}}
+          if ($pat.Current.IsSelected) { $sel = ' (Active)' }
+        } catch {}
         $out += "  [$i] $n$sel"
         $i++
-        if ($i -gt 40) {{ break }}
-      }}
-    }}
-  }}
-}}
-if ($out.Count -eq 0) {{ 'No open browser tabs found via UI Automation.' }} else {{ $out -join "`n" }}
-"#
-    );
-    run_ps_hidden(&script).unwrap_or_else(|e| format!("Failed to list browser tabs: {}", e))
+        if ($i -gt 40) { break }
+      }
+    }
+  }
+}
+if ($out.Count -eq 0) { 'No open browser tabs found via UI Automation.' } else { $out -join "`n" }
+"#;
+    run_ps_hidden_with_env(script, &[("MIKO_HINT", browser_hint.unwrap_or(""))])
+        .unwrap_or_else(|e| format!("Failed to list browser tabs: {}", e))
 }
 
 /// Switches to an open browser tab matching `title_contains` using Windows UI Automation.
 /// If multiple tabs match and none is an exact title match, returns the numbered matches so the user can clarify.
 pub fn switch_browser_tab(title_contains: &str) -> Result<String, String> {
-    let needle = title_contains.trim().replace('\'', "''");
+    let needle = title_contains.trim();
     if needle.is_empty() {
         return Err("Provide a non-empty tab title or keyword to switch to.".to_string());
     }
-    let script = format!(
-        r#"
+    let script = r#"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
 $tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
-$needle = '{needle}'.ToLower()
+$needle = "$env:MIKO_NEEDLE".ToLower()
 $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
 $matches = @()
-foreach ($w in $wins) {{
+foreach ($w in $wins) {
   $wt = $w.Current.Name
-  if (-not $wt) {{ continue }}
+  if (-not $wt) { continue }
   $wtLow = $wt.ToLower()
-  if ($wtLow -notmatch 'edge|chrome|brave|firefox|opera|vivaldi') {{ continue }}
+  if ($wtLow -notmatch 'edge|chrome|brave|firefox|opera|vivaldi') { continue }
   $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
-  foreach ($t in $tabs) {{
+  foreach ($t in $tabs) {
     $n = $t.Current.Name
-    if ($n -and $n.ToLower().Contains($needle)) {{
-      $matches += [PSCustomObject]@{{ Tab = $t; Win = $w; Name = $n }}
-    }}
-  }}
-}}
-if ($matches.Count -eq 0) {{ Write-Output 'NOT_FOUND'; exit 0 }}
-$exact = $matches | Where-Object {{ $_.Name.ToLower() -eq $needle }} | Select-Object -First 1
-if (-not $exact -and $matches.Count -eq 1) {{ $exact = $matches[0] }}
-if ($exact) {{
-  try {{
+    if ($n -and $n.ToLower().Contains($needle)) {
+      $matches += [PSCustomObject]@{ Tab = $t; Win = $w; Name = $n }
+    }
+  }
+}
+if ($matches.Count -eq 0) { Write-Output 'NOT_FOUND'; exit 0 }
+$exact = $matches | Where-Object { $_.Name.ToLower() -eq $needle } | Select-Object -First 1
+if (-not $exact -and $matches.Count -eq 1) { $exact = $matches[0] }
+if ($exact) {
+  try {
     $pat = $exact.Tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
     $pat.Select()
-  }} catch {{}}
+  } catch {}
   $hwnd = [IntPtr]$exact.Win.Current.NativeWindowHandle
   Write-Output "SELECTED|$($hwnd.ToInt64())|$($exact.Name)"
   exit 0
-}}
+}
 $i = 1
 $lines = @("MULTIPLE")
-foreach ($m in ($matches | Select-Object -First 15)) {{
+foreach ($m in ($matches | Select-Object -First 15)) {
   $lines += "  [$i] $($m.Name)"
   $i++
-}}
+}
 $lines -join "`n"
-"#
-    );
-    let res = run_ps_hidden(&script)?;
+"#;
+    let res = run_ps_hidden_with_env(script, &[("MIKO_NEEDLE", needle)])?;
     if let Some(rest) = res.strip_prefix("SELECTED|") {
         let mut parts = rest.splitn(2, '|');
         if let (Some(hwnd_str), Some(tab_name)) = (parts.next(), parts.next()) {
@@ -492,48 +501,107 @@ $lines -join "`n"
     Err(format!("No open browser tab matched '{}'.", title_contains))
 }
 
+/// Navigates an already-open browser tab matching `title_contains` to `url` in-place (without opening a duplicate tab).
+pub fn navigate_browser_tab(title_contains: &str, url: &str) -> Result<String, String> {
+    let target_url = url.trim();
+    if target_url.is_empty() {
+        return Err("Provide a non-empty URL to navigate to.".to_string());
+    }
+    let switched = switch_browser_tab(title_contains)?;
+    if !switched.starts_with("Switched to browser tab") {
+        return Ok(switched);
+    }
+    wait_ms(150);
+    press_hotkey(&["ctrl".to_string(), "l".to_string()])?;
+    std::thread::sleep(Duration::from_millis(80));
+    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {}", e))?;
+    cb.set_text(target_url.to_string())
+        .map_err(|e| format!("Clipboard set failed: {}", e))?;
+    press_hotkey(&["ctrl".to_string(), "v".to_string()])?;
+    std::thread::sleep(Duration::from_millis(50));
+    press_hotkey(&["enter".to_string()])?;
+    Ok(format!("Navigated existing '{}' tab to {}.", title_contains, target_url))
+}
+
+/// Closes an open browser tab matching `title_contains` using Ctrl+W.
+pub fn close_browser_tab(title_contains: &str) -> Result<String, String> {
+    let switched = switch_browser_tab(title_contains)?;
+    if !switched.starts_with("Switched to browser tab") {
+        return Ok(switched);
+    }
+    wait_ms(120);
+    press_hotkey(&["ctrl".to_string(), "w".to_string()])?;
+    Ok(format!("Closed browser tab matching '{}'.", title_contains))
+}
+
+fn has_browser_tab_matching(needle: &str) -> bool {
+    let n = needle.trim().to_ascii_lowercase();
+    if n.is_empty() {
+        return false;
+    }
+    list_browser_tabs(None).to_ascii_lowercase().contains(&n)
+}
+
+fn is_youtube_music_app_open() -> Option<WindowInfo> {
+    find_window_by_title("youtube music")
+}
+
+fn foreground_hwnd_val() -> isize {
+    unsafe { GetForegroundWindow() as isize }
+}
+
 /// Inspects interactive UI controls in a window (defaults to foreground if `window_title` is empty).
-pub fn ui_inspect(window_title: Option<&str>) -> String {
-    let target = window_title.unwrap_or("").trim().replace('\'', "''");
-    let script = format!(
-        r#"
+/// When `query` is provided, filters controls whose name or type matches `query` before applying the result limit.
+pub fn ui_inspect(window_title: Option<&str>, query: Option<&str>) -> String {
+    let target = window_title.unwrap_or("").trim();
+    let q = query.unwrap_or("").trim();
+    let fg_hwnd = foreground_hwnd_val().to_string();
+    let script = r#"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WinFG {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }}'
-$target = '{target}'.ToLower()
+$target = "$env:MIKO_TARGET".ToLower()
+$query = "$env:MIKO_QUERY".ToLower()
 $el = $null
-if ($target) {{
+if ($target) {
   $root = [System.Windows.Automation.AutomationElement]::RootElement
   $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
-  foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {{
-    if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($target)) {{ $el = $w; break }}
-  }}
-}} else {{
-  $hwnd = [WinFG]::GetForegroundWindow()
-  if ($hwnd -ne [IntPtr]::Zero) {{ $el = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd) }}
-}}
-if ($null -eq $el) {{ 'Target window not found.'; exit 0 }}
+  foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+    if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($target)) { $el = $w; break }
+  }
+} else {
+  $fgVal = [int64]0
+  [void][int64]::TryParse("$env:MIKO_FG_HWND", [ref]$fgVal)
+  if ($fgVal -ne 0) { $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgVal) }
+}
+if ($null -eq $el) { 'Target window not found.'; exit 0 }
 $out = @("Window [PID $($el.Current.ProcessId)]: $($el.Current.Name)")
 $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','Slider')
 $cnt = 0
-foreach ($c in $all) {{
+foreach ($c in $all) {
   $name = $c.Current.Name
   $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
-  if ($name -and ($tp -in @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox'))) {{
+  $typeOk = ($tp -in $allowedTypes) -or ($query -and ($tp -in @('Text','Group')))
+  if ($name -and $typeOk) {
+    if ($query -and (-not $name.ToLower().Contains($query)) -and (-not $tp.ToLower().Contains($query))) { continue }
     $r = $c.Current.BoundingRectangle
-    if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {{
+    if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
       $cx = [int]($r.X + $r.Width / 2)
       $cy = [int]($r.Y + $r.Height / 2)
       $out += "[$tp] `"$name`" @ ($cx, $cy)"
       $cnt++
-      if ($cnt -ge 45) {{ break }}
-    }}
-  }}
-}}
+      if ($cnt -ge 45) { break }
+    }
+  }
+}
+if ($cnt -eq 0 -and $query) { $out += "No controls matched '$query'." }
 $out -join "`n"
-"#
-    );
-    run_ps_hidden(&script).unwrap_or_else(|e| format!("UI inspection failed: {}", e))
+"#;
+    run_ps_hidden_with_env(
+        script,
+        &[("MIKO_TARGET", target), ("MIKO_QUERY", q), ("MIKO_FG_HWND", &fg_hwnd)],
+    )
+    .unwrap_or_else(|e| format!("UI inspection failed: {}", e))
 }
 
 /// Clicks or invokes a named control inside the specified (or foreground) window via Windows UI Automation.
@@ -542,77 +610,79 @@ pub fn ui_click(window_title: Option<&str>, control_name: &str) -> Result<String
         let _ = focus_window(wt);
         wait_ms(150);
     }
-    let target = window_title.unwrap_or("").trim().replace('\'', "''");
-    let ctrl = control_name.trim().replace('\'', "''");
+    let target = window_title.unwrap_or("").trim();
+    let ctrl = control_name.trim();
     if ctrl.is_empty() {
         return Err("Provide a non-empty control_name.".to_string());
     }
-    let script = format!(
-        r#"
+    let fg_hwnd = foreground_hwnd_val().to_string();
+    let script = r#"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WinFG2 {{ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }}'
-$target = '{target}'.ToLower()
-$ctrl = '{ctrl}'.ToLower()
+$target = "$env:MIKO_TARGET".ToLower()
+$ctrl = "$env:MIKO_CTRL".ToLower()
 $el = $null
-if ($target) {{
+if ($target) {
   $root = [System.Windows.Automation.AutomationElement]::RootElement
   $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
-  foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {{
-    if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($target)) {{ $el = $w; break }}
-  }}
-}} else {{
-  $hwnd = [WinFG2]::GetForegroundWindow()
-  if ($hwnd -ne [IntPtr]::Zero) {{ $el = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd) }}
-}}
-if ($null -eq $el) {{ Write-Output 'NO_WIN'; exit 0 }}
+  foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+    if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($target)) { $el = $w; break }
+  }
+} else {
+  $fgVal = [int64]0
+  [void][int64]::TryParse("$env:MIKO_FG_HWND", [ref]$fgVal)
+  if ($fgVal -ne 0) { $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgVal) }
+}
+if ($null -eq $el) { Write-Output 'NO_WIN'; exit 0 }
 $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
 $allowedTypes = @('Button','TabItem','MenuItem','Edit','Hyperlink','ListItem','CheckBox','ComboBox')
 $escaped = [regex]::Escape($ctrl)
 $best = $null
 $bestScore = 99
-foreach ($c in $all) {{
+foreach ($c in $all) {
   $n = $c.Current.Name
-  if (-not $n) {{ continue }}
+  if (-not $n) { continue }
   $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
-  if ($tp -notin $allowedTypes) {{ continue }}
+  if ($tp -notin $allowedTypes) { continue }
   $nLow = $n.ToLower().Trim()
   $score = 99
-  if ($nLow -eq $ctrl) {{ $score = 0 }}
-  elseif ($nLow -match "(^|\b)$escaped(\b|$)") {{ $score = 1 }}
-  elseif ($nLow.Contains($ctrl)) {{ $score = 2 }}
-  if ($score -lt $bestScore) {{
+  if ($nLow -eq $ctrl) { $score = 0 }
+  elseif ($nLow -match "(^|\b)$escaped(\b|$)") { $score = 1 }
+  elseif ($nLow.Contains($ctrl)) { $score = 2 }
+  if ($score -lt $bestScore) {
     $best = $c
     $bestScore = $score
-    if ($score -eq 0) {{ break }}
-  }}
-}}
-if ($null -ne $best) {{
+    if ($score -eq 0) { break }
+  }
+}
+if ($null -ne $best) {
   $n = $best.Current.Name
-  try {{
+  try {
     $inv = $best.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
     $inv.Invoke()
     Write-Output "INVOKED|$n"
     exit 0
-  }} catch {{}}
-  try {{
+  } catch {}
+  try {
     $sel = $best.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
     $sel.Select()
     Write-Output "INVOKED|$n"
     exit 0
-  }} catch {{}}
+  } catch {}
   $r = $best.Current.BoundingRectangle
-  if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {{
+  if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
     $cx = [int]($r.X + $r.Width / 2)
     $cy = [int]($r.Y + $r.Height / 2)
     Write-Output "CLICK|$cx|$cy|$n"
     exit 0
-  }}
-}}
+  }
+}
 Write-Output 'NOT_FOUND'
-"#
-    );
-    let res = run_ps_hidden(&script)?;
+"#;
+    let res = run_ps_hidden_with_env(
+        script,
+        &[("MIKO_TARGET", target), ("MIKO_CTRL", ctrl), ("MIKO_FG_HWND", &fg_hwnd)],
+    )?;
     if let Some(name) = res.strip_prefix("INVOKED|") {
         return Ok(format!("Invoked UI control '{}'.", name));
     }
@@ -631,8 +701,8 @@ Write-Output 'NOT_FOUND'
     Err(format!("Control matching '{}' was not found.", control_name))
 }
 
-/// Drafts a formatted document in Microsoft Word and leaves it open for user review/save unless `save_path` is specified.
-pub fn word_write_draft(title: &str, content: &str, save_path: Option<&str>) -> Result<String, String> {
+/// Drafts or appends a formatted document in Microsoft Word and leaves it open for user review/save unless `save_path` is specified.
+pub fn word_write_draft(title: &str, content: &str, save_path: Option<&str>, append: bool) -> Result<String, String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -645,52 +715,84 @@ pub fn word_write_draft(title: &str, content: &str, save_path: Option<&str>) -> 
     };
     fs::write(&body_file, full_text.as_bytes()).map_err(|e| format!("Draft write failed: {}", e))?;
 
-    let title_ps = title.trim().replace('\'', "''");
-    let body_path_ps = body_file.to_string_lossy().replace('\'', "''");
-    let save_ps = save_path.unwrap_or("").trim().replace('\'', "''");
-
-    let script = format!(
-        r#"
-$title = '{title_ps}'
-$bodyPath = '{body_path_ps}'
-$savePath = '{save_ps}'
+    let body_path_str = body_file.to_string_lossy().to_string();
+    let script = r#"
+$title = "$env:MIKO_TITLE"
+$bodyPath = "$env:MIKO_BODY_PATH"
+$savePath = "$env:MIKO_SAVE_PATH"
+$appendMode = ($env:MIKO_APPEND -eq '1')
 $raw = Get-Content -Path $bodyPath -Raw -Encoding UTF8
-try {{
-  $word = New-Object -ComObject Word.Application
+try {
+  $word = $null
+  $doc = $null
+  $appended = $false
+  if ($appendMode) {
+    try {
+      $word = [System.Runtime.InteropServices.Marshal]::GetActiveObject("Word.Application")
+      if ($null -ne $word -and $word.Documents.Count -gt 0) {
+        $doc = $word.ActiveDocument
+        $appended = $true
+      }
+    } catch {}
+  }
+  if ($null -eq $word) {
+    $word = New-Object -ComObject Word.Application
+  }
   $word.Visible = $true
-  $doc = $word.Documents.Add()
+  if ($null -eq $doc) {
+    $doc = $word.Documents.Add()
+  }
   $sel = $word.Selection
-  if ($title) {{
+  if ($appended) {
+    $null = $sel.EndKey(6)
+    $sel.TypeParagraph()
+    $sel.TypeParagraph()
+  }
+  if ($title) {
     $sel.Font.Bold = 1
-    $sel.Font.Size = 16
+    $sel.Font.Size = if ($appended) { 13 } else { 16 }
     $sel.TypeText($title)
     $sel.TypeParagraph()
     $sel.TypeParagraph()
     $sel.Font.Bold = 0
     $sel.Font.Size = 11
     $lines = $raw -split "\r?\n", 3
-    if ($lines.Count -ge 3) {{ $sel.TypeText($lines[2]) }}
-  }} else {{
+    if ($lines.Count -ge 3) { $sel.TypeText($lines[2]) }
+  } else {
+    $sel.Font.Bold = 0
+    $sel.Font.Size = 11
     $sel.TypeText($raw)
-  }}
+  }
   $word.Activate()
-  if ($savePath) {{
+  if ($savePath) {
     $doc.SaveAs2($savePath)
     Write-Output "SAVED|$savePath"
-  }} else {{
+  } elseif ($appended) {
+    Write-Output 'APPENDED_OPEN'
+  } else {
     Write-Output 'OPEN_UNSAVED'
-  }}
-}} catch {{
+  }
+} catch {
   Start-Process notepad.exe -ArgumentList $bodyPath
   Write-Output "NOTEPAD|$bodyPath"
-}}
-"#
+}
+"#;
+    let res = run_ps_hidden_with_env(
+        script,
+        &[
+            ("MIKO_TITLE", title.trim()),
+            ("MIKO_BODY_PATH", &body_path_str),
+            ("MIKO_SAVE_PATH", save_path.unwrap_or("").trim()),
+            ("MIKO_APPEND", if append { "1" } else { "0" }),
+        ],
     );
-    let res = run_ps_hidden(&script);
     if !matches!(&res, Ok(s) if s.starts_with("NOTEPAD|")) {
         let _ = fs::remove_file(&body_file);
     }
     match res? {
+        s if s == "APPENDED_OPEN" => {
+            Ok("Added your continuation to the open Microsoft Word document and left it open for review.".to_string())
+        }
         s if s == "OPEN_UNSAVED" => {
             Ok("Drafted document in Microsoft Word and left it open (unsaved) for your review.".to_string())
         }
@@ -736,22 +838,28 @@ pub fn extract_youtube_video_id(html: &str) -> Option<String> {
 }
 
 fn open_url_hidden(url: &str) -> Result<(), String> {
-    let escaped = url.replace('\'', "''");
-    run_ps_hidden(&format!("Start-Process '{}'", escaped)).map(|_| ())
+    run_ps_hidden_with_env("Start-Process -FilePath $env:MIKO_URL", &[("MIKO_URL", url)]).map(|_| ())
 }
 
-/// Plays a song, artist, or playlist seamlessly on YouTube (default) or Spotify with zero UI clicking.
+/// Plays a song, artist, or playlist seamlessly on YouTube, YouTube Music, or Spotify, reusing any open player/tab in-place.
 pub async fn play_music(query: &str, source: Option<&str>) -> Result<String, String> {
-    let q = query.trim();
+    let q = query.trim().to_string();
     if q.is_empty() {
         return Err("Provide a song, artist, or playlist name to play.".to_string());
     }
-    let encoded = encode_query_component(q);
-    let src = source.unwrap_or("youtube").trim().to_ascii_lowercase();
+    let encoded = encode_query_component(&q);
+    let src_raw = source.unwrap_or("youtube").trim().to_ascii_lowercase();
+    let norm_src = match src_raw.as_str() {
+        "youtube_music" | "ytmusic" | "yt music" | "youtube music" => "youtube_music",
+        "spotify" => "spotify",
+        _ => "youtube",
+    }
+    .to_string();
 
-    if src == "spotify" {
+    if norm_src == "spotify" {
         let uri = format!("spotify:search:{}", encoded.replace('+', "%20"));
-        if open_url_hidden(&uri).is_ok() {
+        let res = tokio::task::spawn_blocking(move || open_url_hidden(&uri)).await;
+        if matches!(res, Ok(Ok(()))) {
             return Ok(format!("Opened Spotify directly to '{}'.", q));
         }
     }
@@ -762,6 +870,7 @@ pub async fn play_music(query: &str, source: Option<&str>) -> Result<String, Str
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
+    let mut video_id: Option<String> = None;
     if let Ok(resp) = client
         .get(&search_url)
         .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
@@ -769,14 +878,63 @@ pub async fn play_music(query: &str, source: Option<&str>) -> Result<String, Str
         .await
     {
         if let Ok(html) = resp.text().await {
-            if let Some(vid) = extract_youtube_video_id(&html) {
-                let watch_url = format!("https://www.youtube.com/watch?v={}&autoplay=1", vid);
-                open_url_hidden(&watch_url)?;
-                return Ok(format!("Playing '{}' on YouTube ({}).", q, watch_url));
-            }
+            video_id = extract_youtube_video_id(&html);
         }
     }
 
-    open_url_hidden(&search_url)?;
-    Ok(format!("Opened YouTube search results for '{}'.", q))
+    let q_clone = q.clone();
+    let enc_clone = encoded.clone();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let ytm_app = is_youtube_music_app_open();
+        let want_ytm = norm_src == "youtube_music" || (norm_src == "youtube" && ytm_app.is_some());
+
+        if want_ytm {
+            let ytm_url = match &video_id {
+                Some(vid) => format!("https://music.youtube.com/watch?v={}&autoplay=1", vid),
+                None => format!("https://music.youtube.com/search?q={}", enc_clone),
+            };
+            if has_browser_tab_matching("youtube music") {
+                if let Ok(msg) = navigate_browser_tab("YouTube Music", &ytm_url) {
+                    if msg.starts_with("Navigated existing") {
+                        return Ok(format!("Playing '{}' in your existing YouTube Music tab ({}).", q_clone, ytm_url));
+                    }
+                }
+            }
+            if ytm_app.is_some() {
+                let _ = focus_window("YouTube Music");
+                wait_ms(150);
+                // Focus YouTube Music's search input with '/', clear, and submit query in-place
+                let _ = type_text("/", false);
+                std::thread::sleep(Duration::from_millis(150));
+                let _ = press_hotkey(&["ctrl".to_string(), "a".to_string()]);
+                let _ = type_text(&q_clone, true);
+                wait_ms(1400);
+                if let Ok(click_msg) = ui_click(Some("YouTube Music"), "Play") {
+                    return Ok(format!("Searched and started '{}' inside the YouTube Music app ({}).", q_clone, click_msg));
+                }
+                return Ok(format!(
+                    "Searched '{}' inside the YouTube Music app. Use `ui_inspect(window_title=\"YouTube Music\", query=\"Play\")` then `ui_click` if playback hasn't started.",
+                    q_clone
+                ));
+            }
+            open_url_hidden(&ytm_url)?;
+            return Ok(format!("Playing '{}' on YouTube Music ({}).", q_clone, ytm_url));
+        }
+
+        let yt_url = match &video_id {
+            Some(vid) => format!("https://www.youtube.com/watch?v={}&autoplay=1", vid),
+            None => format!("https://www.youtube.com/results?search_query={}", enc_clone),
+        };
+        if has_browser_tab_matching("youtube") {
+            if let Ok(msg) = navigate_browser_tab("YouTube", &yt_url) {
+                if msg.starts_with("Navigated existing") {
+                    return Ok(format!("Replaced track in your existing YouTube tab with '{}' ({}).", q_clone, yt_url));
+                }
+            }
+        }
+        open_url_hidden(&yt_url)?;
+        Ok(format!("Playing '{}' on YouTube ({}).", q_clone, yt_url))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

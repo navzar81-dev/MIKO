@@ -47,9 +47,10 @@
             <label>
               Global Approval Mode
               <select id="perm-mode">
-                <option value="smart">Custom (Strict Per-Tool Allow / Block)</option>
-                <option value="autonomous">Autonomous (Allow all non-blocked tools)</option>
-                <option value="block_all">Lockdown (Block all tools)</option>
+                <option value="smart">Smart (Allow Safe, Ask on Sensitive)</option>
+                <option value="ask_always">Ask Permission Before Every Action</option>
+                <option value="autonomous">Autonomous (Allow All Non-Blocked)</option>
+                <option value="block_all">Lockdown (Block Everything)</option>
               </select>
             </label>
             <label>
@@ -58,19 +59,24 @@
             </label>
           </div>
           <div class="perm-legend" id="perm-summary-pills"></div>
+          <div class="risk-legend">
+            <span class="risk-safe">● Bright Green: Safe / Read-Only</span>
+            <span class="risk-moderate">● Amber: App Control</span>
+            <span class="risk-critical">● Red: Critical / System-Changing</span>
+          </div>
         </div>
 
-        <h2 class="sub-heading">Per-Tool Access Control (Allow · Block)</h2>
+        <h2 class="sub-heading">What MIKO Is Allowed to Do (Allow · Ask Permission · Block)</h2>
         <div id="perm-matrix" class="list-stack"></div>
 
         <div class="panel-head" style="margin-top:22px;">
-          <h2 class="sub-heading" style="margin:0;">Action Audit Log (Persisted Across Updates)</h2>
+          <h2 class="sub-heading" style="margin:0;">Action History Log (Saved Across Updates)</h2>
           <div class="row">
             <select id="audit-filter">
               <option value="all">All Actions</option>
-              <option value="autonomous">Autonomous</option>
-              <option value="user_approved">User Approved</option>
-              <option value="user_denied">User Denied</option>
+              <option value="autonomous">Auto-Allowed</option>
+              <option value="user_approved">Approved by You</option>
+              <option value="user_denied">Cancelled by You</option>
               <option value="blocked">Blocked</option>
             </select>
             <button id="btn-clear-audit" class="danger">Clear Log</button>
@@ -231,7 +237,6 @@
             <div class="row" style="gap:14px; padding-top:16px;">
               <label class="inline-check"><input id="d-tts" type="checkbox" /> Speak Replies</label>
               <label class="inline-check"><input id="d-wake" type="checkbox" /> Wake Listener</label>
-              <label class="inline-check"><input id="d-barge" type="checkbox" /> Voice Barge-In</label>
             </div>
           </div>
           <div id="d-save-status" class="muted-text" style="margin-top:8px;"></div>

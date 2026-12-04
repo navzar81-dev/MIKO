@@ -92,6 +92,23 @@ impl SkillRegistry {
         }
         lines.join("\n")
     }
+    pub fn delete_registered_custom_skill(&self, name: &str) -> Result<(), String> {
+        let base_dir = custom_skills_dir();
+        if let Some(skill) = self.skills.get(name.trim()) {
+            if skill.source != "custom" {
+                return Err("Only custom skills can be deleted.".to_string());
+            }
+            if let Some(folder) = skill.path.parent() {
+                let canon_base = fs::canonicalize(&base_dir).map_err(|e| e.to_string())?;
+                let canon_folder = fs::canonicalize(folder).map_err(|e| e.to_string())?;
+                if canon_folder.parent() != Some(canon_base.as_path()) {
+                    return Err("Invalid custom skill path.".to_string());
+                }
+                return fs::remove_dir_all(&canon_folder).map_err(|e| e.to_string());
+            }
+        }
+        delete_custom_skill_in(&base_dir, name)
+    }
 }
 
 pub fn save_custom_skill(name: &str, description: &str, raw_markdown: &str) -> Result<String, String> {
@@ -120,12 +137,30 @@ pub fn save_custom_skill(name: &str, description: &str, raw_markdown: &str) -> R
     Ok(slug)
 }
 
-pub fn delete_custom_skill(name: &str) -> Result<(), String> {
-    let dir = custom_skills_dir().join(name.trim());
-    if dir.exists() {
-        fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+pub fn delete_custom_skill_in(base_dir: &std::path::Path, name: &str) -> Result<(), String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains(':')
+    {
+        return Err("Invalid custom skill name.".to_string());
     }
-    Ok(())
+    let dir = base_dir.join(trimmed);
+    if !dir.exists() {
+        return Ok(());
+    }
+    let canon_base = fs::canonicalize(base_dir).map_err(|e| e.to_string())?;
+    let canon_dir = fs::canonicalize(&dir).map_err(|e| e.to_string())?;
+    if canon_dir.parent() != Some(canon_base.as_path()) {
+        return Err("Invalid custom skill path.".to_string());
+    }
+    fs::remove_dir_all(&canon_dir).map_err(|e| e.to_string())
+}
+
+pub fn delete_custom_skill(name: &str) -> Result<(), String> {
+    delete_custom_skill_in(&custom_skills_dir(), name)
 }
 
 fn parse_frontmatter(text: &str) -> (String, String) {

@@ -4,10 +4,21 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
+
+fn mcp_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct McpDiscoveredTool {
@@ -167,13 +178,16 @@ impl McpManager {
             return format!("MCP server '{}' is not connected.", srv_name);
         };
         let mut conn = conn_arc.lock().await;
-        match rpc_call(
-            &mut conn,
-            "tools/call",
-            json!({"name": orig_name, "arguments": args}),
+        let rpc_res = match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            rpc_call(&mut conn, "tools/call", json!({"name": orig_name, "arguments": args})),
         )
         .await
         {
+            Ok(r) => r,
+            Err(_) => return format!("MCP error ({}): timed out after 30s", exposed_name),
+        };
+        match rpc_res {
             Ok(res) => {
                 let parts: Vec<String> = res["content"]
                     .as_array()
@@ -216,6 +230,7 @@ async fn connect_and_list(srv: &McpServerConfig) -> Result<(TransportConn, Vec<V
             return Err("Command is empty".to_string());
         }
         let mut cmd = Command::new(srv.command.trim());
+        cmd.kill_on_drop(true);
         cmd.args(&srv.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -307,12 +322,19 @@ async fn rpc_call(conn: &mut TransportConn, method: &str, params: Value) -> Resu
             let id = *next_id;
             *next_id += 1;
             let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-            let resp = reqwest::Client::new()
+            let resp = mcp_http_client()
                 .post(url.as_str())
                 .json(&req)
                 .send()
                 .await
                 .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "MCP HTTP {}: {}",
+                    resp.status(),
+                    resp.text().await.unwrap_or_default()
+                ));
+            }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
             if let Some(err) = val.get("error") {
                 return Err(err.to_string());

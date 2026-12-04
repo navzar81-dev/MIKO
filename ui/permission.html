@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MIKO Permission Request</title>
+  <link rel="stylesheet" href="permission.css" />
+</head>
+<body>
+  <div id="perm-card" class="perm-card risk-moderate">
+    <div class="perm-header" data-tauri-drag-region>
+      <div class="perm-brand" data-tauri-drag-region>
+        <span class="perm-dot"></span>
+        <span>MIKO Permission Request</span>
+      </div>
+      <span id="perm-risk-badge" class="risk-badge">App Control</span>
+    </div>
+
+    <div class="perm-body">
+      <h2 id="perm-title" class="perm-title">Allow this action?</h2>
+      <p id="perm-message" class="perm-message">MIKO wants to perform an action on your PC.</p>
+      <pre id="perm-details" class="perm-details"></pre>
+    </div>
+
+    <div class="perm-footer">
+      <span class="perm-hint">Enter = OK · Esc = Cancel</span>
+      <div class="perm-actions">
+        <button id="btn-cancel" type="button">Cancel</button>
+        <button id="btn-ok" type="button" class="primary">OK</button>
+      </div>
+    </div>
+  </div>
+  <script src="permission.js"></script>
+</body>
+</html>

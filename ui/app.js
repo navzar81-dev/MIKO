@@ -21,6 +21,10 @@ let currentConfig = null;
 let ttsReplyEnabled = true;
 let themeMode = "dark";
 
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
 function applyTheme(mode) {
   themeMode = mode === "light" ? "light" : "dark";
   document.body.classList.toggle("theme-light", themeMode === "light");
@@ -91,6 +95,12 @@ listen("miko-event", (e) => {
     appendMessage("error", data.message);
   } else if (event === "theme_changed") {
     applyTheme(data);
+  } else if (event === "config_updated" && data) {
+    currentConfig = data;
+    ttsReplyEnabled = Boolean(currentConfig.voice?.tts_enabled ?? true);
+    syncTtsButton();
+    applyTheme(currentConfig.ui?.theme_mode || "dark");
+    refreshStatus();
   } else if (event === "toggle_hotkey") {
     setExpanded(!expanded);
   }
@@ -180,6 +190,7 @@ themeToggleBtn.addEventListener("click", async () => {
   const next = themeMode === "dark" ? "light" : "dark";
   applyTheme(next);
   await invoke("set_theme", { mode: next });
+  currentConfig = await invoke("get_config");
   if (currentConfig) {
     currentConfig.ui.theme_mode = next;
     await invoke("update_config", { payload: currentConfig });
@@ -189,6 +200,7 @@ themeToggleBtn.addEventListener("click", async () => {
 ttsToggleBtn.addEventListener("click", async () => {
   ttsReplyEnabled = !ttsReplyEnabled;
   syncTtsButton();
+  currentConfig = await invoke("get_config");
   if (currentConfig) {
     currentConfig.voice.tts_enabled = ttsReplyEnabled;
     await invoke("update_config", { payload: currentConfig });
@@ -207,7 +219,6 @@ document.getElementById("btn-settings").addEventListener("click", async () => {
   document.getElementById("cfg-tts-voice").value = currentConfig.voice.tts_voice || "en-US-JennyNeural";
   document.getElementById("cfg-tts").checked = Boolean(currentConfig.voice.tts_enabled);
   document.getElementById("cfg-wake-enabled").checked = Boolean(currentConfig.voice.wake_enabled);
-  document.getElementById("cfg-barge-in").checked = Boolean(currentConfig.voice.voice_barge_in);
   chatView.classList.add("hidden");
   settingsView.classList.remove("hidden");
 });
@@ -238,7 +249,6 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
   currentConfig.voice.tts_voice = document.getElementById("cfg-tts-voice").value || "en-US-JennyNeural";
   currentConfig.voice.tts_enabled = document.getElementById("cfg-tts").checked;
   currentConfig.voice.wake_enabled = document.getElementById("cfg-wake-enabled").checked;
-  currentConfig.voice.voice_barge_in = document.getElementById("cfg-barge-in").checked;
   ttsReplyEnabled = currentConfig.voice.tts_enabled;
   syncTtsButton();
 
@@ -271,15 +281,16 @@ function showSetupStep(step) {
   document.querySelectorAll(".step-pill").forEach((el) => el.classList.toggle("active", Number(el.dataset.step) === step));
   document.querySelectorAll(".setup-step").forEach((el) => el.classList.toggle("hidden", Number(el.dataset.step) !== step));
   if (step === 3) {
-    const model = document.getElementById("setup-model").value.trim() || providerDefaults[setupProvider].model;
+    const defModel = providerDefaults[setupProvider]?.model || "";
+    const model = document.getElementById("setup-model").value.trim() || defModel;
     const voice = document.getElementById("setup-voice").value;
     const phrases = document.getElementById("setup-wake-phrases").value.trim();
     const micTxt = document.getElementById("setup-mic-status").textContent;
     document.getElementById("setup-summary").innerHTML =
-      `<strong>Brain:</strong> ${setupProvider} (${model})<br>` +
-      `<strong>Voice:</strong> ${voice}<br>` +
-      `<strong>Wake Phrases:</strong> ${phrases}<br>` +
-      `<strong>Mic:</strong> ${micTxt}`;
+      `<strong>Brain:</strong> ${escapeHtml(setupProvider)} (${escapeHtml(model)})<br>` +
+      `<strong>Voice:</strong> ${escapeHtml(voice)}<br>` +
+      `<strong>Wake Phrases:</strong> ${escapeHtml(phrases)}<br>` +
+      `<strong>Mic:</strong> ${escapeHtml(micTxt)}`;
   }
 }
 
@@ -298,16 +309,22 @@ async function openSetupWizard() {
   chatView.classList.add("hidden");
   settingsView.classList.add("hidden");
   setupView.classList.remove("hidden");
+  const cfgProvider = currentConfig?.llm?.provider;
+  setupProvider = (cfgProvider && providerDefaults[cfgProvider]) ? cfgProvider : "gemini";
+  selectSetupProvider(setupProvider);
   if (currentConfig) {
-    setupProvider = currentConfig.llm?.provider || "gemini";
-    document.getElementById("setup-model").value = currentConfig.llm?.model || providerDefaults[setupProvider].model;
+    if (currentConfig.llm?.model) {
+      document.getElementById("setup-model").value = currentConfig.llm.model;
+    }
     document.getElementById("setup-apikey").value = currentConfig.llm?.api_key || "";
-    document.getElementById("setup-baseurl").value = currentConfig.llm?.base_url || "";
+    if (currentConfig.llm?.base_url) {
+      document.getElementById("setup-baseurl").value = currentConfig.llm.base_url;
+      document.getElementById("setup-baseurl").classList.remove("hidden");
+    }
     document.getElementById("setup-voice").value = currentConfig.voice?.tts_voice || "en-US-JennyNeural";
     document.getElementById("setup-wake-phrases").value = (currentConfig.voice?.wake_phrases || []).join(", ");
     document.getElementById("setup-y-offset").value = currentConfig.ui?.notch_y_offset ?? 6;
   }
-  selectSetupProvider(setupProvider);
   showSetupStep(1);
   const ol = await invoke("detect_ollama");
   const hint = document.getElementById("setup-ollama-hint");
@@ -341,7 +358,7 @@ document.getElementById("btn-setup-test").addEventListener("click", async () => 
   const res = await invoke("test_connection", {
     payload: {
       provider: setupProvider,
-      model: document.getElementById("setup-model").value.trim() || providerDefaults[setupProvider].model,
+      model: document.getElementById("setup-model").value.trim() || providerDefaults[setupProvider]?.model || "",
       api_key: document.getElementById("setup-apikey").value.trim(),
       base_url: document.getElementById("setup-baseurl").value.trim(),
       temperature: 0.4,
@@ -370,7 +387,7 @@ document.getElementById("btn-setup-finish").addEventListener("click", async () =
   if (!currentConfig) return;
   currentConfig.setup_completed = true;
   currentConfig.llm.provider = setupProvider;
-  currentConfig.llm.model = document.getElementById("setup-model").value.trim() || providerDefaults[setupProvider].model;
+  currentConfig.llm.model = document.getElementById("setup-model").value.trim() || providerDefaults[setupProvider]?.model || "";
   currentConfig.llm.api_key = document.getElementById("setup-apikey").value.trim();
   currentConfig.llm.base_url = document.getElementById("setup-baseurl").value.trim();
   currentConfig.voice.tts_voice = document.getElementById("setup-voice").value;

@@ -84,6 +84,29 @@ pub fn clean_text_for_speech(text: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect()
 }
 
+pub fn escape_ssml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+static VOICES_CACHE: Mutex<Option<Vec<msedge_tts::voice::Voice>>> = Mutex::new(None);
+
+fn cached_voices_list() -> Option<Vec<msedge_tts::voice::Voice>> {
+    if let Ok(guard) = VOICES_CACHE.lock() {
+        if let Some(ref cached) = *guard {
+            return Some(cached.clone());
+        }
+    }
+    if let Ok(list) = msedge_tts::voice::get_voices_list() {
+        if let Ok(mut guard) = VOICES_CACHE.lock() {
+            *guard = Some(list.clone());
+        }
+        return Some(list);
+    }
+    None
+}
+
 pub struct VoiceEngine {
     pub in_conversation: Arc<AtomicBool>,
     pub is_speaking: Arc<AtomicBool>,
@@ -122,6 +145,10 @@ impl VoiceEngine {
             if let Ok(mut engine) = tts::Tts::default() {
                 let _ = engine.speak(&clean, true);
                 while !self.stop_flag.load(Ordering::SeqCst) {
+                    if crate::hands::is_escape_pressed() {
+                        self.stop_flag.store(true, Ordering::SeqCst);
+                        break;
+                    }
                     if !engine.is_speaking().unwrap_or(false) {
                         break;
                     }
@@ -136,7 +163,7 @@ impl VoiceEngine {
     }
 
     fn play_edge_tts(&self, text: &str, voice_short_name: &str) -> bool {
-        use msedge_tts::{tts::client::connect, tts::SpeechConfig, voice::get_voices_list};
+        use msedge_tts::{tts::client::connect, tts::SpeechConfig};
 
         let _ = rustls::crypto::ring::default_provider().install_default();
         let fallback_full_name = if let Some((locale, short)) = voice_short_name.rsplit_once('-') {
@@ -144,38 +171,43 @@ impl VoiceEngine {
         } else {
             voice_short_name.to_string()
         };
+        let default_speech_cfg = || SpeechConfig {
+            voice_name: fallback_full_name.clone(),
+            audio_format: "audio-24khz-48kbitrate-mono-mp3".to_string(),
+            pitch: 6,
+            rate: 8,
+            volume: 0,
+        };
 
-        let config = if let Ok(voices) = get_voices_list() {
-            if let Some(voice) = voices
-                .iter()
-                .find(|v| v.short_name.as_deref() == Some(voice_short_name) || v.name.contains(voice_short_name))
-            {
-                let mut c = SpeechConfig::from(voice);
-                c.rate = 8;
-                c.pitch = 6;
-                c
-            } else {
-                SpeechConfig {
-                    voice_name: fallback_full_name,
-                    audio_format: "audio-24khz-48kbitrate-mono-mp3".to_string(),
-                    pitch: 6,
-                    rate: 8,
-                    volume: 0,
+        let config = cached_voices_list()
+            .and_then(|voices| {
+                voices
+                    .iter()
+                    .find(|v| v.short_name.as_deref() == Some(voice_short_name) || v.name.contains(voice_short_name))
+                    .map(|voice| {
+                        let mut c = SpeechConfig::from(voice);
+                        c.rate = 8;
+                        c.pitch = 6;
+                        c
+                    })
+            })
+            .unwrap_or_else(default_speech_cfg);
+
+        let ssml_text = escape_ssml(text);
+        let mut synth_audio = None;
+        for _attempt in 0..2 {
+            if self.stop_flag.load(Ordering::SeqCst) || crate::hands::is_escape_pressed() {
+                self.stop_flag.store(true, Ordering::SeqCst);
+                return false;
+            }
+            if let Ok(mut client) = connect() {
+                if let Ok(audio) = client.synthesize(&ssml_text, &config) {
+                    synth_audio = Some(audio);
+                    break;
                 }
             }
-        } else {
-            SpeechConfig {
-                voice_name: fallback_full_name,
-                audio_format: "audio-24khz-48kbitrate-mono-mp3".to_string(),
-                pitch: 6,
-                rate: 8,
-                volume: 0,
-            }
-        };
-        let Ok(mut client) = connect() else {
-            return false;
-        };
-        let Ok(audio) = client.synthesize(text, &config) else {
+        }
+        let Some(audio) = synth_audio else {
             return false;
         };
         let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
@@ -189,7 +221,8 @@ impl VoiceEngine {
         };
         sink.append(decoder);
         while !sink.empty() {
-            if self.stop_flag.load(Ordering::SeqCst) {
+            if self.stop_flag.load(Ordering::SeqCst) || crate::hands::is_escape_pressed() {
+                self.stop_flag.store(true, Ordering::SeqCst);
                 sink.stop();
                 break;
             }
@@ -264,7 +297,11 @@ impl VoiceEngine {
         let mut silent_blocks = 0;
         let mut warmup_blocks = 0;
         let mut noise_floor = 0.0_f32;
-        let _ = threshold_cfg;
+        let min_floor = if threshold_cfg > 0 {
+            (threshold_cfg as f32 * 0.5).clamp(45.0, 120.0)
+        } else {
+            55.0
+        };
         let start = Instant::now();
 
         while start.elapsed() < Duration::from_secs(max_wait_secs) {
@@ -292,7 +329,7 @@ impl VoiceEngine {
                 if warmup_blocks < 2 {
                     continue;
                 }
-                let dyn_thresh = (noise_floor * 2.0 + 20.0).max(55.0);
+                let dyn_thresh = (noise_floor * 2.0 + 20.0).max(min_floor);
                 if rms >= dyn_thresh {
                     speech_started = true;
                     for p in pre_roll.drain(..) {

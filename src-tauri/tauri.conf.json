@@ -33,10 +33,23 @@
         "decorations": true,
         "transparent": false,
         "visible": false
+      },
+      {
+        "label": "permission",
+        "title": "MIKO Permission Request",
+        "url": "permission.html",
+        "width": 440,
+        "height": 270,
+        "decorations": false,
+        "transparent": false,
+        "alwaysOnTop": true,
+        "resizable": false,
+        "center": true,
+        "visible": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
     }
   },
   "bundle": {

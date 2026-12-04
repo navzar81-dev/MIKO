@@ -36,7 +36,6 @@ pub struct VoiceConfig {
     pub tts_voice: String,
     pub language: String,
     pub mic_energy_threshold: i32,
-    pub voice_barge_in: bool,
 }
 
 impl Default for VoiceConfig {
@@ -52,7 +51,6 @@ impl Default for VoiceConfig {
             tts_voice: "en-US-JennyNeural".to_string(),
             language: "en-US".to_string(),
             mic_energy_threshold: 120,
-            voice_barge_in: true,
         }
     }
 }
@@ -85,7 +83,6 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "load_skill",
         "save_memory",
         "search_memory",
-        "open_app_or_url",
         "see_screen",
         "play_music",
         "media_control",
@@ -94,7 +91,16 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "wait_ms",
         "list_browser_tabs",
         "switch_browser_tab",
+        "navigate_browser_tab",
         "ui_inspect",
+    ] {
+        m.insert(t.to_string(), "allow".to_string());
+    }
+    for t in [
+        "run_powershell",
+        "write_file",
+        "open_app_or_url",
+        "close_browser_tab",
         "ui_click",
         "mouse_click",
         "mouse_scroll",
@@ -102,10 +108,7 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "press_hotkey",
         "word_write_draft",
     ] {
-        m.insert(t.to_string(), "allow".to_string());
-    }
-    for t in ["run_powershell", "write_file"] {
-        m.insert(t.to_string(), "block".to_string());
+        m.insert(t.to_string(), "ask".to_string());
     }
     m
 }
@@ -113,8 +116,8 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PermissionsConfig {
-    pub approval_mode: String, // "smart" | "autonomous" | "block_all"
-    pub tool_policies: BTreeMap<String, String>, // "allow" | "block"
+    pub approval_mode: String, // "smart" | "ask_always" | "autonomous" | "block_all"
+    pub tool_policies: BTreeMap<String, String>, // "allow" | "ask" | "block"
     pub allowed_paths: Vec<String>,
 }
 
@@ -199,23 +202,36 @@ pub fn custom_skills_dir() -> PathBuf {
 
 pub fn load_config() -> MikoConfig {
     let path = data_dir().join("config.json");
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(mut cfg) = serde_json::from_str::<MikoConfig>(&raw) {
-            // Merge any newly added default tool policies on app update
-            for (k, v) in default_tool_policies() {
-                cfg.permissions.tool_policies.entry(k).or_insert(v);
-            }
-            return cfg;
-        }
+    if !path.exists() {
+        let cfg = MikoConfig::default();
+        save_config(&cfg);
+        return cfg;
     }
+    let Ok(raw) = fs::read_to_string(&path) else {
+        // Transient read failure (e.g. file lock): return defaults without overwriting on disk.
+        return MikoConfig::default();
+    };
+    if let Ok(mut cfg) = serde_json::from_str::<MikoConfig>(&raw) {
+        // Merge any newly added default tool policies on app update
+        for (k, v) in default_tool_policies() {
+            cfg.permissions.tool_policies.entry(k).or_insert(v);
+        }
+        return cfg;
+    }
+    let bak = data_dir().join("config.json.bak");
+    let _ = fs::copy(&path, &bak);
     let cfg = MikoConfig::default();
     save_config(&cfg);
     cfg
 }
 
 pub fn save_config(cfg: &MikoConfig) {
-    let path = data_dir().join("config.json");
+    let dir = data_dir();
+    let path = dir.join("config.json");
+    let tmp = dir.join("config.json.tmp");
     if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = fs::write(path, json);
+        if fs::write(&tmp, json).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
     }
 }

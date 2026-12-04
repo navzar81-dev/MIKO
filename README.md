@@ -2,12 +2,12 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-5.06%20MB%20NSIS-34d399.svg)](https://miko-assistant.netlify.app)
+[![Installer](https://img.shields.io/badge/Installer-3.10%20MB%20NSIS-34d399.svg)](https://miko-assistant.netlify.app)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.netlify.app-10b981.svg)](https://miko-assistant.netlify.app)
 
 **Website & Windows Installer:** https://miko-assistant.netlify.app
 
-**MIKO** is an ultra-lightweight (**~5.06 MB** Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, hands-free neural voice, persistent SQLite memory, a **3-tier Permissions Gate with Action Audit Log**, a **Connectors & MCP Hub**, and **Custom Markdown Skills** — all inside a calm **Nordic Slate & Sage** interface.
+**MIKO** is an ultra-lightweight (**~3.10 MB** Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, hands-free neural voice, persistent SQLite memory, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **Connectors & MCP Hub**, and **Custom Markdown Skills** — all inside a calm **Nordic Slate & Sage** interface.
 
 <p align="center">
   <img src="docs/screenshots/website-hero.png" alt="MIKO Floating Pill Companion Showcase" width="820" />
@@ -19,7 +19,7 @@
 
 | Metric | Legacy Electron Build | Native Rust + Tauri v2 |
 |---|---|---|
-| **Installer Size** | ~353 MB | **5.06 MB** (~70× smaller) |
+| **Installer Size** | ~353 MB | **3.10 MB** (~114× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
 | **Startup & RAM** | Heavy multi-process | Instant launch, minimal memory |
 | **Security & Control** | Direct tool execution | 3-tier Permissions Gate + SQLite Audit Log |
@@ -44,31 +44,32 @@ MIKO lives right below your camera notch (with configurable Y-offset) and commun
 ### 3. 6-Tab Nordic Slate & Sage Dashboard (`960×640`)
 
 #### Overview
-At-a-glance status for your active **AI Brain** (Gemini, OpenAI, Anthropic, Ollama, or custom OpenAI-compatible endpoint), **Security Mode** summary, **Connected MCP Servers**, **Indexed Skills**, and recent **Tool & Permission Activity**.
+At-a-glance status for your active **AI Brain** (Gemini, OpenAI, Anthropic, OpenRouter, Ollama, or custom OpenAI-compatible endpoint), **Security Mode** summary, **Connected MCP Servers**, **Indexed Skills**, and recent **Tool & Permission Activity**.
 
 <p align="center">
   <img src="docs/screenshots/dashboard-overview.png" alt="MIKO Dashboard - Overview" width="820" />
 </p>
 
-#### Permissions & Safety + Native Confirmation Gate
-Control exactly what MIKO is allowed to do on your machine:
+#### Permissions & Safety (Color-Coded 3-Tier Gate + Custom Popup)
+Control exactly what MIKO is allowed to do with plain-English action labels and risk color-coding (**Bright Green** = Safe / Read-Only, **Amber** = App Control, **Red** = Critical / System-Changing):
 * **Global Approval Modes**:
-  * **Smart**: Auto-allows safe read/search tools; prompts on system commands, file writes, app launches, and screen capture.
-  * **Ask Always**: Requires explicit confirmation for every tool call.
-  * **Autonomous**: Allows all non-blocked tools without prompting.
-* **Per-Tool Matrix**: Set every built-in or MCP tool individually to `Allow (Autonomous)`, `Ask Permission`, or `Block`.
-* **Allowed Folder Scope**: Whitelist specific directories (comma-separated) for filesystem access.
-* **Action Audit Log**: Every tool call is persisted in SQLite with timestamp, arguments summary, outcome, and execution mode (`autonomous`, `user_approved`, `user_denied`, `blocked`).
+  * **Smart (`smart`)**: Auto-allows safe read-only/media actions; prompts via a custom Nordic Slate & Sage **OK / Cancel** popup (`permission.html`) for sensitive, interactive, or system-changing tools.
+  * **Ask Permission Before Every Action (`ask_always`)**: Prompts before every non-blocked tool call.
+  * **Autonomous (`autonomous`)**: Allows all non-blocked tools without prompting (explicitly blocked tools stay blocked).
+  * **Lockdown (`block_all`)**: Blocks all tool executions.
+* **Per-Tool Matrix**: Set every built-in or MCP tool individually to `Allow`, `Ask Permission`, or `Block`.
+* **Allowed Folder Scope**: Whitelist specific directories (comma-separated, component-normalized) for filesystem access.
+* **Global Panic Stop & Action Audit Log**: Stop desktop automation or voice output anytime with `Esc` (global Win32 check) or the top-left screen failsafe corner `(0..=2, 0..=2)`. Every tool call is persisted in SQLite with timestamp, arguments summary, outcome, and execution mode (`autonomous`, `user_approved`, `user_denied`, `blocked`).
 
 <p align="center">
   <img src="docs/screenshots/dashboard-permissions.png" alt="MIKO Dashboard - Permissions & Safety" width="820" />
 </p>
 
-When a tool is set to `Ask Permission`, MIKO pauses execution and displays a native topmost Windows confirmation dialog showing the exact tool name and arguments:
-
-<p align="center">
-  <img src="docs/screenshots/permission-dialog.png" alt="MIKO Native Windows Action Permission Dialog" width="520" />
-</p>
+#### MIKO Hands (Continue-In-App Desktop Automation)
+MIKO tracks active desktop/app session context so follow-ups continue inside the open app instead of launching duplicates:
+* **Tier 1 (Direct High-Level & Tab Reuse)**: `play_music` (`youtube`, `youtube_music`, `spotify` — reuses an existing YouTube/YouTube Music tab or drives the YouTube Music desktop app in-place), `media_control`, `word_write_draft` (Word COM draft left open for review, with `append: true` to continue inside an open document and Notepad fallback), `list_windows`, `focus_window`, `wait_ms`, `list_browser_tabs`, `switch_browser_tab`, `navigate_browser_tab`, and `close_browser_tab`.
+* **Tier 2 (Searchable UI Automation)**: `ui_inspect` (with optional `query` filter for large Chromium/PWA/Electron apps) and `ui_click` to inspect and invoke named interactive controls.
+* **Tier 3 (Vision & Raw Input Fallback)**: `see_screen`, `mouse_click`, `mouse_scroll`, `type_text`, and `press_hotkey`.
 
 #### Connectors & MCP Hub
 Extend MIKO with the **Model Context Protocol (MCP)** over both **`stdio`** and **`HTTP` JSON-RPC 2.0**:
@@ -105,15 +106,17 @@ miko-rust/
 │   └── src/
 │       ├── lib.rs           # Tauri v2 app setup, state, global shortcuts, IPC commands
 │       ├── config.rs        # Backward-compatible config, PermissionsConfig, McpServerConfig
-│       ├── llm.rs           # Multi-provider LLM client (Gemini, OpenAI, Anthropic, Ollama)
+│       ├── hands.rs         # 3-tier Windows desktop automation (media, Word, browser tabs, UIA, Win32 input)
+│       ├── llm.rs           # Multi-provider LLM client (Gemini, OpenAI, Anthropic, OpenRouter, Ollama)
 │       ├── mcp.rs           # Native Rust MCP client (stdio + HTTP JSON-RPC 2.0)
 │       ├── memory.rs        # SQLite conversation history, pinned facts & audit_log
 │       ├── skills.rs        # Skill discovery, custom_skills/ CRUD & disable filtering
-│       ├── tools.rs         # Built-in PC tools, MCP routing & MessageBoxW permission gate
+│       ├── tools.rs         # Built-in PC tools, MCP routing, session context & 3-tier permission gate
 │       └── voice.rs         # WASAPI mic capture (cpal), Edge Neural TTS & rodio playback
 └── ui/
     ├── index.html / app.js / styles.css             # Floating notch pill, drawer & setup wizard
-    └── dashboard.html / dashboard.js / dashboard.css # 6-tab Nordic Slate & Sage Dashboard
+    ├── dashboard.html / dashboard.js / dashboard.css # 6-tab Nordic Slate & Sage Dashboard
+    └── permission.html / permission.js / permission.css # Custom Ask Permission OK/Cancel popup
 ```
 
 ### Persistent User Data

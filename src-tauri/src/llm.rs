@@ -3,6 +3,19 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+fn http_client() -> &'static Client {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    })
+}
 
 pub type ToolExec<'a> =
     Box<dyn FnMut(String, Value) -> Pin<Box<dyn Future<Output = String> + Send>> + Send + 'a>;
@@ -68,7 +81,7 @@ async fn run_openai_compat(
 ) -> Result<String, String> {
     let base = resolve_base_url(cfg);
     let key = resolve_key(cfg);
-    let client = Client::new();
+    let client = http_client();
 
     let mut messages = vec![json!({"role": "system", "content": system_prompt})];
     for (r, c) in history {
@@ -142,7 +155,7 @@ async fn run_gemini(
     }
     let base = resolve_base_url(cfg);
     let url = format!("{}/models/{}:generateContent?key={}", base, cfg.model, key);
-    let client = Client::new();
+    let client = http_client();
 
     let mut contents: Vec<Value> = history
         .iter()
@@ -213,7 +226,7 @@ async fn run_anthropic(
         return Err("Anthropic API key is not configured.".to_string());
     }
     let base = resolve_base_url(cfg);
-    let client = Client::new();
+    let client = http_client();
 
     let mut messages: Vec<Value> = history
         .iter()
@@ -290,7 +303,7 @@ async fn run_anthropic(
 pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Result<String, String> {
     let key = resolve_key(cfg);
     let base = resolve_base_url(cfg);
-    let client = Client::new();
+    let client = http_client();
 
     if cfg.provider == "gemini" {
         if key.is_empty() {
@@ -307,6 +320,9 @@ pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Re
             }]
         });
         let resp = client.post(url).json(&payload).send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("Vision HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+        }
         let data: Value = resp.json().await.map_err(|e| e.to_string())?;
         let parts = data["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
         let text: Vec<String> = parts
@@ -317,6 +333,9 @@ pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Re
     }
 
     if cfg.provider == "anthropic" {
+        if key.is_empty() {
+            return Err("Anthropic API key is not configured.".to_string());
+        }
         let payload = json!({
             "model": cfg.model,
             "max_tokens": 1024,
@@ -336,6 +355,9 @@ pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Re
             .send()
             .await
             .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("Vision HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+        }
         let data: Value = resp.json().await.map_err(|e| e.to_string())?;
         let blocks = data["content"].as_array().cloned().unwrap_or_default();
         let text: Vec<String> = blocks
@@ -366,6 +388,9 @@ pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Re
             .header("X-Title", "MIKO");
     }
     let resp = req.send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Vision HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+    }
     let data: Value = resp.json().await.map_err(|e| e.to_string())?;
     Ok(data["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string())
 }

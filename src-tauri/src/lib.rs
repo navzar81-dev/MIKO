@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use skills::{SkillInfo, SkillRegistry};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
@@ -29,6 +29,11 @@ pub struct AppState {
     pub history: Mutex<Vec<(String, String)>>,
     pub conv_running: AtomicBool,
     pub abort_actions: Arc<AtomicBool>,
+    pub perm_gate_lock: Arc<tokio::sync::Mutex<()>>,
+    pub pending_perm: Arc<Mutex<Option<(u64, tokio::sync::oneshot::Sender<bool>)>>>,
+    pub current_perm_payload: Arc<Mutex<Option<Value>>>,
+    pub next_perm_id: AtomicU64,
+    pub session: Arc<Mutex<tools::AppSessionContext>>,
 }
 
 #[derive(Serialize)]
@@ -66,16 +71,89 @@ fn build_system_prompt(state: &AppState) -> String {
         format!("Respond in {} by default, unless asked otherwise.", lang)
     };
 
+    let (_fg_pid, fg_title) = hands::foreground_pid_and_title();
+    let sess = state.session.lock().unwrap().clone();
+    let mut ctx_lines = Vec::new();
+    if !fg_title.is_empty() {
+        ctx_lines.push(format!("- Current foreground window: {}", fg_title));
+    }
+    if !sess.last_app_title.is_empty() {
+        ctx_lines.push(format!("- Last app/tab MIKO acted on: {}", sess.last_app_title));
+    }
+    if !sess.last_media_query.is_empty() {
+        ctx_lines.push(format!(
+            "- Last media played: \"{}\" on {}",
+            sess.last_media_query,
+            if sess.last_media_source.is_empty() { "youtube" } else { &sess.last_media_source }
+        ));
+    }
+    let active_ctx = if ctx_lines.is_empty() {
+        "- No active app session yet.".to_string()
+    } else {
+        ctx_lines.join("\n")
+    };
+
     format!(
-        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Desktop Action Priority (\"Hands\")\n- **Music & Media:** ALWAYS use `play_music(query, source)` when the user asks to play a song, artist, video, or playlist (default source `\"youtube\"`, or `\"spotify\"` only if requested). NEVER use `mouse_click` or `ui_click` to hunt for Play buttons. Use `media_control` for play_pause/next/prev/volume.\n- **Tier 1 (Structured App & Tab Control):** Use `word_write_draft` for Microsoft Word documents/reports (ALWAYS leave the document open and unsaved for user review unless explicitly asked to save to a file path), `list_windows` / `focus_window` / `wait_ms` to swap between apps, and `list_browser_tabs` / `switch_browser_tab` to inspect or switch active browser tabs. If `switch_browser_tab` returns multiple matches or the user didn't specify a tab name, list the open tabs and ask the user to clarify which tab to move to.\n- **Tier 2 (UI Automation):** Use `ui_inspect` then `ui_click` to click named controls cleanly.\n- **Tier 3 (Mouse/Keyboard Fallback):** Use `see_screen` (passing its screen size into `mouse_click`), `type_text`, `press_hotkey`, and `mouse_scroll` when UIA cannot see custom elements.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Active Desktop Context\n{}\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context above) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Mouse/Keyboard Fallback:** Use `see_screen` (passing its screen size into `mouse_click`) and `mouse_scroll` when UIA cannot see custom elements.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
+        active_ctx,
         facts.join("\n"),
         skills_count,
         catalog,
         lang_rule
     )
+}
+
+async fn request_user_permission(
+    app: AppHandle,
+    state: Arc<AppState>,
+    tool_name: String,
+    args: Value,
+) -> bool {
+    let _guard = state.perm_gate_lock.lock().await;
+    let info = tools::describe_tool_action(&tool_name, &args);
+    let req_id = state.next_perm_id.fetch_add(1, Ordering::SeqCst) + 1;
+    let theme_mode = state.cfg.lock().unwrap().ui.theme_mode.clone();
+
+    let payload = json!({
+        "request_id": req_id,
+        "tool_name": tool_name,
+        "title": info.title,
+        "risk": info.risk,
+        "message": info.message,
+        "details": info.details,
+        "theme_mode": theme_mode
+    });
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+    {
+        *state.pending_perm.lock().unwrap() = Some((req_id, tx));
+        *state.current_perm_payload.lock().unwrap() = Some(payload.clone());
+    }
+
+    if let Some(win) = app.get_webview_window("permission") {
+        let _ = win.center();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit_to("permission", "permission-request", payload);
+
+    match tokio::time::timeout(std::time::Duration::from_secs(90), rx).await {
+        Ok(Ok(approved)) => approved,
+        _ => {
+            let mut pend = state.pending_perm.lock().unwrap();
+            if pend.as_ref().map(|(id, _)| *id) == Some(req_id) {
+                *pend = None;
+            }
+            *state.current_perm_payload.lock().unwrap() = None;
+            if let Some(win) = app.get_webview_window("permission") {
+                let _ = win.hide();
+            }
+            false
+        }
+    }
 }
 
 async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, speak_reply: bool) {
@@ -105,12 +183,21 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
     schemas.extend(state.mcp.tool_schemas().await);
 
     let app_for_status = app.clone();
+    let app_for_perm = app.clone();
+    let state_for_perm = state.clone();
     let mem_clone = state.memory.clone();
     let skills_clone = state.skills.clone();
     let mcp_clone = state.mcp.clone();
     let abort_clone = state.abort_actions.clone();
+    let session_clone = state.session.clone();
     let llm_for_tool = cfg_llm.clone();
     let perms_for_tool = cfg_perms.clone();
+
+    let ask_cb: tools::PermissionAskFn = Arc::new(move |tool_name, tool_args| {
+        let a = app_for_perm.clone();
+        let st = state_for_perm.clone();
+        Box::pin(async move { request_user_permission(a, st, tool_name, tool_args).await })
+    });
 
     let exec_cb: llm::ToolExec<'_> = Box::new(move |name, args| {
         let m = mem_clone.clone();
@@ -119,7 +206,9 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         let ab = abort_clone.clone();
         let l = llm_for_tool.clone();
         let p = perms_for_tool.clone();
-        Box::pin(async move { tools::execute_tool(&name, args, l, p, m, s, mc, ab).await })
+        let ask = ask_cb.clone();
+        let sess = session_clone.clone();
+        Box::pin(async move { tools::execute_tool(&name, args, l, p, m, s, mc, ab, Some(ask), Some(sess)).await })
     });
 
     let status_cb: llm::StatusCb<'_> = Box::new(move |kind, info| {
@@ -238,36 +327,48 @@ fn get_skills(state: tauri::State<'_, Arc<AppState>>) -> Vec<SkillInfo> {
         .unwrap_or_default()
 }
 
-#[tauri::command]
-fn read_skill_content(state: tauri::State<'_, Arc<AppState>>, name: String) -> String {
-    state
-        .skills
-        .lock()
-        .map(|s| s.load_skill(&name))
-        .unwrap_or_default()
+fn bundled_skill_dirs(app: &AppHandle) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(res) = app.path().resource_dir() {
+        dirs.push(res.join("_up_").join("bundled_skills"));
+        dirs.push(res.join("bundled_skills"));
+    }
+    dirs.push(PathBuf::from("bundled_skills"));
+    dirs.push(PathBuf::from("..").join("bundled_skills"));
+    dirs
 }
 
 #[tauri::command]
 fn add_custom_skill(
+    app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
     name: String,
     description: String,
     content: String,
 ) -> Result<String, String> {
     let slug = skills::save_custom_skill(&name, &description, &content)?;
-    let bundled = PathBuf::from("bundled_skills");
+    let dirs = bundled_skill_dirs(&app);
     if let Ok(mut guard) = state.skills.lock() {
-        *guard = SkillRegistry::load(vec![bundled]);
+        *guard = SkillRegistry::load(dirs);
     }
     Ok(slug)
 }
 
 #[tauri::command]
-fn remove_custom_skill(state: tauri::State<'_, Arc<AppState>>, name: String) -> Result<(), String> {
-    skills::delete_custom_skill(&name)?;
-    let bundled = PathBuf::from("bundled_skills");
+fn remove_custom_skill(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<(), String> {
+    let del_res = state
+        .skills
+        .lock()
+        .map_err(|_| "Skill registry locked.".to_string())?
+        .delete_registered_custom_skill(&name);
+    del_res?;
+    let dirs = bundled_skill_dirs(&app);
     if let Ok(mut guard) = state.skills.lock() {
-        *guard = SkillRegistry::load(vec![bundled]);
+        *guard = SkillRegistry::load(dirs);
     }
     Ok(())
 }
@@ -515,6 +616,35 @@ fn set_theme(app: AppHandle, mode: String) {
 }
 
 #[tauri::command]
+fn get_pending_permission(state: tauri::State<'_, Arc<AppState>>) -> Option<Value> {
+    state.current_perm_payload.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn respond_permission(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    request_id: u64,
+    approved: bool,
+) {
+    if let Some(win) = app.get_webview_window("permission") {
+        let _ = win.hide();
+    }
+    *state.current_perm_payload.lock().unwrap() = None;
+    let taken = {
+        let mut pend = state.pending_perm.lock().unwrap();
+        if pend.as_ref().map(|(id, _)| *id) == Some(request_id) {
+            pend.take().map(|(_, tx)| tx)
+        } else {
+            None
+        }
+    };
+    if let Some(tx) = taken {
+        let _ = tx.send(approved);
+    }
+}
+
+#[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
 }
@@ -542,6 +672,11 @@ pub fn run() {
         history: Mutex::new(recent),
         conv_running: AtomicBool::new(false),
         abort_actions: Arc::new(AtomicBool::new(false)),
+        perm_gate_lock: Arc::new(tokio::sync::Mutex::new(())),
+        pending_perm: Arc::new(Mutex::new(None)),
+        current_perm_payload: Arc::new(Mutex::new(None)),
+        next_perm_id: AtomicU64::new(0),
+        session: Arc::new(Mutex::new(tools::AppSessionContext::default())),
     });
 
     tauri::Builder::default()
@@ -553,9 +688,26 @@ pub fn run() {
                     let _ = window.hide();
                     api.prevent_close();
                 }
+            } else if window.label() == "permission" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let _ = window.hide();
+                    api.prevent_close();
+                    let st = window.state::<Arc<AppState>>();
+                    *st.current_perm_payload.lock().unwrap() = None;
+                    let taken = st.pending_perm.lock().unwrap().take();
+                    if let Some((_, tx)) = taken {
+                        let _ = tx.send(false);
+                    }
+                }
             }
         })
         .setup(move |app| {
+            // Reload skills including packaged Tauri resource_dir paths
+            let dirs = bundled_skill_dirs(app.handle());
+            if let Ok(mut guard) = state.skills.lock() {
+                *guard = SkillRegistry::load(dirs);
+            }
+
             // Position main pill below notch
             if let Some(win) = app.get_webview_window("main") {
                 let y_off = state.cfg.lock().unwrap().ui.notch_y_offset as f64;
@@ -631,7 +783,6 @@ pub fn run() {
             add_memory,
             delete_memory,
             get_skills,
-            read_skill_content,
             add_custom_skill,
             remove_custom_skill,
             get_audit_log,
@@ -649,6 +800,8 @@ pub fn run() {
             snap_to_notch,
             move_by,
             open_dashboard,
+            get_pending_permission,
+            respond_permission,
             set_theme,
             quit_app,
         ])
@@ -680,13 +833,58 @@ mod tests {
     fn test_permissions_and_paths() {
         let mut p = config::PermissionsConfig::default();
         assert_eq!(tools::resolve_policy("read_file", &p), "allow");
-        assert_eq!(tools::resolve_policy("run_powershell", &p), "block");
-        assert_eq!(tools::resolve_policy("mcp_github_create_issue", &p), "block");
+        assert_eq!(tools::resolve_policy("run_powershell", &p), "ask");
+        assert_eq!(tools::resolve_policy("write_file", &p), "ask");
+        assert_eq!(tools::resolve_policy("mcp_github_create_issue", &p), "ask");
+        p.approval_mode = "ask_always".to_string();
+        assert_eq!(tools::resolve_policy("read_file", &p), "ask");
         p.approval_mode = "block_all".to_string();
         assert_eq!(tools::resolve_policy("read_file", &p), "block");
         p.allowed_paths = vec![r"C:\Projects".to_string()];
         assert!(tools::is_path_allowed(r"C:\Projects\app\main.rs", &p.allowed_paths));
+        assert!(tools::is_path_allowed("C:/Projects/sub/file.txt", &p.allowed_paths));
+        assert!(!tools::is_path_allowed(r"C:\Projects\..\Windows\win.ini", &p.allowed_paths));
+        assert!(!tools::is_path_allowed(r"C:\Projects-Private\secret.txt", &p.allowed_paths));
         assert!(!tools::is_path_allowed(r"C:\Windows\System32", &p.allowed_paths));
+        assert!(!tools::is_path_allowed("", &p.allowed_paths));
+    }
+
+    #[test]
+    fn test_escape_ssml() {
+        assert_eq!(
+            voice::escape_ssml("R&D <test> & 1 > 0"),
+            "R&amp;D &lt;test&gt; &amp; 1 &gt; 0"
+        );
+    }
+
+    #[test]
+    fn test_delete_custom_skill_in() {
+        let root = std::env::temp_dir().join(format!("miko_skill_test_{}", std::process::id()));
+        let base = root.join("custom_skills");
+        let valid_skill = base.join("demo-skill");
+        let sibling = root.join("config.json");
+        std::fs::create_dir_all(&valid_skill).unwrap();
+        std::fs::write(valid_skill.join("SKILL.md"), "# Demo").unwrap();
+        std::fs::write(&sibling, "{}").unwrap();
+
+        assert!(skills::delete_custom_skill_in(&base, "").is_err());
+        assert!(skills::delete_custom_skill_in(&base, "..").is_err());
+        assert!(skills::delete_custom_skill_in(&base, "../other").is_err());
+        assert!(skills::delete_custom_skill_in(&base, r"a\b").is_err());
+        assert!(sibling.exists());
+
+        skills::delete_custom_skill_in(&base, "demo-skill").unwrap();
+        assert!(!valid_skill.exists());
+        assert!(sibling.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_legacy_config_with_voice_barge_in() {
+        let raw = r#"{"assistant_name":"MIKO","voice":{"voice_barge_in":true,"mic_energy_threshold":150}}"#;
+        let parsed: MikoConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.assistant_name, "MIKO");
+        assert_eq!(parsed.voice.mic_energy_threshold, 150);
     }
 
     #[test]
@@ -722,8 +920,8 @@ mod tests {
         let mut p = config::PermissionsConfig::default();
         assert_eq!(tools::resolve_policy("media_control", &p), "allow");
         assert_eq!(tools::resolve_policy("list_browser_tabs", &p), "allow");
-        assert_eq!(tools::resolve_policy("mouse_click", &p), "allow");
-        assert_eq!(tools::resolve_policy("word_write_draft", &p), "allow");
+        assert_eq!(tools::resolve_policy("mouse_click", &p), "ask");
+        assert_eq!(tools::resolve_policy("word_write_draft", &p), "ask");
         p.tool_policies.insert("mouse_click".to_string(), "block".to_string());
         assert_eq!(tools::resolve_policy("mouse_click", &p), "block");
     }
@@ -740,19 +938,50 @@ mod tests {
     }
 
     #[test]
-    fn test_autonomous_never_asks() {
+    fn test_autonomous_and_ask_policies() {
         let mut p = config::PermissionsConfig::default();
         assert_eq!(tools::resolve_policy("play_music", &p), "allow");
-        assert_eq!(tools::resolve_policy("mouse_click", &p), "allow");
+        assert_eq!(tools::resolve_policy("mouse_click", &p), "ask");
 
-        // Legacy "ask" values never produce "ask" popups
-        p.tool_policies.insert("mouse_click".to_string(), "ask".to_string());
-        assert_eq!(tools::resolve_policy("mouse_click", &p), "block");
+        p.tool_policies.insert("mouse_click".to_string(), "allow".to_string());
+        assert_eq!(tools::resolve_policy("mouse_click", &p), "allow");
 
         p.approval_mode = "autonomous".to_string();
         assert_eq!(tools::resolve_policy("play_music", &p), "allow");
-        assert_eq!(tools::resolve_policy("mouse_click", &p), "allow");
-        // Explicit "block" stays blocked
+        assert_eq!(tools::resolve_policy("run_powershell", &p), "allow");
+        // Explicit "block" stays blocked even in autonomous mode
+        p.tool_policies.insert("run_powershell".to_string(), "block".to_string());
         assert_eq!(tools::resolve_policy("run_powershell", &p), "block");
+    }
+
+    #[test]
+    fn test_describe_tool_action() {
+        let wf = tools::describe_tool_action("write_file", &json!({"path": "C:\\test.txt", "content": "hello"}));
+        assert_eq!(wf.risk, "critical");
+        assert_eq!(wf.title, "Save or Overwrite a File");
+
+        let ps = tools::describe_tool_action("run_powershell", &json!({"command": "Get-Date"}));
+        assert_eq!(ps.risk, "critical");
+        assert_eq!(ps.title, "Run a System Command");
+
+        let rf = tools::describe_tool_action("read_file", &json!({"path": "C:\\readme.txt"}));
+        assert_eq!(rf.risk, "safe");
+        assert_eq!(rf.title, "Read a File");
+
+        let uc = tools::describe_tool_action("ui_click", &json!({"control_name": "Play", "window_title": "YouTube Music"}));
+        assert_eq!(uc.risk, "moderate");
+        assert_eq!(uc.title, "Click a Button in an App");
+
+        let nav = tools::describe_tool_action("navigate_browser_tab", &json!({"title_contains": "YouTube", "url": "https://youtube.com"}));
+        assert_eq!(nav.risk, "moderate");
+        assert_eq!(nav.title, "Open Link in Existing Tab");
+
+        let cls = tools::describe_tool_action("close_browser_tab", &json!({"title_contains": "YouTube"}));
+        assert_eq!(cls.risk, "moderate");
+        assert_eq!(cls.title, "Close a Browser Tab");
+
+        let p = config::PermissionsConfig::default();
+        assert_eq!(tools::resolve_policy("navigate_browser_tab", &p), "allow");
+        assert_eq!(tools::resolve_policy("close_browser_tab", &p), "ask");
     }
 }

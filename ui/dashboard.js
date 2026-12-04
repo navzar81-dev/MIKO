@@ -20,34 +20,52 @@ const CONNECTOR_PRESETS = [
 ];
 
 const BUILTIN_TOOLS = [
-  { name: "read_file", desc: "Read local text files" },
-  { name: "list_dir", desc: "List directory contents" },
-  { name: "get_system_info", desc: "Read CPU and RAM stats" },
-  { name: "search_web", desc: "Search DuckDuckGo snippets" },
-  { name: "clipboard_read", desc: "Read Windows clipboard" },
-  { name: "load_skill", desc: "Load skill instructions" },
-  { name: "save_memory", desc: "Save facts to SQLite memory" },
-  { name: "search_memory", desc: "Search past conversations" },
-  { name: "write_file", desc: "Write or overwrite local files" },
-  { name: "run_powershell", desc: "Execute Windows PowerShell commands" },
-  { name: "open_app_or_url", desc: "Launch Windows apps or URLs" },
-  { name: "clipboard_write", desc: "Write text to Windows clipboard" },
-  { name: "see_screen", desc: "Capture & analyze laptop screen" },
-  { name: "play_music", desc: "Play a song/playlist directly on YouTube or Spotify" },
-  { name: "media_control", desc: "Play/pause, skip tracks & adjust volume" },
-  { name: "list_windows", desc: "List open Windows apps & titles" },
-  { name: "focus_window", desc: "Switch focus to a running application" },
-  { name: "wait_ms", desc: "Brief pause while apps launch" },
-  { name: "list_browser_tabs", desc: "List open browser tabs across Edge/Chrome" },
-  { name: "switch_browser_tab", desc: "Switch to a specific browser tab" },
-  { name: "ui_inspect", desc: "Inspect clickable UI controls in a window" },
-  { name: "ui_click", desc: "Click a named UI control via Accessibility" },
-  { name: "mouse_click", desc: "Move mouse & click at screen coordinates" },
-  { name: "mouse_scroll", desc: "Scroll mouse wheel up or down" },
-  { name: "type_text", desc: "Type text into active application" },
-  { name: "press_hotkey", desc: "Press keyboard shortcuts (e.g. Ctrl+S)" },
-  { name: "word_write_draft", desc: "Draft report in Microsoft Word for review" },
+  { name: "read_file", label: "Read a File", desc: "Look inside text files on your computer (read-only)", risk: "safe" },
+  { name: "list_dir", label: "Browse a Folder", desc: "See which files and folders are inside a directory (read-only)", risk: "safe" },
+  { name: "get_system_info", label: "Check PC Health", desc: "Read CPU and memory usage (read-only)", risk: "safe" },
+  { name: "search_web", label: "Search the Web", desc: "Look up live answers online (read-only)", risk: "safe" },
+  { name: "clipboard_read", label: "Read Clipboard", desc: "See the text you currently copied (read-only)", risk: "safe" },
+  { name: "load_skill", label: "Read a Skill Guide", desc: "Open MIKO's built-in instruction guides (read-only)", risk: "safe" },
+  { name: "save_memory", label: "Remember a Fact", desc: "Save a note or preference in MIKO's memory", risk: "safe" },
+  { name: "search_memory", label: "Recall Past Notes", desc: "Search saved facts and previous chats (read-only)", risk: "safe" },
+  { name: "see_screen", label: "Look at Your Screen", desc: "Take a screenshot so MIKO can see what is open (read-only)", risk: "safe" },
+  { name: "play_music", label: "Play Music", desc: "Play a song, artist, or playlist on YouTube, YouTube Music, or Spotify", risk: "safe" },
+  { name: "media_control", label: "Control Music & Volume", desc: "Play, pause, skip track, or change volume", risk: "safe" },
+  { name: "list_windows", label: "See Open Apps", desc: "List visible windows on your desktop (read-only)", risk: "safe" },
+  { name: "wait_ms", label: "Wait Briefly", desc: "Pause briefly while an app loads", risk: "safe" },
+  { name: "list_browser_tabs", label: "See Open Browser Tabs", desc: "Check which tabs are open in Edge, Chrome, Brave, or Firefox (read-only)", risk: "safe" },
+  { name: "ui_inspect", label: "Inspect App Buttons", desc: "Read button names inside an open window (read-only)", risk: "safe" },
+
+  { name: "open_app_or_url", label: "Open an App or Website", desc: "Launch a Windows program, file, or web link", risk: "moderate" },
+  { name: "clipboard_write", label: "Copy Text to Clipboard", desc: "Replace what is currently on your clipboard", risk: "moderate" },
+  { name: "focus_window", label: "Switch to an App", desc: "Bring an already-open app window to the front", risk: "moderate" },
+  { name: "switch_browser_tab", label: "Switch Browser Tab", desc: "Move to another open tab in your browser", risk: "moderate" },
+  { name: "navigate_browser_tab", label: "Open Link in Existing Tab", desc: "Reuse an already-open browser tab for a new link instead of opening a duplicate", risk: "moderate" },
+  { name: "close_browser_tab", label: "Close a Browser Tab", desc: "Close a specific open browser tab", risk: "moderate" },
+  { name: "ui_click", label: "Click a Button in an App", desc: "Press a named button or menu inside an open app", risk: "moderate" },
+  { name: "mouse_click", label: "Click on Screen", desc: "Move the mouse cursor and click at a screen location", risk: "moderate" },
+  { name: "mouse_scroll", label: "Scroll on Screen", desc: "Scroll the mouse wheel up or down", risk: "moderate" },
+  { name: "type_text", label: "Type on Your Keyboard", desc: "Type text into whichever app is currently active", risk: "moderate" },
+  { name: "press_hotkey", label: "Press a Keyboard Shortcut", desc: "Send shortcuts like Ctrl+S or Alt+Tab to an app", risk: "moderate" },
+  { name: "word_write_draft", label: "Write or Edit in Microsoft Word", desc: "Write a document in Word (kept open for review unless saved)", risk: "moderate" },
+
+  { name: "write_file", label: "Save or Overwrite a File", desc: "Create or overwrite files on your hard drive (changes files)", risk: "critical" },
+  { name: "run_powershell", label: "Run a System Command", desc: "Execute Windows PowerShell commands on your PC (system-changing)", risk: "critical" },
 ];
+
+const RISK_META = {
+  safe: { tag: "Safe · Read-Only" },
+  moderate: { tag: "App Control" },
+  critical: { tag: "Critical · System Change" },
+};
+
+const TOOL_MAP = Object.fromEntries(BUILTIN_TOOLS.map((t) => [t.name, t]));
+
+function friendlyToolLabel(name) {
+  if (TOOL_MAP[name]) return TOOL_MAP[name].label;
+  if (String(name).startsWith("mcp_")) return `Connector: ${name.slice(4).replace(/_/g, " ")}`;
+  return name;
+}
 
 let toastTimer = null;
 function showToast(msg, isError = false) {
@@ -73,9 +91,10 @@ async function init() {
 }
 
 document.getElementById("dash-theme-btn").addEventListener("click", async () => {
-  if (!currentConfig) return;
   const next = document.body.classList.contains("theme-light") ? "dark" : "light";
   applyTheme(next);
+  currentConfig = await invoke("get_config");
+  if (!currentConfig) return;
   currentConfig.ui.theme_mode = next;
   await invoke("set_theme", { mode: next });
   await invoke("update_config", { payload: currentConfig });
@@ -83,6 +102,10 @@ document.getElementById("dash-theme-btn").addEventListener("click", async () => 
 
 listen("miko-event", (e) => {
   if (e.payload?.event === "theme_changed") applyTheme(e.payload.data);
+  if (e.payload?.event === "config_updated" && e.payload.data) {
+    currentConfig = e.payload.data;
+    applyTheme(currentConfig.ui?.theme_mode || "dark");
+  }
 });
 
 document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -110,17 +133,26 @@ async function loadOverview() {
   ]);
   const policies = currentConfig?.permissions?.tool_policies || {};
   const allowCount = Object.values(policies).filter((v) => v === "allow").length;
-  const blockCount = Object.values(policies).filter((v) => v !== "allow").length;
+  const askCount = Object.values(policies).filter((v) => v === "ask").length;
+  const blockCount = Object.values(policies).filter((v) => v === "block").length;
   const connCount = mcpList.filter((m) => m.connected).length;
+
+  const modeLabels = {
+    smart: "Smart",
+    ask_always: "Ask Always",
+    autonomous: "Autonomous",
+    block_all: "Lockdown",
+  };
+  const modeKey = currentConfig?.permissions?.approval_mode || "smart";
 
   const cards = [
     { label: "AI Brain", value: `${st.provider} · ${st.model}` },
-    { label: "Security Mode", value: `${currentConfig?.permissions?.approval_mode || "smart"} (${allowCount} allow / ${blockCount} block)` },
+    { label: "Security Mode", value: `${modeLabels[modeKey] || modeKey} (${allowCount} allow / ${askCount} ask / ${blockCount} block)` },
     { label: "MCP Connectors", value: `${connCount} / ${mcpList.length} connected` },
     { label: "Skills Indexed", value: `${st.skills_count}` },
   ];
   document.getElementById("overview-cards").innerHTML = cards
-    .map((c) => `<div class="card"><div class="card-label">${c.label}</div><div class="card-value">${c.value}</div></div>`)
+    .map((c) => `<div class="card"><div class="card-label">${escapeHtml(c.label)}</div><div class="card-value">${escapeHtml(c.value)}</div></div>`)
     .join("");
 
   const ovAudit = document.getElementById("overview-audit");
@@ -132,15 +164,19 @@ async function loadOverview() {
 }
 
 function renderAuditRow(a) {
-  const badgeCls =
-    a.execution_mode === "autonomous" ? "pill-allow" :
-    (a.execution_mode === "user_approved" || a.execution_mode === "app_session_approved") ? "pill-ask" : "pill-block";
+  const modeMeta = {
+    autonomous: { cls: "pill-allow", text: "Auto-Allowed" },
+    user_approved: { cls: "pill-ask", text: "Approved by You" },
+    user_denied: { cls: "pill-block", text: "Cancelled by You" },
+    blocked: { cls: "pill-block", text: "Blocked" },
+  }[a.execution_mode] || { cls: "pill-block", text: a.execution_mode };
+  const label = friendlyToolLabel(a.tool_name);
   return `<div class="list-item">
     <div>
-      <div class="item-meta">${a.created_at} · <strong>${a.tool_name}</strong></div>
+      <div class="item-meta">${escapeHtml(a.created_at)} · <strong title="${escapeHtml(a.tool_name)}">${escapeHtml(label)}</strong></div>
       <div class="item-body">${escapeHtml(a.args_summary)} → ${escapeHtml(a.outcome)}</div>
     </div>
-    <span class="pill-badge ${badgeCls}">${a.execution_mode}</span>
+    <span class="pill-badge ${modeMeta.cls}">${escapeHtml(modeMeta.text)}</span>
   </div>`;
 }
 
@@ -148,51 +184,63 @@ function renderAuditRow(a) {
 async function loadPermissions() {
   currentConfig = await invoke("get_config");
   const perms = currentConfig.permissions;
-  const modeVal = perms.approval_mode === "ask_always" ? "block_all" : (perms.approval_mode || "smart");
-  document.getElementById("perm-mode").value = modeVal;
+  document.getElementById("perm-mode").value = perms.approval_mode || "smart";
   document.getElementById("perm-paths").value = (perms.allowed_paths || []).join(", ");
 
   const mcpList = await invoke("get_mcp_status");
   const allTools = [...BUILTIN_TOOLS];
   for (const srv of mcpList) {
     for (const t of srv.tools || []) {
-      allTools.push({ name: t.exposed_name, desc: `[MCP:${srv.name}] ${t.description}` });
+      allTools.push({
+        name: t.exposed_name,
+        label: `Connector: ${srv.name} — ${t.original_name}`,
+        desc: t.description || "External connector action",
+        risk: "critical",
+      });
     }
   }
 
   const DEFAULT_ALLOW_TOOLS = new Set([
     "read_file", "list_dir", "get_system_info", "search_web", "clipboard_read", "clipboard_write",
-    "load_skill", "save_memory", "search_memory", "open_app_or_url", "see_screen", "play_music",
+    "load_skill", "save_memory", "search_memory", "see_screen", "play_music",
     "media_control", "list_windows", "focus_window", "wait_ms", "list_browser_tabs",
-    "switch_browser_tab", "ui_inspect", "ui_click", "mouse_click", "mouse_scroll",
-    "type_text", "press_hotkey", "word_write_draft"
+    "switch_browser_tab", "navigate_browser_tab", "ui_inspect"
   ]);
-  const defaultPol = (name) => DEFAULT_ALLOW_TOOLS.has(name) ? "allow" : "block";
+  const defaultPol = (name) => DEFAULT_ALLOW_TOOLS.has(name) ? "allow" : "ask";
   const normPol = (raw, name) => {
     const v = raw || defaultPol(name);
-    return v === "allow" ? "allow" : "block";
+    if (v === "allow" || v === "ask" || v === "block") return v;
+    return "ask";
   };
 
   const policies = perms.tool_policies || {};
-  const counts = { allow: 0, block: 0 };
+  const counts = { allow: 0, ask: 0, block: 0 };
   allTools.forEach((t) => {
     const p = normPol(policies[t.name], t.name);
     counts[p] = (counts[p] || 0) + 1;
   });
   document.getElementById("perm-summary-pills").innerHTML =
     `<span class="pill-badge pill-allow">Allowed: ${counts.allow}</span>` +
+    `<span class="pill-badge pill-ask">Ask Permission: ${counts.ask}</span>` +
     `<span class="pill-badge pill-block">Blocked: ${counts.block}</span>`;
 
   const matrix = document.getElementById("perm-matrix");
   matrix.innerHTML = allTools.map((t) => {
     const val = normPol(policies[t.name], t.name);
+    const safeName = escapeHtml(t.name);
+    const risk = ["safe", "moderate", "critical"].includes(t.risk) ? t.risk : "moderate";
+    const riskInfo = RISK_META[risk];
     return `<div class="list-item">
       <div>
-        <div class="item-meta"><strong>${t.name}</strong></div>
+        <div class="tool-title-row">
+          <span class="tool-title risk-${risk}" title="Tool ID: ${safeName}">${escapeHtml(t.label)}</span>
+          <span class="risk-tag risk-tag-${risk}">${escapeHtml(riskInfo.tag)}</span>
+        </div>
         <div class="item-body">${escapeHtml(t.desc)}</div>
       </div>
-      <select class="tool-policy-sel" data-tool="${t.name}">
+      <select class="tool-policy-sel" data-tool="${safeName}">
         <option value="allow" ${val === "allow" ? "selected" : ""}>Allow</option>
+        <option value="ask" ${val === "ask" ? "selected" : ""}>Ask Permission</option>
         <option value="block" ${val === "block" ? "selected" : ""}>Block</option>
       </select>
     </div>`;
@@ -251,8 +299,8 @@ async function loadConnectors() {
   presetsEl.innerHTML = CONNECTOR_PRESETS.map((p) => {
     const added = (currentConfig.mcp_servers || []).some((s) => s.name === p.name);
     return `<div class="preset-card">
-      <div><strong>${p.label}</strong><p>${p.desc}</p></div>
-      <button class="preset-add-btn ${added ? "" : "primary"}" data-name="${p.name}">
+      <div><strong>${escapeHtml(p.label)}</strong><p>${escapeHtml(p.desc)}</p></div>
+      <button class="preset-add-btn ${added ? "" : "primary"}" data-name="${escapeHtml(p.name)}">
         ${added ? "Added ✓" : "+ Add Connector"}
       </button>
     </div>`;
@@ -282,16 +330,19 @@ async function loadConnectors() {
   }
   listEl.innerHTML = servers.map((srv, idx) => {
     const st = statusMap[srv.name];
-    const badge = st?.connected ? `<span class="pill-badge pill-allow">${st.status_text}</span>` : `<span class="pill-badge pill-ask">${st?.status_text || "Not connected"}</span>`;
+    const badgeText = escapeHtml(st?.status_text || "Not connected");
+    const badge = st?.connected ? `<span class="pill-badge pill-allow">${badgeText}</span>` : `<span class="pill-badge pill-ask">${badgeText}</span>`;
     const toolsHtml = (st?.tools || []).map((t) => {
       const off = (srv.disabled_tools || []).includes(t.original_name);
-      return `<button class="tool-chip ${off ? "off" : ""}" data-srv="${idx}" data-tool="${t.original_name}" title="${escapeHtml(t.description)}">${t.original_name}</button>`;
+      const safeTool = escapeHtml(t.original_name);
+      return `<button class="tool-chip ${off ? "off" : ""}" data-srv="${idx}" data-tool="${safeTool}" title="${escapeHtml(t.description)}">${safeTool}</button>`;
     }).join("");
+    const detailText = srv.transport === "http" ? srv.url : `${srv.command} ${(srv.args || []).join(" ")}`;
     return `<div class="list-item" style="flex-direction:column;">
       <div class="row" style="width:100%; justify-content:space-between;">
         <div>
-          <div class="item-meta"><strong>${srv.name}</strong> · ${srv.transport}</div>
-          <div class="item-body">${srv.transport === "http" ? srv.url : `${srv.command} ${(srv.args || []).join(" ")}`}</div>
+          <div class="item-meta"><strong>${escapeHtml(srv.name)}</strong> · ${escapeHtml(srv.transport)}</div>
+          <div class="item-body">${escapeHtml(detailText)}</div>
         </div>
         <div class="row">
           ${badge}
@@ -415,7 +466,7 @@ async function loadHistory(q = "") {
     return;
   }
   el.innerHTML = msgs
-    .map((m) => `<div class="list-item"><div><div class="item-meta">${m.created_at} · ${m.role}</div><div class="item-body"></div></div></div>`)
+    .map((m) => `<div class="list-item"><div><div class="item-meta">${escapeHtml(m.created_at)} · ${escapeHtml(m.role)}</div><div class="item-body"></div></div></div>`)
     .join("");
   el.querySelectorAll(".item-body").forEach((n, i) => { n.textContent = msgs[i].content; });
 }
@@ -434,7 +485,7 @@ async function loadMemory() {
     return;
   }
   el.innerHTML = facts
-    .map((f) => `<div class="list-item"><div><div class="item-meta">${f.created_at}</div><div class="item-body"></div></div><button class="danger" data-id="${f.id}">Delete</button></div>`)
+    .map((f) => `<div class="list-item"><div><div class="item-meta">${escapeHtml(f.created_at)}</div><div class="item-body"></div></div><button class="danger" data-id="${f.id}">Delete</button></div>`)
     .join("");
   el.querySelectorAll(".item-body").forEach((n, i) => { n.textContent = facts[i].note; });
   el.querySelectorAll("button[data-id]").forEach((btn) => {
@@ -488,14 +539,15 @@ function renderSkills(filter) {
   const el = document.getElementById("skills-list");
   el.innerHTML = list.map((s) => {
     const isOff = disabled.includes(s.name);
+    const safeName = escapeHtml(s.name);
     return `<div class="list-item">
       <div>
-        <div class="item-meta"><strong>${s.name}</strong> · <span class="pill-badge pill-allow">${s.source}</span></div>
+        <div class="item-meta"><strong>${safeName}</strong> · <span class="pill-badge pill-allow">${escapeHtml(s.source)}</span></div>
         <div class="item-body">${escapeHtml(s.description)}</div>
       </div>
       <div class="row">
-        <button class="sk-toggle" data-name="${s.name}">${isOff ? "Enable" : "Disable"}</button>
-        ${s.source === "custom" ? `<button class="sk-del danger" data-name="${s.name}">Delete</button>` : ""}
+        <button class="sk-toggle" data-name="${safeName}">${isOff ? "Enable" : "Disable"}</button>
+        ${s.source === "custom" ? `<button class="sk-del danger" data-name="${safeName}">Delete</button>` : ""}
       </div>
     </div>`;
   }).join("");
@@ -536,7 +588,6 @@ async function loadSettingsTab() {
   document.getElementById("d-y-offset").value = currentConfig.ui.notch_y_offset ?? 6;
   document.getElementById("d-tts").checked = Boolean(currentConfig.voice.tts_enabled);
   document.getElementById("d-wake").checked = Boolean(currentConfig.voice.wake_enabled);
-  document.getElementById("d-barge").checked = Boolean(currentConfig.voice.voice_barge_in);
 }
 
 document.getElementById("d-provider").addEventListener("change", (e) => {
@@ -578,7 +629,6 @@ document.getElementById("btn-dash-save-cfg").addEventListener("click", async () 
   currentConfig.ui.notch_y_offset = Number(document.getElementById("d-y-offset").value) || 6;
   currentConfig.voice.tts_enabled = document.getElementById("d-tts").checked;
   currentConfig.voice.wake_enabled = document.getElementById("d-wake").checked;
-  currentConfig.voice.voice_barge_in = document.getElementById("d-barge").checked;
   await invoke("update_config", { payload: currentConfig });
   document.getElementById("d-save-status").textContent = "Settings saved.";
   showToast("Settings saved");

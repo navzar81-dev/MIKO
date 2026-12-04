@@ -1,0 +1,189 @@
+:root {
+  --bg-app: #12161c;
+  --bg-card: #181e26;
+  --bg-detail: #11161d;
+  --border: rgba(148, 163, 184, 0.2);
+  --text-primary: #edf2f7;
+  --text-muted: #94a3b8;
+  --accent: #10b981;
+  --safe-color: #4ade80;
+  --safe-bg: rgba(74, 222, 128, 0.14);
+  --mod-color: #fbbf24;
+  --mod-bg: rgba(251, 191, 36, 0.14);
+  --crit-color: #fb7185;
+  --crit-bg: rgba(251, 113, 133, 0.15);
+}
+
+body.theme-light {
+  --bg-app: #f4f6f8;
+  --bg-card: #ffffff;
+  --bg-detail: #f1f5f9;
+  --border: rgba(15, 23, 42, 0.14);
+  --text-primary: #0f172a;
+  --text-muted: #475569;
+  --accent: #059669;
+  --safe-color: #15803d;
+  --safe-bg: rgba(22, 163, 74, 0.12);
+  --mod-color: #b45309;
+  --mod-bg: rgba(217, 119, 6, 0.12);
+  --crit-color: #dc2626;
+  --crit-bg: rgba(220, 38, 38, 0.11);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.perm-card {
+  width: 100%;
+  height: 100%;
+  background: var(--bg-card);
+  border: 1.5px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px;
+  gap: 10px;
+}
+
+.perm-card.risk-safe {
+  border-color: rgba(74, 222, 128, 0.4);
+}
+.perm-card.risk-moderate {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+.perm-card.risk-critical {
+  border-color: rgba(251, 113, 133, 0.55);
+}
+
+.perm-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: move;
+}
+
+.perm-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.perm-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.risk-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.risk-safe .risk-badge {
+  background: var(--safe-bg);
+  color: var(--safe-color);
+}
+.risk-moderate .risk-badge {
+  background: var(--mod-bg);
+  color: var(--mod-color);
+}
+.risk-critical .risk-badge {
+  background: var(--crit-bg);
+  color: var(--crit-color);
+}
+
+.perm-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.perm-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.risk-safe .perm-title {
+  color: var(--safe-color);
+}
+.risk-moderate .perm-title {
+  color: var(--mod-color);
+}
+.risk-critical .perm-title {
+  color: var(--crit-color);
+}
+
+.perm-message {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.perm-details {
+  flex: 1;
+  background: var(--bg-detail);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-family: "Consolas", "Segoe UI", monospace;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-y: auto;
+}
+
+.perm-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 4px;
+}
+
+.perm-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.perm-actions {
+  display: flex;
+  gap: 8px;
+}
+
+button {
+  min-width: 82px;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-detail);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
