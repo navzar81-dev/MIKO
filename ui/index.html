@@ -86,6 +86,17 @@
       <path d="M18 6 6 18"></path>
       <path d="m6 6 12 12"></path>
     </symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+    </symbol>
+    <symbol id="i-thumb-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M7 10v12"></path>
+      <path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"></path>
+    </symbol>
+    <symbol id="i-thumb-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M17 14V2"></path>
+      <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"></path>
+    </symbol>
   </svg>
 
   <div id="root" class="state-idle">
@@ -107,6 +118,7 @@
           <span id="model-badge" class="model-sub">connecting...</span>
         </div>
         <div class="header-capsule" role="toolbar" aria-label="MIKO drawer actions">
+          <button id="btn-thinking" type="button" class="icon-btn" title="Show Thinking (Ctrl+Shift+T)" aria-label="Show Thinking"><svg class="ico ico-sm"><use href="#i-pulse"></use></svg></button>
           <button id="btn-dashboard" type="button" class="icon-btn" title="Open MIKO Dashboard" aria-label="Open MIKO Dashboard"><svg class="ico ico-sm"><use href="#i-grid"></use></svg></button>
           <button id="btn-theme-toggle" type="button" class="icon-btn" title="Toggle Dark / Light mode" aria-label="Toggle Dark or Light mode"><svg class="ico ico-sm"><use href="#i-moon"></use></svg></button>
           <button id="btn-tts-toggle" type="button" class="icon-btn active" title="Voice replies on" aria-label="Toggle voice replies"><svg class="ico ico-sm"><use href="#i-vol"></use></svg></button>
@@ -128,6 +140,7 @@
         <div id="tool-status" class="hidden">
           <span class="status-pulse"></span>
           <span id="tool-status-text">Working...</span>
+          <button id="btn-status-stop" type="button" class="status-stop-btn" title="Stop current task (Esc)">Stop</button>
         </div>
         <div class="quick-chips" role="group" aria-label="Quick actions">
           <button type="button" class="quick-chip" data-action="send" data-prompt="What is currently on my screen?"><svg class="ico ico-sm"><use href="#i-screen"></use></svg>Check screen</button>

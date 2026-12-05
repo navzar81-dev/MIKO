@@ -29,6 +29,21 @@ pub struct AuditEntry {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct StoredLesson {
+    pub id: i64,
+    pub trigger_context: String,
+    pub mistake: String,
+    pub better_rule: String,
+    pub category: String, // "tool_usage" | "app_preference" | "communication_style" | "safety_boundary"
+    pub status: String,   // "active" | "pending" | "disabled"
+    pub source: String,   // "auto" | "user_feedback" | "manual"
+    pub times_applied: i64,
+    pub helpful_votes: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 pub struct MemoryStore {
     conn: Mutex<Connection>,
 }
@@ -55,6 +70,19 @@ impl MemoryStore {
                 execution_mode TEXT NOT NULL,
                 outcome TEXT NOT NULL,
                 created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS lessons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trigger_context TEXT NOT NULL,
+                mistake TEXT NOT NULL,
+                better_rule TEXT NOT NULL,
+                category TEXT NOT NULL,
+                status TEXT NOT NULL,
+                source TEXT NOT NULL,
+                times_applied INTEGER NOT NULL DEFAULT 0,
+                helpful_votes INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             );",
         )?;
         Ok(Self {
@@ -258,5 +286,199 @@ impl MemoryStore {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute("DELETE FROM audit_log", []);
         }
+    }
+
+    pub fn add_lesson(
+        &self,
+        trigger_context: &str,
+        mistake: &str,
+        better_rule: &str,
+        category: &str,
+        status: &str,
+        source: &str,
+    ) -> i64 {
+        let trig: String = trigger_context.trim().chars().take(160).collect();
+        let mist: String = mistake.trim().chars().take(240).collect();
+        let rule: String = better_rule.trim().chars().take(260).collect();
+        if rule.is_empty() {
+            return 0;
+        }
+        let cat = match category.trim() {
+            "tool_usage" | "app_preference" | "communication_style" | "safety_boundary" => {
+                category.trim()
+            }
+            _ => "tool_usage",
+        };
+        let st = match status.trim() {
+            "active" | "pending" | "disabled" => status.trim(),
+            _ => "active",
+        };
+        let src = match source.trim() {
+            "auto" | "user_feedback" | "manual" => source.trim(),
+            _ => "auto",
+        };
+        let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        let norm_new = rule.to_ascii_lowercase();
+
+        if let Ok(conn) = self.conn.lock() {
+            if let Ok(mut stmt) = conn.prepare("SELECT id, better_rule FROM lessons") {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    for row in rows.flatten() {
+                        if row.1.trim().to_ascii_lowercase() == norm_new {
+                            let _ = conn.execute(
+                                "UPDATE lessons SET trigger_context = ?1, mistake = ?2, status = ?3, updated_at = ?4 WHERE id = ?5",
+                                params![trig, mist, st, now, row.0],
+                            );
+                            return row.0;
+                        }
+                    }
+                }
+            }
+            if conn
+                .execute(
+                    "INSERT INTO lessons (trigger_context, mistake, better_rule, category, status, source, times_applied, helpful_votes, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?7, ?7)",
+                    params![trig, mist, rule, cat, st, src, now],
+                )
+                .is_ok()
+            {
+                return conn.last_insert_rowid();
+            }
+        }
+        0
+    }
+
+    pub fn list_lessons(&self) -> Vec<StoredLesson> {
+        let Ok(conn) = self.conn.lock() else {
+            return vec![];
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, trigger_context, mistake, better_rule, category, status, source, times_applied, helpful_votes, created_at, updated_at FROM lessons ORDER BY id DESC",
+        ) else {
+            return vec![];
+        };
+        stmt.query_map([], |r| {
+            Ok(StoredLesson {
+                id: r.get(0)?,
+                trigger_context: r.get(1)?,
+                mistake: r.get(2)?,
+                better_rule: r.get(3)?,
+                category: r.get(4)?,
+                status: r.get(5)?,
+                source: r.get(6)?,
+                times_applied: r.get(7)?,
+                helpful_votes: r.get(8)?,
+                created_at: r.get(9)?,
+                updated_at: r.get(10)?,
+            })
+        })
+        .ok()
+        .map(|iter| iter.filter_map(|x| x.ok()).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn update_lesson_status(&self, id: i64, status: &str) {
+        let st = match status.trim() {
+            "active" | "pending" | "disabled" => status.trim(),
+            _ => return,
+        };
+        let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "UPDATE lessons SET status = ?1, updated_at = ?2 WHERE id = ?3",
+                params![st, now, id],
+            );
+        }
+    }
+
+    pub fn delete_lesson(&self, id: i64) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute("DELETE FROM lessons WHERE id = ?1", params![id]);
+        }
+    }
+
+    pub fn record_lesson_vote(&self, id: i64, delta: i64) {
+        let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute(
+                "UPDATE lessons SET helpful_votes = helpful_votes + ?1, updated_at = ?2 WHERE id = ?3",
+                params![delta, now, id],
+            );
+        }
+    }
+
+    pub fn retrieve_relevant_lessons(
+        &self,
+        query: &str,
+        active_app: &str,
+        limit: usize,
+    ) -> Vec<StoredLesson> {
+        if limit == 0 {
+            return vec![];
+        }
+        let active: Vec<StoredLesson> = self
+            .list_lessons()
+            .into_iter()
+            .filter(|l| l.status == "active")
+            .collect();
+        if active.is_empty() {
+            return vec![];
+        }
+
+        let combined = format!("{} {}", query, active_app).to_ascii_lowercase();
+        let stopwords = [
+            "the", "and", "for", "with", "that", "this", "from", "you", "your", "can", "please",
+            "could", "would", "what", "when", "where", "how", "are", "was", "have", "has", "not",
+            "into", "about", "miko",
+        ];
+        let keywords: Vec<String> = combined
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() >= 3 && !stopwords.contains(w))
+            .map(|w| w.to_string())
+            .collect();
+
+        let mut scored: Vec<(i64, StoredLesson)> = active
+            .iter()
+            .filter_map(|lesson| {
+                let hay = format!(
+                    "{} {} {} {}",
+                    lesson.trigger_context, lesson.better_rule, lesson.mistake, lesson.category
+                )
+                .to_ascii_lowercase();
+                let mut overlap = 0_i64;
+                for kw in &keywords {
+                    if hay.contains(kw) {
+                        overlap += 2;
+                    }
+                }
+                if overlap > 0 {
+                    Some((overlap * 10 + lesson.helpful_votes, lesson.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if scored.is_empty() {
+            scored = active
+                .into_iter()
+                .filter(|l| l.category == "communication_style")
+                .map(|l| (l.helpful_votes, l))
+                .collect();
+        }
+
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.id.cmp(&a.1.id)));
+        let selected: Vec<StoredLesson> = scored.into_iter().take(limit).map(|(_, l)| l).collect();
+
+        if let Ok(conn) = self.conn.lock() {
+            for l in &selected {
+                let _ = conn.execute(
+                    "UPDATE lessons SET times_applied = times_applied + 1 WHERE id = ?1",
+                    params![l.id],
+                );
+            }
+        }
+        selected
     }
 }

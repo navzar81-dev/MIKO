@@ -7,13 +7,14 @@ use crate::skills::SkillRegistry;
 use base64::Engine;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use sysinfo::System;
 
 #[derive(Debug, Default, Clone)]
@@ -591,19 +592,17 @@ pub fn is_path_allowed(target: &str, allowed_paths: &[String]) -> bool {
         .any(|norm_p| norm_target.starts_with(&norm_p))
 }
 
-fn is_abortable_gui_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "ui_click"
-            | "mouse_click"
-            | "mouse_scroll"
-            | "type_text"
-            | "press_hotkey"
-            | "switch_browser_tab"
-            | "navigate_browser_tab"
-            | "close_browser_tab"
-            | "word_write_draft"
-    )
+pub fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mut tk = Command::new("taskkill");
+        tk.args(["/F", "/T", "/PID", &pid.to_string()]);
+        tk.creation_flags(0x0800_0000);
+        let _ = tk.output();
+    }
 }
 
 fn record_session_context(session: &Option<Arc<Mutex<AppSessionContext>>>, name: &str, args: &Value) {
@@ -661,14 +660,15 @@ pub async fn execute_tool(
     skills: Arc<Mutex<SkillRegistry>>,
     mcp: Arc<McpManager>,
     abort_actions: Arc<AtomicBool>,
+    active_ps_pid: Arc<AtomicU32>,
     ask_permission: Option<PermissionAskFn>,
     session: Option<Arc<Mutex<AppSessionContext>>>,
 ) -> String {
     let args_summary = args.to_string();
 
-    if is_abortable_gui_tool(name) && (abort_actions.load(Ordering::SeqCst) || hands::is_panic_triggered()) {
+    if abort_actions.load(Ordering::SeqCst) || hands::is_panic_triggered() {
         abort_actions.store(true, Ordering::SeqCst);
-        let msg = "Action aborted by user panic stop (Esc or top-left corner failsafe).".to_string();
+        let msg = "Action stopped by user.".to_string();
         memory.log_audit(name, &args_summary, "blocked", &msg);
         return msg;
     }
@@ -716,7 +716,17 @@ pub async fn execute_tool(
         "autonomous"
     };
 
-    let result = execute_tool_inner(name, args.clone(), llm_cfg, memory.clone(), skills, mcp).await;
+    let result = execute_tool_inner(
+        name,
+        args.clone(),
+        llm_cfg,
+        memory.clone(),
+        skills,
+        mcp,
+        abort_actions,
+        active_ps_pid,
+    )
+    .await;
     record_session_context(&session, name, &args);
     memory.log_audit(name, &args_summary, exec_mode, &result);
     result
@@ -729,6 +739,8 @@ async fn execute_tool_inner(
     memory: Arc<MemoryStore>,
     skills: Arc<Mutex<SkillRegistry>>,
     mcp: Arc<McpManager>,
+    abort_actions: Arc<AtomicBool>,
+    active_ps_pid: Arc<AtomicU32>,
 ) -> String {
     if name.starts_with("mcp_") {
         return mcp.call_tool(name, args).await;
@@ -770,7 +782,7 @@ async fn execute_tool_inner(
         }
         "run_powershell" => {
             let cmd = args["command"].as_str().unwrap_or("").to_string();
-            tokio::task::spawn_blocking(move || run_ps_sync(&cmd))
+            tokio::task::spawn_blocking(move || run_ps_sync(&cmd, abort_actions, active_ps_pid, 25))
                 .await
                 .unwrap_or_else(|e| format!("Task join error: {}", e))
         }
@@ -1007,26 +1019,94 @@ fn open_target_sync(target: &str) -> String {
     }
 }
 
-fn run_ps_sync(cmd: &str) -> String {
-    match Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", cmd])
-        .output()
-    {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let combined = if stderr.is_empty() {
-                stdout
-            } else {
-                format!("{}\n[stderr]\n{}", stdout, stderr)
-            };
-            if combined.is_empty() {
-                format!("Exited with {}", out.status)
-            } else {
-                combined.chars().take(12000).collect()
+fn read_capped_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let Some(mut r) = pipe else {
+            return String::new();
+        };
+        let mut buf = Vec::with_capacity(8192);
+        let mut tmp = [0u8; 4096];
+        while buf.len() < 65536 {
+            match r.read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let take = n.min(65536 - buf.len());
+                    buf.extend_from_slice(&tmp[..take]);
+                }
             }
         }
-        Err(e) => format!("PowerShell failed: {}", e),
+        String::from_utf8_lossy(&buf).trim().to_string()
+    })
+}
+
+pub fn run_ps_sync(
+    cmd: &str,
+    abort_actions: Arc<AtomicBool>,
+    active_ps_pid: Arc<AtomicU32>,
+    timeout_secs: u64,
+) -> String {
+    let mut c = Command::new("powershell");
+    c.args(["-NoProfile", "-NonInteractive", "-Command", cmd])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000);
+
+    let mut child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => return format!("PowerShell failed: {}", e),
+    };
+
+    let pid = child.id();
+    active_ps_pid.store(pid, Ordering::SeqCst);
+    let out_handle = read_capped_pipe(child.stdout.take());
+    let err_handle = read_capped_pipe(child.stderr.take());
+    let started = Instant::now();
+    let max_wait = Duration::from_secs(timeout_secs.max(1));
+
+    let exit_status = loop {
+        if abort_actions.load(Ordering::SeqCst) || hands::is_panic_triggered() {
+            abort_actions.store(true, Ordering::SeqCst);
+            kill_process_tree(pid);
+            let _ = child.kill();
+            let _ = child.wait();
+            active_ps_pid.store(0, Ordering::SeqCst);
+            return "Action stopped by user.".to_string();
+        }
+        if started.elapsed() >= max_wait {
+            kill_process_tree(pid);
+            let _ = child.kill();
+            let _ = child.wait();
+            active_ps_pid.store(0, Ordering::SeqCst);
+            return format!(
+                "Error: PowerShell command timed out after {}s and was terminated (possible endless loop).",
+                timeout_secs
+            );
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+            Err(_) => break None,
+        }
+    };
+
+    active_ps_pid.store(0, Ordering::SeqCst);
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    let combined = if stderr.is_empty() {
+        stdout
+    } else if stdout.is_empty() {
+        format!("[stderr]\n{}", stderr)
+    } else {
+        format!("{}\n[stderr]\n{}", stdout, stderr)
+    };
+    if combined.is_empty() {
+        match exit_status {
+            Some(st) => format!("Exited with {}", st),
+            None => "Exited cleanly".to_string(),
+        }
+    } else {
+        combined.chars().take(12000).collect()
     }
 }
 

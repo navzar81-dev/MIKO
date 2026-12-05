@@ -513,6 +513,77 @@ button.danger {
   max-width: 93%;
 }
 
+.msg-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 94%;
+}
+
+.msg-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  opacity: 0.45;
+  transition: opacity 0.16s ease;
+}
+
+.msg-wrap:hover .msg-feedback,
+.msg-feedback.voted {
+  opacity: 1;
+}
+
+.fb-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.fb-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-soft);
+  color: var(--text-primary);
+}
+
+.fb-btn.voted-up {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.fb-btn.voted-down {
+  color: var(--danger-text);
+  background: var(--danger-bg);
+}
+
+.fb-note-row {
+  display: flex;
+  gap: 4px;
+  margin: 3px 0 2px 6px;
+  width: 310px;
+}
+
+.fb-note-row input {
+  flex: 1;
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+
+.fb-note-row button {
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
 .msg.error {
   align-self: flex-start;
   padding: 8px 12px;
@@ -539,6 +610,22 @@ button.danger {
   border-radius: 50%;
   background: var(--accent);
   flex-shrink: 0;
+}
+
+.status-stop-btn {
+  margin-left: auto;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 999px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text);
+  cursor: pointer;
+}
+
+.status-stop-btn:hover {
+  opacity: 0.9;
 }
 
 .quick-chips {
@@ -641,6 +728,11 @@ button.danger {
 
 .pill-send:hover {
   opacity: 0.9;
+}
+
+.pill-send.is-stop {
+  background: #e11d48;
+  color: #ffffff;
 }
 
 /* Settings */

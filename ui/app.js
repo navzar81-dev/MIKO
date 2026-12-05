@@ -11,7 +11,10 @@ const promptInput = document.getElementById("prompt-input");
 const modelBadge = document.getElementById("model-badge");
 const ttsToggleBtn = document.getElementById("btn-tts-toggle");
 const themeToggleBtn = document.getElementById("btn-theme-toggle");
+const thinkingBtn = document.getElementById("btn-thinking");
 const micBtn = document.getElementById("btn-mic");
+const sendBtn = document.getElementById("btn-send");
+const statusStopBtn = document.getElementById("btn-status-stop");
 
 const chatView = document.getElementById("chat-view");
 const settingsView = document.getElementById("settings-view");
@@ -24,6 +27,18 @@ let expanded = false;
 let currentConfig = null;
 let ttsReplyEnabled = true;
 let themeMode = "dark";
+let lastPromptText = "";
+let isBusy = false;
+
+function syncComposerBusy(busy) {
+  isBusy = Boolean(busy);
+  if (!sendBtn) return;
+  sendBtn.classList.toggle("is-stop", isBusy);
+  setBtnIcon(sendBtn, isBusy ? "#i-stop" : "#i-arrow-up");
+  const label = isBusy ? "Stop current task (Esc)" : "Send message";
+  sendBtn.title = label;
+  sendBtn.setAttribute("aria-label", label);
+}
 
 function escapeHtml(s) {
   return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -100,11 +115,105 @@ async function setExpanded(next) {
   if (expanded) setTimeout(() => promptInput.focus(), 50);
 }
 
-function appendMessage(role, text) {
-  const div = document.createElement("div");
-  div.className = `msg ${role}`;
-  div.textContent = text;
-  messagesEl.appendChild(div);
+function createSvgIcon(symbolId, cls = "ico ico-xs") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", cls);
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", symbolId);
+  svg.appendChild(use);
+  return svg;
+}
+
+function appendMessage(role, text, meta = {}) {
+  if (role === "assistant" && meta.trackFeedback) {
+    const wrap = document.createElement("div");
+    wrap.className = "msg-wrap";
+
+    const div = document.createElement("div");
+    div.className = "msg assistant";
+    div.textContent = text;
+    wrap.appendChild(div);
+
+    const fbBar = document.createElement("div");
+    fbBar.className = "msg-feedback";
+
+    const upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "fb-btn";
+    upBtn.title = "Helpful response";
+    upBtn.setAttribute("aria-label", "Helpful response");
+    upBtn.appendChild(createSvgIcon("#i-thumb-up"));
+
+    const downBtn = document.createElement("button");
+    downBtn.type = "button";
+    downBtn.className = "fb-btn";
+    downBtn.title = "Not helpful — teach MIKO";
+    downBtn.setAttribute("aria-label", "Not helpful — teach MIKO");
+    downBtn.appendChild(createSvgIcon("#i-thumb-down"));
+
+    const promptForTurn = meta.prompt || lastPromptText || "";
+
+    upBtn.addEventListener("click", async () => {
+      fbBar.classList.add("voted");
+      upBtn.classList.add("voted-up");
+      upBtn.disabled = true;
+      downBtn.disabled = true;
+      await invoke("submit_feedback", {
+        promptText: promptForTurn,
+        replyText: text,
+        helpful: true,
+        correctionNote: null,
+      });
+    });
+
+    downBtn.addEventListener("click", () => {
+      fbBar.classList.add("voted");
+      downBtn.classList.add("voted-down");
+      upBtn.disabled = true;
+      downBtn.disabled = true;
+
+      const noteRow = document.createElement("div");
+      noteRow.className = "fb-note-row";
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.placeholder = "What should MIKO do instead? (optional)";
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "primary";
+      saveBtn.textContent = "Learn";
+
+      const sendCorrection = async () => {
+        const note = inp.value.trim();
+        noteRow.remove();
+        await invoke("submit_feedback", {
+          promptText: promptForTurn,
+          replyText: text,
+          helpful: false,
+          correctionNote: note || null,
+        });
+      };
+
+      saveBtn.addEventListener("click", sendCorrection);
+      inp.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") sendCorrection();
+      });
+
+      noteRow.appendChild(inp);
+      noteRow.appendChild(saveBtn);
+      wrap.appendChild(noteRow);
+      inp.focus();
+    });
+
+    fbBar.appendChild(upBtn);
+    fbBar.appendChild(downBtn);
+    wrap.appendChild(fbBar);
+    messagesEl.appendChild(wrap);
+  } else {
+    const div = document.createElement("div");
+    div.className = `msg ${role}`;
+    div.textContent = text;
+    messagesEl.appendChild(div);
+  }
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
@@ -130,11 +239,17 @@ listen("miko-event", (e) => {
   const { event, data } = e.payload;
   if (event === "state") {
     setEyeState(data.state);
+    const busy = data.state === "thinking" || data.state === "acting" || data.state === "speaking";
+    syncComposerBusy(busy);
     if (data.state === "idle") toolStatusEl.classList.add("hidden");
     const isSpeaking = data.state === "speaking";
     setBtnIcon(micBtn, isSpeaking ? "#i-stop" : "#i-mic");
     micBtn.title = isSpeaking ? "Stop speaking (Esc)" : "Voice command";
     micBtn.setAttribute("aria-label", micBtn.title);
+  } else if (event === "task_stopped") {
+    syncComposerBusy(false);
+    toolStatusEl.classList.add("hidden");
+    appendMessage("assistant", "Stopped the current task.");
   } else if (event === "conversation_mode") {
     micBtn.classList.toggle("active", Boolean(data.active));
   } else if (event === "wake") {
@@ -147,7 +262,13 @@ listen("miko-event", (e) => {
     toolStatusEl.classList.remove("hidden");
   } else if (event === "reply") {
     toolStatusEl.classList.add("hidden");
-    appendMessage("assistant", data.text);
+    appendMessage("assistant", data.text, { trackFeedback: true, prompt: data.prompt || lastPromptText });
+  } else if (event === "thinking_toggled" && thinkingBtn) {
+    const open = Boolean(data?.open);
+    thinkingBtn.classList.toggle("active", open);
+    const label = open ? "Hide Thinking (Ctrl+Shift+T)" : "Show Thinking (Ctrl+Shift+T)";
+    thinkingBtn.title = label;
+    thinkingBtn.setAttribute("aria-label", label);
   } else if (event === "error") {
     toolStatusEl.classList.add("hidden");
     appendMessage("error", data.message);
@@ -187,6 +308,7 @@ drawerUpdateBtn?.addEventListener("click", async () => {
 async function sendPromptText(raw) {
   const text = String(raw || "").trim();
   if (!text) return;
+  lastPromptText = text;
   appendMessage("user", text);
   await invoke("send_prompt", { text, speak: ttsReplyEnabled });
 }
@@ -247,7 +369,7 @@ pillCloseBtn.addEventListener("click", (e) => {
 });
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") invoke("stop_speaking");
+  if (e.key === "Escape") invoke("stop_task");
 });
 
 notchPill.addEventListener("click", () => {
@@ -259,7 +381,14 @@ notchPill.addEventListener("click", () => {
 });
 
 document.getElementById("btn-collapse").addEventListener("click", () => setExpanded(false));
-document.getElementById("btn-send").addEventListener("click", sendPrompt);
+sendBtn?.addEventListener("click", () => {
+  if (isBusy) {
+    invoke("stop_task");
+  } else {
+    sendPrompt();
+  }
+});
+statusStopBtn?.addEventListener("click", () => invoke("stop_task"));
 promptInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") sendPrompt();
 });
@@ -283,6 +412,11 @@ document.getElementById("btn-clear").addEventListener("click", async () => {
   await invoke("clear_history");
 });
 document.getElementById("btn-dashboard").addEventListener("click", () => invoke("open_dashboard"));
+thinkingBtn?.addEventListener("click", () => invoke("toggle_thinking"));
+notchPill.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  invoke("show_pill_context_menu");
+});
 
 themeToggleBtn.addEventListener("click", async () => {
   const next = themeMode === "dark" ? "light" : "dark";

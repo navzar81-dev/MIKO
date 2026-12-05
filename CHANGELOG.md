@@ -5,6 +5,20 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-05
+
+### Added
+- **Self-Learning Reflection Engine (`learning.rs` & SQLite `lessons`)**: Automatically captures tool errors, user denials, step-limit hits, corrective follow-ups, and thumbs-down feedback into reusable behavioral rules (auto-active by default) with keyword-overlap relevance retrieval and anti-poisoning protection.
+- **4-Layer Conversational Guardrails (`guardrails.rs`)**: Selectable `Balanced` (default), `Strict`, and `Minimal` profiles, user custom rules, pre-input severe-harm/prompt-override checks, secret redaction, output truthfulness verification, indirect prompt-injection wrapping (`<untrusted_external_data>`), and Gemini `safetySettings`.
+- **Right-Side Live Thinking Panel (`thinking.html`)**: Hidden-by-default floating panel magnetically docked to the right (or left near screen edge) of the MIKO capsule, showing native LLM thinking (`<think>` / reasoning / Gemini thoughts / Anthropic thinking) alongside live lesson, guardrail, and tool trace cards. Toggled via header button, pill right-click menu (`Show Thinking`), or `Ctrl+Shift+T`.
+- **Dashboard Learning & Guardrails Tab + Drawer Feedback**: Manage guardrail profiles, toggle self-learning auto-activation, add/pause/delete rules, and give 👍/👎 feedback directly in chat.
+- **Instant Task Stop & Composer Stop Control (`stop_task`)**: Composer Send button transforms into a crimson Stop button during tasks/speech (plus `#btn-status-stop` on `#tool-status`, `Esc`, typed `"stop"`, and mid-task voice cancellation).
+
+### Changed & Fixed
+- **Zero-Penalty On-Demand Thinking + Turn Metrics**: Native reasoning (`thinkingBudget: 512` on Gemini, `include_reasoning` on OpenRouter) and compact guided `<think>` prompts run only when the Thinking panel is open (`0 ms` overhead when closed), with live `elapsed_ms`, memory facts, and token usage cards.
+- **Verified Foreground Window Focus (`hands.rs`)**: Strictly verifies `GetForegroundWindow() == target_hwnd` (plus clipboard save/restore and shell fallback) before sending browser/app keystrokes so URLs never paste into unrelated windows.
+- **Killable Timeout-Bounded PowerShell & `LoopBreaker`**: Replaced blocking PowerShell execution with 25-second timeout enforcement, capped non-blocking pipes, Windows `taskkill /F /T` process-tree cleanup, universal tool abort checks, and automatic loop detection in `llm.rs`.
+
 ## [1.1.0] - 2026-12-04
 
 ### Added

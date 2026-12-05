@@ -164,6 +164,10 @@ listen("miko-event", (e) => {
       btn.textContent = "Downloading & installing...";
     }
   }
+  if (e.payload?.event === "lesson_learned") {
+    loadLearningTab();
+    loadOverview();
+  }
 });
 
 document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -178,22 +182,26 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     if (tab === "connectors") await loadConnectors();
     if (tab === "memory") { await loadMemory(); await loadHistory(); }
     if (tab === "skills") await loadSkills();
+    if (tab === "learning") await loadLearningTab();
     if (tab === "settings") await loadSettingsTab();
   });
 });
 
 // 1. Overview
 async function loadOverview() {
-  const [st, mcpList, audit] = await Promise.all([
+  const [st, mcpList, audit, lessons] = await Promise.all([
     invoke("get_status"),
     invoke("get_mcp_status"),
     invoke("get_audit_log", { modeFilter: "all" }),
+    invoke("get_lessons"),
   ]);
   const policies = currentConfig?.permissions?.tool_policies || {};
   const allowCount = Object.values(policies).filter((v) => v === "allow").length;
   const askCount = Object.values(policies).filter((v) => v === "ask").length;
   const blockCount = Object.values(policies).filter((v) => v === "block").length;
   const connCount = mcpList.filter((m) => m.connected).length;
+  const activeLessons = (lessons || []).filter((l) => l.status === "active").length;
+  const gProfile = currentConfig?.guardrails?.profile || "balanced";
 
   const modeLabels = {
     smart: "Smart",
@@ -204,9 +212,10 @@ async function loadOverview() {
   const modeKey = currentConfig?.permissions?.approval_mode || "smart";
 
   const cards = [
-    { label: "App Version", value: `v${st.version || "1.1.0"}` },
+    { label: "App Version", value: `v${st.version || "1.2.0"}` },
     { label: "AI Brain", value: `${st.provider} · ${st.model}` },
     { label: "Security Mode", value: `${modeLabels[modeKey] || modeKey} (${allowCount} allow / ${askCount} ask / ${blockCount} block)` },
+    { label: "Guardrails & Learning", value: `${gProfile} · ${activeLessons} active rule(s)` },
     { label: "MCP Connectors", value: `${connCount} / ${mcpList.length} connected` },
     { label: "Skills Indexed", value: `${st.skills_count}` },
   ];
@@ -634,7 +643,108 @@ function renderSkills(filter) {
 }
 document.getElementById("skills-search").addEventListener("input", (e) => renderSkills(e.target.value));
 
-// 6. Voice, Brain & UI
+// 6. Learning & Guardrails
+async function loadLearningTab() {
+  currentConfig = await invoke("get_config");
+  const g = currentConfig.guardrails || {};
+  const l = currentConfig.learning || {};
+  document.getElementById("g-profile").value = g.profile || "balanced";
+  document.getElementById("g-redact").checked = g.redact_secrets !== false;
+  document.getElementById("g-injection").checked = g.block_prompt_injection !== false;
+  document.getElementById("g-truth").checked = g.truth_check_tools !== false;
+  document.getElementById("g-rules").value = (g.custom_rules || []).join("\n");
+  document.getElementById("l-enabled").checked = l.enabled !== false;
+  document.getElementById("l-auto").checked = l.auto_activate !== false;
+
+  const lessons = await invoke("get_lessons");
+  const el = document.getElementById("lessons-list");
+  if (!lessons.length) {
+    el.innerHTML = `<div class="card">No self-learned rules yet. MIKO learns automatically from corrections, tool errors, or thumbs-down feedback.</div>`;
+    return;
+  }
+
+  el.innerHTML = lessons
+    .map((item) => {
+      const badgeCls = item.status === "active" ? "pill-allow" : item.status === "pending" ? "pill-ask" : "pill-block";
+      const nextStatus = item.status === "active" ? "disabled" : "active";
+      const toggleLabel = item.status === "active" ? "Pause" : "Activate";
+      return `<div class="list-item">
+        <div>
+          <div class="item-meta">
+            <span class="pill-badge ${badgeCls}">${escapeHtml(item.status)}</span>
+            <strong>${escapeHtml(item.category)}</strong> · ${escapeHtml(item.trigger_context || "general")} · used ${Number(item.times_applied || 0)}×
+          </div>
+          <div class="item-body"><strong>Rule:</strong> ${escapeHtml(item.better_rule)}</div>
+          ${item.mistake ? `<div class="muted-text" style="font-size:12px;">Mistake avoided: ${escapeHtml(item.mistake)}</div>` : ""}
+        </div>
+        <div class="row">
+          <button class="lesson-toggle" data-id="${item.id}" data-next="${nextStatus}">${toggleLabel}</button>
+          <button class="danger lesson-del" data-id="${item.id}">Delete</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  el.querySelectorAll(".lesson-toggle").forEach((b) => {
+    b.addEventListener("click", async () => {
+      await invoke("update_lesson_status", { id: Number(b.dataset.id), status: b.dataset.next });
+      await loadLearningTab();
+      await loadOverview();
+    });
+  });
+
+  el.querySelectorAll(".lesson-del").forEach((b) => {
+    b.addEventListener("click", async () => {
+      await invoke("delete_lesson", { id: Number(b.dataset.id) });
+      await loadLearningTab();
+      await loadOverview();
+    });
+  });
+}
+
+document.getElementById("btn-save-learning-cfg")?.addEventListener("click", async () => {
+  if (!currentConfig) return;
+  currentConfig.guardrails = {
+    profile: document.getElementById("g-profile").value || "balanced",
+    redact_secrets: document.getElementById("g-redact").checked,
+    block_prompt_injection: document.getElementById("g-injection").checked,
+    truth_check_tools: document.getElementById("g-truth").checked,
+    custom_rules: document
+      .getElementById("g-rules")
+      .value.split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+  };
+  currentConfig.learning = {
+    enabled: document.getElementById("l-enabled").checked,
+    auto_activate: document.getElementById("l-auto").checked,
+    max_lessons_in_prompt: currentConfig.learning?.max_lessons_in_prompt ?? 5,
+  };
+  await invoke("update_config", { payload: currentConfig });
+  await loadOverview();
+  showToast("Learning & Guardrails settings saved");
+});
+
+document.getElementById("btn-add-lesson")?.addEventListener("click", async () => {
+  const triggerContext = document.getElementById("l-trigger").value.trim() || "general";
+  const category = document.getElementById("l-category").value;
+  const betterRule = document.getElementById("l-rule").value.trim();
+  if (!betterRule) {
+    showToast("Enter a rule first.", true);
+    return;
+  }
+  try {
+    await invoke("add_manual_lesson", { triggerContext, betterRule, category });
+    document.getElementById("l-rule").value = "";
+    await loadLearningTab();
+    await loadOverview();
+    showToast("Rule added to MIKO");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+// 7. Voice, Brain & UI
 async function loadSettingsTab() {
   currentConfig = await invoke("get_config");
   document.getElementById("d-provider").value = currentConfig.llm.provider;

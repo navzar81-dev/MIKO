@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MIKO Thinking</title>
+  <link rel="stylesheet" href="thinking.css" />
+</head>
+<body>
+  <svg class="svg-sprite" aria-hidden="true">
+    <symbol id="i-pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+    </symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+    </symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 6h18"></path>
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path>
+    </symbol>
+    <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M18 6 6 18"></path>
+      <path d="m6 6 12 12"></path>
+    </symbol>
+  </svg>
+
+  <div class="think-shell">
+    <div class="think-header">
+      <div class="think-brand">
+        <span class="think-icon"><svg class="ico ico-sm"><use href="#i-pulse"></use></svg></span>
+        <div class="think-titles">
+          <strong>Thinking Trace</strong>
+          <span id="think-model" class="think-sub">idle · Ctrl+Shift+T</span>
+        </div>
+      </div>
+      <div class="header-capsule" role="toolbar" aria-label="Thinking panel actions">
+        <button id="btn-think-copy" type="button" class="icon-btn" title="Copy trace" aria-label="Copy trace"><svg class="ico ico-sm"><use href="#i-copy"></use></svg></button>
+        <button id="btn-think-clear" type="button" class="icon-btn" title="Clear trace" aria-label="Clear trace"><svg class="ico ico-sm"><use href="#i-trash"></use></svg></button>
+        <button id="btn-think-close" type="button" class="icon-btn" title="Hide Thinking (Ctrl+Shift+T)" aria-label="Hide Thinking"><svg class="ico ico-sm"><use href="#i-x"></use></svg></button>
+      </div>
+    </div>
+
+    <div id="think-feed" class="think-feed">
+      <div class="think-empty">
+        Ask MIKO anything to inspect live model reasoning, applied self-learned rules, guardrails, and desktop steps.
+      </div>
+    </div>
+  </div>
+
+  <script src="thinking.js"></script>
+</body>
+</html>

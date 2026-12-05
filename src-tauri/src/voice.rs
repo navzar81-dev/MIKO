@@ -305,6 +305,9 @@ impl VoiceEngine {
         let start = Instant::now();
 
         while start.elapsed() < Duration::from_secs(max_wait_secs) {
+            if self.is_speaking.load(Ordering::SeqCst) {
+                return vec![];
+            }
             std::thread::sleep(Duration::from_millis(100));
             let chunk: Vec<i16> = {
                 let Ok(mut b) = buffer.lock() else { continue };

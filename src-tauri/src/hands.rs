@@ -87,14 +87,45 @@ pub fn find_window_by_title(title_contains: &str) -> Option<WindowInfo> {
         .find(|w| w.title.to_ascii_lowercase().contains(&needle))
 }
 
+fn bring_hwnd_to_foreground(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            return true;
+        }
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    if unsafe { GetForegroundWindow() == hwnd } {
+        return true;
+    }
+    // Brief Alt tap helps Windows release foreground lock to another desktop window
+    let _ = send_inputs(&[
+        key_input(0x12, 0, 0),
+        key_input(0x12, 0, KEYEVENTF_KEYUP),
+    ]);
+    unsafe {
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+    }
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(60));
+        if unsafe { GetForegroundWindow() == hwnd } {
+            return true;
+        }
+    }
+    false
+}
+
 /// Restores and brings a window matching `title_contains` to the foreground.
 pub fn focus_window(title_contains: &str) -> Result<(u32, String), String> {
     let win = find_window_by_title(title_contains)
         .ok_or_else(|| format!("No visible window matching '{}' was found.", title_contains))?;
-    unsafe {
-        let hwnd = win.hwnd as HWND;
-        ShowWindow(hwnd, SW_RESTORE);
-        SetForegroundWindow(hwnd);
+    if !bring_hwnd_to_foreground(win.hwnd as HWND) {
+        return Err(format!("Window '{}' could not be brought to foreground.", win.title));
     }
     Ok((win.pid, win.title))
 }
@@ -429,9 +460,12 @@ if ($out.Count -eq 0) { 'No open browser tabs found via UI Automation.' } else {
         .unwrap_or_else(|e| format!("Failed to list browser tabs: {}", e))
 }
 
-/// Switches to an open browser tab matching `title_contains` using Windows UI Automation.
-/// If multiple tabs match and none is an exact title match, returns the numbered matches so the user can clarify.
-pub fn switch_browser_tab(title_contains: &str) -> Result<String, String> {
+enum SwitchTabOutcome {
+    Selected { hwnd: isize, tab_name: String },
+    Multiple(String),
+}
+
+fn switch_browser_tab_inner(title_contains: &str) -> Result<SwitchTabOutcome, String> {
     let needle = title_contains.trim();
     if needle.is_empty() {
         return Err("Provide a non-empty tab title or keyword to switch to.".to_string());
@@ -482,23 +516,39 @@ $lines -join "`n"
     if let Some(rest) = res.strip_prefix("SELECTED|") {
         let mut parts = rest.splitn(2, '|');
         if let (Some(hwnd_str), Some(tab_name)) = (parts.next(), parts.next()) {
-            if let Ok(hwnd_val) = hwnd_str.trim().parse::<isize>() {
-                unsafe {
-                    let hwnd = hwnd_val as *mut c_void;
-                    ShowWindow(hwnd, SW_RESTORE);
-                    SetForegroundWindow(hwnd);
-                }
-            }
-            return Ok(format!("Switched to browser tab '{}'.", tab_name));
+            let hwnd_val = hwnd_str.trim().parse::<isize>().unwrap_or(0);
+            let _ = bring_hwnd_to_foreground(hwnd_val as HWND);
+            return Ok(SwitchTabOutcome::Selected {
+                hwnd: hwnd_val,
+                tab_name: tab_name.to_string(),
+            });
         }
     }
     if let Some(rest) = res.strip_prefix("MULTIPLE\n") {
-        return Ok(format!(
+        return Ok(SwitchTabOutcome::Multiple(format!(
             "Multiple open browser tabs match '{}':\n{}\nAsk the user which tab to switch to.",
             title_contains, rest
-        ));
+        )));
     }
     Err(format!("No open browser tab matched '{}'.", title_contains))
+}
+
+/// Switches to an open browser tab matching `title_contains` using Windows UI Automation.
+/// If multiple tabs match and none is an exact title match, returns the numbered matches so the user can clarify.
+pub fn switch_browser_tab(title_contains: &str) -> Result<String, String> {
+    match switch_browser_tab_inner(title_contains)? {
+        SwitchTabOutcome::Selected { hwnd, tab_name } => {
+            if unsafe { GetForegroundWindow() as isize == hwnd } {
+                Ok(format!("Switched to browser tab '{}'.", tab_name))
+            } else {
+                Ok(format!(
+                    "Selected browser tab '{}', though Windows kept the current window focused.",
+                    tab_name
+                ))
+            }
+        }
+        SwitchTabOutcome::Multiple(msg) => Ok(msg),
+    }
 }
 
 /// Navigates an already-open browser tab matching `title_contains` to `url` in-place (without opening a duplicate tab).
@@ -507,27 +557,42 @@ pub fn navigate_browser_tab(title_contains: &str, url: &str) -> Result<String, S
     if target_url.is_empty() {
         return Err("Provide a non-empty URL to navigate to.".to_string());
     }
-    let switched = switch_browser_tab(title_contains)?;
-    if !switched.starts_with("Switched to browser tab") {
-        return Ok(switched);
+    let hwnd = match switch_browser_tab_inner(title_contains)? {
+        SwitchTabOutcome::Selected { hwnd, .. } => hwnd,
+        SwitchTabOutcome::Multiple(msg) => return Ok(msg),
+    };
+    if !bring_hwnd_to_foreground(hwnd as HWND)
+        || unsafe { GetForegroundWindow() as isize != hwnd }
+    {
+        return Err("Browser window did not receive keyboard focus; aborted navigation to avoid pasting into the wrong window.".to_string());
     }
-    wait_ms(150);
+    wait_ms(120);
     press_hotkey(&["ctrl".to_string(), "l".to_string()])?;
     std::thread::sleep(Duration::from_millis(80));
     let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {}", e))?;
+    let prev_clip = cb.get_text().ok();
     cb.set_text(target_url.to_string())
         .map_err(|e| format!("Clipboard set failed: {}", e))?;
     press_hotkey(&["ctrl".to_string(), "v".to_string()])?;
     std::thread::sleep(Duration::from_millis(50));
     press_hotkey(&["enter".to_string()])?;
+    std::thread::sleep(Duration::from_millis(120));
+    if let Some(prev) = prev_clip {
+        let _ = cb.set_text(prev);
+    }
     Ok(format!("Navigated existing '{}' tab to {}.", title_contains, target_url))
 }
 
 /// Closes an open browser tab matching `title_contains` using Ctrl+W.
 pub fn close_browser_tab(title_contains: &str) -> Result<String, String> {
-    let switched = switch_browser_tab(title_contains)?;
-    if !switched.starts_with("Switched to browser tab") {
-        return Ok(switched);
+    let hwnd = match switch_browser_tab_inner(title_contains)? {
+        SwitchTabOutcome::Selected { hwnd, .. } => hwnd,
+        SwitchTabOutcome::Multiple(msg) => return Ok(msg),
+    };
+    if !bring_hwnd_to_foreground(hwnd as HWND)
+        || unsafe { GetForegroundWindow() as isize != hwnd }
+    {
+        return Err("Browser window did not receive keyboard focus; aborted closing tab to avoid closing the wrong window.".to_string());
     }
     wait_ms(120);
     press_hotkey(&["ctrl".to_string(), "w".to_string()])?;
@@ -900,22 +965,25 @@ pub async fn play_music(query: &str, source: Option<&str>) -> Result<String, Str
                     }
                 }
             }
-            if ytm_app.is_some() {
-                let _ = focus_window("YouTube Music");
-                wait_ms(150);
-                // Focus YouTube Music's search input with '/', clear, and submit query in-place
-                let _ = type_text("/", false);
-                std::thread::sleep(Duration::from_millis(150));
-                let _ = press_hotkey(&["ctrl".to_string(), "a".to_string()]);
-                let _ = type_text(&q_clone, true);
-                wait_ms(1400);
-                if let Ok(click_msg) = ui_click(Some("YouTube Music"), "Play") {
-                    return Ok(format!("Searched and started '{}' inside the YouTube Music app ({}).", q_clone, click_msg));
+            if let Some(ytm) = ytm_app {
+                if bring_hwnd_to_foreground(ytm.hwnd as HWND)
+                    && unsafe { GetForegroundWindow() as isize == ytm.hwnd }
+                {
+                    wait_ms(150);
+                    // Focus YouTube Music's search input with '/', clear, and submit query in-place
+                    let _ = type_text("/", false);
+                    std::thread::sleep(Duration::from_millis(150));
+                    let _ = press_hotkey(&["ctrl".to_string(), "a".to_string()]);
+                    let _ = type_text(&q_clone, true);
+                    wait_ms(1400);
+                    if let Ok(click_msg) = ui_click(Some("YouTube Music"), "Play") {
+                        return Ok(format!("Searched and started '{}' inside the YouTube Music app ({}).", q_clone, click_msg));
+                    }
+                    return Ok(format!(
+                        "Searched '{}' inside the YouTube Music app. Use `ui_inspect(window_title=\"YouTube Music\", query=\"Play\")` then `ui_click` if playback hasn't started.",
+                        q_clone
+                    ));
                 }
-                return Ok(format!(
-                    "Searched '{}' inside the YouTube Music app. Use `ui_inspect(window_title=\"YouTube Music\", query=\"Play\")` then `ui_click` if playback hasn't started.",
-                    q_clone
-                ));
             }
             open_url_hidden(&ytm_url)?;
             return Ok(format!("Playing '{}' on YouTube Music ({}).", q_clone, ytm_url));

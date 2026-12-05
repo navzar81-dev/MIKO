@@ -161,6 +161,46 @@ impl Default for McpServerConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct GuardrailsConfig {
+    pub profile: String, // "strict" | "balanced" | "minimal"
+    pub custom_rules: Vec<String>,
+    pub redact_secrets: bool,
+    pub block_prompt_injection: bool,
+    pub truth_check_tools: bool,
+}
+
+impl Default for GuardrailsConfig {
+    fn default() -> Self {
+        Self {
+            profile: "balanced".to_string(),
+            custom_rules: vec![],
+            redact_secrets: true,
+            block_prompt_injection: true,
+            truth_check_tools: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LearningConfig {
+    pub enabled: bool,
+    pub auto_activate: bool,
+    pub max_lessons_in_prompt: usize,
+}
+
+impl Default for LearningConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_activate: true,
+            max_lessons_in_prompt: 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MikoConfig {
     pub assistant_name: String,
     pub setup_completed: bool,
@@ -170,6 +210,8 @@ pub struct MikoConfig {
     pub permissions: PermissionsConfig,
     pub mcp_servers: Vec<McpServerConfig>,
     pub disabled_skills: Vec<String>,
+    pub guardrails: GuardrailsConfig,
+    pub learning: LearningConfig,
 }
 
 impl Default for MikoConfig {
@@ -183,6 +225,8 @@ impl Default for MikoConfig {
             permissions: PermissionsConfig::default(),
             mcp_servers: vec![],
             disabled_skills: vec![],
+            guardrails: GuardrailsConfig::default(),
+            learning: LearningConfig::default(),
         }
     }
 }

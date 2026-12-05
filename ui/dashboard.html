@@ -19,6 +19,7 @@
         <button class="nav-item" data-tab="connectors">Connectors &amp; MCP</button>
         <button class="nav-item" data-tab="memory">Memory &amp; History</button>
         <button class="nav-item" data-tab="skills">Skills &amp; Playbooks</button>
+        <button class="nav-item" data-tab="learning">Learning &amp; Guardrails</button>
         <button class="nav-item" data-tab="settings">Voice, Brain &amp; UI</button>
       </nav>
       <div class="sb-footer">
@@ -196,7 +197,64 @@
         <div id="skills-list" class="list-stack"></div>
       </section>
 
-      <!-- 6. Voice, Brain & UI -->
+      <!-- 6. Learning & Guardrails -->
+      <section id="tab-learning" class="tab-panel hidden">
+        <div class="panel-head">
+          <h1>Learning &amp; Guardrails</h1>
+          <button id="btn-save-learning-cfg" class="primary">Save Settings</button>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <strong style="display:block; margin-bottom:10px;">Conversational Guardrails</strong>
+          <div class="perm-grid">
+            <label>
+              Guardrail Profile
+              <select id="g-profile">
+                <option value="balanced">Balanced (Recommended)</option>
+                <option value="strict">Strict (Family / Workplace Safe)</option>
+                <option value="minimal">Minimal (Power User)</option>
+              </select>
+            </label>
+            <div class="row" style="gap:14px; padding-top:16px; flex-wrap:wrap;">
+              <label class="inline-check"><input id="g-redact" type="checkbox" /> Redact Secrets in Replies &amp; Thoughts</label>
+              <label class="inline-check"><input id="g-injection" type="checkbox" /> Isolate Untrusted Web/File Data</label>
+              <label class="inline-check"><input id="g-truth" type="checkbox" /> Enforce Tool Action Truthfulness</label>
+            </div>
+            <label class="full">
+              Custom Tone &amp; Boundary Rules (one per line)
+              <textarea id="g-rules" rows="3" placeholder="e.g. Always keep spoken answers under 2 sentences&#10;Never make up numbers you did not read"></textarea>
+            </label>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px;">
+          <strong style="display:block; margin-bottom:10px;">Self-Learning Reflection Engine</strong>
+          <div class="row" style="gap:18px; margin-bottom:12px; flex-wrap:wrap;">
+            <label class="inline-check"><input id="l-enabled" type="checkbox" /> Enable Self-Learning Loop</label>
+            <label class="inline-check"><input id="l-auto" type="checkbox" /> Activate Learned Rules Automatically</label>
+          </div>
+          <div class="perm-grid">
+            <label>Topic / Trigger Context <input id="l-trigger" type="text" placeholder="e.g. YouTube Music playback" /></label>
+            <label>Category
+              <select id="l-category">
+                <option value="tool_usage">Tool Usage</option>
+                <option value="app_preference">App Preference</option>
+                <option value="communication_style">Communication Style</option>
+                <option value="safety_boundary">Safety Boundary</option>
+              </select>
+            </label>
+            <label class="full">Teach MIKO a Permanent Rule <input id="l-rule" type="text" placeholder="e.g. Always check existing YouTube Music windows before opening a browser" /></label>
+          </div>
+          <div class="row" style="margin-top:8px; justify-content:flex-end;">
+            <button id="btn-add-lesson" type="button">Add Rule</button>
+          </div>
+        </div>
+
+        <h2 class="sub-heading">Self-Learned &amp; Custom Rules</h2>
+        <div id="lessons-list" class="list-stack"></div>
+      </section>
+
+      <!-- 7. Voice, Brain & UI -->
       <section id="tab-settings" class="tab-panel hidden">
         <div class="panel-head">
           <h1>Voice, Brain &amp; UI</h1>
