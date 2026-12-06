@@ -47,7 +47,64 @@ struct StdioConn {
 
 enum TransportConn {
     Stdio(StdioConn),
-    Http { url: String, next_id: u64 },
+    Http {
+        url: String,
+        headers: BTreeMap<String, String>,
+        session_id: Option<String>,
+        next_id: u64,
+    },
+}
+
+pub fn extract_jsonrpc_from_http_body(body: &str) -> Result<Value, String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err("Empty HTTP response body from MCP server".to_string());
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        return serde_json::from_str::<Value>(trimmed).map_err(|e| e.to_string());
+    }
+
+    let mut parsed = Vec::new();
+    let mut event_buf = String::new();
+    for line in body.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            if !event_buf.is_empty() {
+                if let Ok(val) = serde_json::from_str::<Value>(&event_buf) {
+                    parsed.push(val);
+                }
+                event_buf.clear();
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("data:") {
+            let payload = rest.trim();
+            if !payload.is_empty() && payload != "[DONE]" {
+                if !event_buf.is_empty() {
+                    event_buf.push('\n');
+                }
+                event_buf.push_str(payload);
+            }
+        }
+    }
+    if !event_buf.is_empty() {
+        if let Ok(val) = serde_json::from_str::<Value>(&event_buf) {
+            parsed.push(val);
+        }
+    }
+
+    if let Some(best) = parsed
+        .iter()
+        .rev()
+        .find(|v| v.get("result").is_some() || v.get("error").is_some())
+        .cloned()
+    {
+        return Ok(best);
+    }
+    parsed
+        .into_iter()
+        .last()
+        .ok_or_else(|| "Invalid HTTP/SSE JSON-RPC response".to_string())
 }
 
 pub struct McpManager {
@@ -223,6 +280,8 @@ async fn connect_and_list(srv: &McpServerConfig) -> Result<(TransportConn, Vec<V
         }
         TransportConn::Http {
             url: srv.url.trim().to_string(),
+            headers: srv.headers.clone(),
+            session_id: None,
             next_id: 1,
         }
     } else {
@@ -259,7 +318,7 @@ async fn connect_and_list(srv: &McpServerConfig) -> Result<(TransportConn, Vec<V
             json!({
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "miko-rust", "version": "1.0.0"}
+                "clientInfo": {"name": "miko-rust", "version": "1.3.0"}
             }),
         ),
     )
@@ -318,16 +377,35 @@ async fn rpc_call(conn: &mut TransportConn, method: &str, params: Value) -> Resu
             }
             Err("No matching JSON-RPC response".to_string())
         }
-        TransportConn::Http { url, next_id } => {
+        TransportConn::Http {
+            url,
+            headers,
+            session_id,
+            next_id,
+        } => {
             let id = *next_id;
             *next_id += 1;
             let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-            let resp = mcp_http_client()
+            let mut rb = mcp_http_client()
                 .post(url.as_str())
-                .json(&req)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
+                .header("Accept", "application/json, text/event-stream")
+                .header("Content-Type", "application/json");
+            for (k, v) in headers.iter() {
+                let key = k.trim();
+                if !key.is_empty() {
+                    rb = rb.header(key, v.as_str());
+                }
+            }
+            if let Some(sid) = session_id.as_deref() {
+                rb = rb.header("Mcp-Session-Id", sid);
+            }
+            let resp = rb.json(&req).send().await.map_err(|e| e.to_string())?;
+            if let Some(sid_hdr) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+                let clean = sid_hdr.trim();
+                if !clean.is_empty() {
+                    *session_id = Some(clean.to_string());
+                }
+            }
             if !resp.status().is_success() {
                 return Err(format!(
                     "MCP HTTP {}: {}",
@@ -335,7 +413,8 @@ async fn rpc_call(conn: &mut TransportConn, method: &str, params: Value) -> Resu
                     resp.text().await.unwrap_or_default()
                 ));
             }
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let body = resp.text().await.map_err(|e| e.to_string())?;
+            let val = extract_jsonrpc_from_http_body(&body)?;
             if let Some(err) = val.get("error") {
                 return Err(err.to_string());
             }
@@ -381,6 +460,14 @@ pub fn parse_mcp_config_json(raw_json: Option<String>) -> Result<Vec<McpServerCo
                 }
             }
         }
+        let mut headers = BTreeMap::new();
+        if let Some(obj) = cfg["headers"].as_object() {
+            for (k, v) in obj {
+                if let Some(sv) = v.as_str() {
+                    headers.insert(k.clone(), sv.to_string());
+                }
+            }
+        }
         out.push(McpServerConfig {
             name: name.clone(),
             transport,
@@ -388,6 +475,7 @@ pub fn parse_mcp_config_json(raw_json: Option<String>) -> Result<Vec<McpServerCo
             args,
             url,
             env,
+            headers,
             enabled: !disabled,
             disabled_tools: vec![],
         });

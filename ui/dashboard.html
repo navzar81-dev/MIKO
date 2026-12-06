@@ -102,31 +102,48 @@
         <div class="panel-head">
           <h1>Connectors &amp; MCP Hub</h1>
           <div class="row">
+            <button id="btn-paste-mcp-json">Paste JSON</button>
             <button id="btn-import-antigravity" title="Import from ~/.gemini/config/mcp_config.json">Import Local mcp_config.json</button>
             <button id="btn-reload-mcp" class="primary">Reconnect All</button>
           </div>
         </div>
 
-        <h2 class="sub-heading">Standard AI Agent Connectors (One-Click Add)</h2>
+        <div id="mcp-paste-box" class="card hidden" style="margin-bottom:14px;">
+          <div class="card-label">Paste standard Claude Desktop / Cursor / Hermes <code>mcpServers</code> JSON</div>
+          <textarea id="mcp-paste-input" rows="4" style="width:100%;" placeholder='{"mcpServers":{"context7":{"url":"https://mcp.context7.com/mcp"}}}'></textarea>
+          <div class="row" style="margin-top:10px; justify-content:flex-end;">
+            <button id="btn-cancel-paste-json">Close</button>
+            <button id="btn-apply-paste-json" class="primary">Import JSON</button>
+          </div>
+        </div>
+
+        <div class="connector-toolbar">
+          <input id="connector-search" type="search" placeholder="Search 111 connectors (e.g. Gmail, Notion, Stripe, Context7, GitHub)..." />
+          <span id="connector-count" class="muted-text">111 connectors</span>
+        </div>
+        <div id="connector-cat-pills" class="cat-pills"></div>
         <div id="preset-connectors" class="presets-grid"></div>
 
         <h2 class="sub-heading">Configured MCP Servers</h2>
         <div id="mcp-configured-list" class="list-stack"></div>
 
-        <h2 class="sub-heading">Add Custom MCP Server (stdio / HTTP)</h2>
-        <div class="card">
+        <h2 class="sub-heading">Configure / Add Custom MCP Server (stdio / HTTP)</h2>
+        <div id="mcp-form-card" class="card">
           <div class="perm-grid">
             <label>Server Name <input id="mcp-name" type="text" placeholder="e.g. my-server" /></label>
             <label>Transport
               <select id="mcp-transport">
                 <option value="stdio">Local Command (stdio)</option>
-                <option value="http">Remote Endpoint (HTTP JSON-RPC)</option>
+                <option value="http">Remote Endpoint (HTTP / SSE)</option>
               </select>
             </label>
             <label id="mcp-cmd-wrap">Command <input id="mcp-cmd" type="text" placeholder="npx" /></label>
             <label id="mcp-args-wrap">Arguments (space-separated) <input id="mcp-args" type="text" placeholder="-y @modelcontextprotocol/server-github" /></label>
             <label id="mcp-url-wrap" class="hidden full">Server URL <input id="mcp-url" type="text" placeholder="https://example.com/mcp" /></label>
-            <label class="full">Isolated Environment Variables (KEY=VALUE per line)
+            <label id="mcp-headers-wrap" class="hidden full">HTTP Headers (Header: Value per line)
+              <textarea id="mcp-headers" rows="2" placeholder="Authorization: Bearer ..."></textarea>
+            </label>
+            <label id="mcp-env-wrap" class="full">Isolated Environment Variables (KEY=VALUE per line)
               <textarea id="mcp-env" rows="2" placeholder="GITHUB_PERSONAL_ACCESS_TOKEN=ghp_..."></textarea>
             </label>
           </div>
@@ -314,6 +331,8 @@
     </main>
   </div>
   <div id="dash-toast" class="dash-toast hidden"></div>
+  <script src="connector-icons.js"></script>
+  <script src="connectors-catalog.js"></script>
   <script src="dashboard.js"></script>
 </body>
 </html>

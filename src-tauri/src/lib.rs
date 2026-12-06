@@ -177,6 +177,7 @@ fn build_system_prompt(
     };
 
     let guardrail_section = guardrails::build_guardrail_prompt(&cfg.guardrails);
+    let perms_section = tools::build_permissions_prompt_summary(&cfg.permissions);
     let applied_lessons = if cfg.learning.enabled {
         state.memory.retrieve_relevant_lessons(
             user_query,
@@ -203,11 +204,12 @@ fn build_system_prompt(
     };
 
     let prompt = format!(
-        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Conversational Guardrails\n{}\n\n## Learned Lessons (Apply These)\n{}\n\n## Active Desktop Context\n{}\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context above) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Mouse/Keyboard Fallback:** Use `see_screen` (passing its screen size into `mouse_click`) and `mouse_scroll` when UIA cannot see custom elements.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}{}\n",
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Conversational Guardrails\n{}\n\n## Active Dashboard Permissions (Live & Strictly Enforced)\n{}\n\n## Learned Lessons (Apply These)\n{}\n\n## Active Desktop Context\n{}\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context above) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Mouse/Keyboard Fallback:** Use `see_screen` (passing its screen size into `mouse_click`) and `mouse_scroll` when UIA cannot see custom elements.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
         guardrail_section,
+        perms_section,
         lessons_block,
         active_ctx,
         facts.join("\n"),
@@ -401,6 +403,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
 
     let mut schemas = tools::tool_schemas();
     schemas.extend(state.mcp.tool_schemas().await);
+    let schemas = tools::filter_schemas_by_policy(schemas, &cfg_perms);
 
     let app_for_status = app.clone();
     let st_for_status = state.clone();
@@ -421,7 +424,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         Box::pin(async move { request_user_permission(a, st, tool_name, tool_args).await })
     });
 
-    let exec_cb: llm::ToolExec<'_> = Box::new(move |name, args| {
+    let exec_cb: llm::ToolExec = Arc::new(move |name, args| {
         let m = mem_clone.clone();
         let s = skills_clone.clone();
         let mc = mcp_clone.clone();
@@ -478,6 +481,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
     match llm::run_agent_turn(
         &cfg_llm,
         &cfg_guardrails,
+        &cfg_perms,
         &sys_prompt,
         &history_snapshot,
         &schemas,
@@ -620,12 +624,29 @@ fn get_config(state: tauri::State<'_, Arc<AppState>>) -> MikoConfig {
 
 #[tauri::command]
 fn update_config(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, payload: MikoConfig) {
-    let mut guard = state.cfg.lock().unwrap();
-    if guard.voice.language != payload.voice.language {
-        state.history.lock().unwrap().clear();
-    }
-    *guard = payload.clone();
+    let perms_changed = {
+        let mut guard = state.cfg.lock().unwrap();
+        let lang_changed = guard.voice.language != payload.voice.language;
+        let perms_changed = guard.permissions != payload.permissions;
+        if lang_changed || perms_changed {
+            state.history.lock().unwrap().clear();
+        }
+        *guard = payload.clone();
+        perms_changed
+    };
     save_config(&payload);
+    if perms_changed {
+        push_thinking_entry(
+            &app,
+            &state,
+            "info",
+            "Permissions Synced",
+            &format!(
+                "Mode: {} — stale permission context refreshed.",
+                payload.permissions.approval_mode
+            ),
+        );
+    }
     let _ = app.emit("miko-event", json!({"event": "config_updated", "data": payload}));
 }
 
@@ -795,12 +816,14 @@ async fn import_mcp_json(
 
 #[tauri::command]
 async fn test_connection(payload: LLMConfig) -> Value {
-    let exec_cb: llm::ToolExec<'_> = Box::new(|_, _| Box::pin(async { String::new() }));
+    let exec_cb: llm::ToolExec = Arc::new(|_, _| Box::pin(async { String::new() }));
     let status_cb: llm::StatusCb<'_> = Box::new(|_, _| Box::pin(async {}));
     let guard_cfg = config::GuardrailsConfig::default();
+    let perms_cfg = config::PermissionsConfig::default();
     match llm::run_agent_turn(
         &payload,
         &guard_cfg,
+        &perms_cfg,
         "Reply with only: Connected.",
         &[("user".to_string(), "ping".to_string())],
         &[],
@@ -1335,7 +1358,11 @@ pub fn run() {
     let cfg = load_config();
     let db_path = data_dir().join("miko_memory.db");
     let memory = Arc::new(MemoryStore::open(db_path).expect("Failed to open SQLite DB"));
-    let recent = memory.get_recent(16);
+    let recent: Vec<(String, String)> = memory
+        .get_recent(16)
+        .into_iter()
+        .filter(|(role, content)| !tools::is_stale_permission_refusal(role, content))
+        .collect();
 
     let bundled = PathBuf::from("bundled_skills");
     let skills = Arc::new(Mutex::new(SkillRegistry::load(vec![bundled])));
@@ -1893,5 +1920,217 @@ mod tests {
         assert!(lb2.record("run_powershell", "{\"command\":\"a\"}", true).is_none());
         let ps_trip = lb2.record("run_powershell", "{\"command\":\"b\"}", true);
         assert!(ps_trip.unwrap().contains("twice in a row"));
+    }
+
+    #[test]
+    fn test_stream_think_splitter() {
+        let mut s = llm::StreamThinkSplitter::new();
+        let (t1, v1) = s.push("<thi");
+        assert_eq!(t1, "");
+        assert_eq!(v1, "");
+        let (t2, v2) = s.push("nk>internal plan</th");
+        assert_eq!(t2, "internal plan");
+        assert_eq!(v2, "");
+        let (t3, v3) = s.push("ink>Hello user!");
+        assert_eq!(t3, "");
+        assert_eq!(v3, "Hello user!");
+        let (t4, v4) = s.finish();
+        assert_eq!(t4, "");
+        assert_eq!(v4, "");
+    }
+
+    #[test]
+    fn test_fetch_webpage_helpers() {
+        assert!(tools::is_safe_fetch_url("https://example.com/docs").is_ok());
+        assert!(tools::is_safe_fetch_url("http://127.0.0.1:8080/admin").is_err());
+        assert!(tools::is_safe_fetch_url("http://192.168.1.10/").is_err());
+        assert!(tools::is_safe_fetch_url("http://169.254.169.254/latest/meta-data/").is_err());
+        assert!(tools::is_safe_fetch_url("file:///C:/Windows/win.ini").is_err());
+
+        let html = "<html><head><title>Test Page</title><script>var secret=1;</script><style>.x{color:red}</style></head><body><h1>Hello &amp; Welcome</h1><p>Fast reading.</p></body></html>";
+        let clean = tools::html_to_clean_text(html);
+        assert!(!clean.contains("var secret"));
+        assert!(!clean.contains(".x{color:red}"));
+        assert!(clean.contains("Hello & Welcome"));
+        assert!(clean.contains("Fast reading."));
+    }
+
+    #[test]
+    fn test_parallel_safe_read_tool_policy() {
+        let mut perms = config::PermissionsConfig::default();
+        assert!(tools::is_parallel_safe_read_tool("fetch_webpage", &perms));
+        assert!(tools::is_parallel_safe_read_tool("search_web", &perms));
+        assert!(tools::is_parallel_safe_read_tool("read_file", &perms));
+        assert!(!tools::is_parallel_safe_read_tool("run_powershell", &perms));
+        assert!(!tools::is_parallel_safe_read_tool("write_file", &perms));
+
+        perms.tool_policies.insert("fetch_webpage".to_string(), "ask".to_string());
+        assert!(!tools::is_parallel_safe_read_tool("fetch_webpage", &perms));
+    }
+
+    #[test]
+    fn test_permission_guardrail_no_bypass() {
+        let mut perms = config::PermissionsConfig::default();
+        perms.approval_mode = "autonomous".to_string();
+        perms.tool_policies.insert("open_app_or_url".to_string(), "block".to_string());
+
+        // Cross-tool inheritance even in autonomous mode
+        assert_eq!(tools::resolve_policy("open_app_or_url", &perms), "block");
+        assert_eq!(tools::resolve_policy("play_music", &perms), "block");
+        assert_eq!(tools::resolve_policy("navigate_browser_tab", &perms), "block");
+
+        // Blocked tools are stripped from LLM schemas
+        let filtered = tools::filter_schemas_by_policy(tools::tool_schemas(), &perms);
+        let names: Vec<String> = filtered
+            .iter()
+            .filter_map(|v| v["name"].as_str().map(|s| s.to_string()))
+            .collect();
+        assert!(!names.contains(&"open_app_or_url".to_string()));
+        assert!(!names.contains(&"play_music".to_string()));
+        assert!(!names.contains(&"navigate_browser_tab".to_string()));
+        assert!(names.contains(&"run_powershell".to_string()));
+
+        // System prompt summary reflects blocked state and anti-bypass rule
+        let summary = tools::build_permissions_prompt_summary(&perms);
+        assert!(summary.contains("open_app_or_url"));
+        assert!(summary.contains("ANTI-BYPASS"));
+
+        // PowerShell launch bypass attempts blocked; benign read-only diagnostics allowed
+        assert!(tools::check_powershell_policy_bypass("Start-Process winword", &perms).is_some());
+        assert!(tools::check_powershell_policy_bypass("Start-Process \"https://www.youtube.com\"", &perms).is_some());
+        assert!(tools::check_powershell_policy_bypass("saps notepad", &perms).is_some());
+        assert!(tools::check_powershell_policy_bypass("cmd /c start https://youtube.com", &perms).is_some());
+        assert!(tools::check_powershell_policy_bypass("New-Object -ComObject Word.Application", &perms).is_some());
+        assert!(tools::check_powershell_policy_bypass("& \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\"", &perms).is_some());
+        assert!(tools::check_powershell_policy_bypass("Get-Process | Sort-Object WorkingSet -Descending | Select-Object -First 5", &perms).is_none());
+        assert!(tools::check_powershell_policy_bypass("Start-Sleep -Milliseconds 100", &perms).is_none());
+
+        // Blocking write_file blocks file-writing PowerShell commands while keeping directory listing allowed
+        perms.tool_policies.insert("write_file".to_string(), "block".to_string());
+        assert!(tools::check_powershell_policy_bypass("Set-Content C:\\a.txt 'hi'", &perms).is_some());
+        assert!(tools::check_powershell_policy_bypass("echo hi > C:\\a.txt", &perms).is_some());
+        assert!(tools::check_powershell_policy_bypass("Get-ChildItem C:\\", &perms).is_none());
+    }
+
+    #[test]
+    fn test_permissions_prompt_shows_allowed_and_filters_stale_refusals() {
+        let mut perms = config::PermissionsConfig::default();
+        perms.approval_mode = "autonomous".to_string();
+        perms.tool_policies.insert("open_app_or_url".to_string(), "allow".to_string());
+        perms.tool_policies.insert("press_hotkey".to_string(), "block".to_string());
+        perms.tool_policies.insert("write_file".to_string(), "block".to_string());
+
+        let summary = tools::build_permissions_prompt_summary(&perms);
+        assert!(summary.contains("Allowed / Available actions"));
+        assert!(summary.contains("LIVE SYNC RULE"));
+
+        let mut halves = summary.split("Blocked actions (STRICTLY FORBIDDEN right now):");
+        let allowed_half = halves.next().unwrap_or("");
+        let blocked_half = halves.next().unwrap_or("");
+        let blocked_list_only = blocked_half.split("Live policy notes:").next().unwrap_or("");
+        assert!(allowed_half.contains("open_app_or_url"));
+        assert!(!blocked_list_only.contains("open_app_or_url"));
+        assert!(blocked_list_only.contains("press_hotkey"));
+        assert!(blocked_list_only.contains("write_file"));
+
+        assert!(tools::is_stale_permission_refusal(
+            "assistant",
+            "Even though your dashboard shows it as allowed, my current action guardrails are still actively blocking me from opening new tabs or apps directly."
+        ));
+        assert!(tools::is_stale_permission_refusal(
+            "assistant",
+            "Switch that permission to Allow in your MIKO Dashboard -> Permissions & Safety."
+        ));
+        assert!(!tools::is_stale_permission_refusal(
+            "assistant",
+            "I've opened YouTube Music for you!"
+        ));
+        assert!(!tools::is_stale_permission_refusal(
+            "user",
+            "Permissions & Safety says Block on dashboard"
+        ));
+    }
+
+    #[test]
+    fn test_mcp_config_headers_and_sse_parse() {
+        let raw = r#"{
+            "mcpServers": {
+                "context7": {
+                    "url": "https://mcp.context7.com/mcp",
+                    "headers": {
+                        "Authorization": "Bearer test-token",
+                        "X-Custom": "value-1"
+                    }
+                }
+            }
+        }"#;
+        let parsed = mcp::parse_mcp_config_json(Some(raw.to_string())).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].transport, "http");
+        assert_eq!(parsed[0].url, "https://mcp.context7.com/mcp");
+        assert_eq!(parsed[0].headers.get("Authorization").map(|s| s.as_str()), Some("Bearer test-token"));
+        assert_eq!(parsed[0].headers.get("X-Custom").map(|s| s.as_str()), Some("value-1"));
+
+        let json_body = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search"}]}}"#;
+        let v_json = mcp::extract_jsonrpc_from_http_body(json_body).unwrap();
+        assert_eq!(v_json["result"]["tools"][0]["name"], "search");
+
+        let sse_body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"resolve\"}]}}\n\n";
+        let v_sse = mcp::extract_jsonrpc_from_http_body(sse_body).unwrap();
+        assert_eq!(v_sse["result"]["tools"][0]["name"], "resolve");
+    }
+
+    #[test]
+    fn test_sanitize_gemini_schema() {
+        let raw_mcp_schema = json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "title": "ResolveLibraryArgs",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "libraryName": {
+                    "type": "string",
+                    "description": "Package or framework name",
+                    "default": "react"
+                },
+                "homepage": {
+                    "type": ["string", "null"],
+                    "format": "uri",
+                    "description": "Homepage URL"
+                },
+                "updatedAt": {
+                    "oneOf": [
+                        {"type": "string", "format": "date-time"},
+                        {"type": "null"}
+                    ]
+                },
+                "mode": {
+                    "const": "fast"
+                },
+                "tags": {
+                    "type": "array",
+                    "additionalProperties": false
+                }
+            },
+            "required": ["libraryName", "nonExistentKey"]
+        });
+
+        let clean = llm::sanitize_gemini_parameters(&raw_mcp_schema);
+        let serialized = clean.to_string();
+        assert!(!serialized.contains("$schema"));
+        assert!(!serialized.contains("additionalProperties"));
+        assert!(!serialized.contains("\"default\""));
+        assert!(!serialized.contains("\"title\""));
+        assert!(!serialized.contains("\"uri\""));
+        assert!(!serialized.contains("nonExistentKey"));
+
+        assert_eq!(clean["type"], "object");
+        assert_eq!(clean["properties"]["homepage"]["type"], "string");
+        assert_eq!(clean["properties"]["homepage"]["nullable"], true);
+        assert_eq!(clean["properties"]["updatedAt"]["format"], "date-time");
+        assert_eq!(clean["properties"]["updatedAt"]["nullable"], true);
+        assert_eq!(clean["properties"]["mode"]["enum"][0], "fast");
+        assert_eq!(clean["properties"]["tags"]["items"]["type"], "string");
+        assert_eq!(clean["required"], json!(["libraryName"]));
     }
 }

@@ -1,7 +1,9 @@
-use std::ffi::c_void;
+use serde_json::{json, Value};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
-use std::process::Command;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, TRUE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -417,8 +419,304 @@ fn run_ps_hidden_with_env(script: &str, envs: &[(&str, &str)]) -> Result<String,
     }
 }
 
+struct WarmUiaWorker {
+    child: Child,
+    stdin: ChildStdin,
+    rx: mpsc::Receiver<String>,
+}
+
+impl WarmUiaWorker {
+    fn spawn() -> Result<Self, String> {
+        let loop_script = r#"
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+$tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+
+function Mkp-ResolveWin($target, $fgStr) {
+  if ($target) {
+    foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+      if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($target)) { return $w }
+    }
+    return $null
+  }
+  $fgVal = [int64]0
+  [void][int64]::TryParse("$fgStr", [ref]$fgVal)
+  if ($fgVal -ne 0) { return [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgVal) }
+  return $null
+}
+
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  if ([string]::IsNullOrWhiteSpace($line)) { continue }
+  $resp = @{ ok = $false; out = '' }
+  try {
+    $req = $line | ConvertFrom-Json
+    $op = "$($req.op)"
+    if ($op -eq 'list_tabs') {
+      $hint = "$($req.hint)".ToLower()
+      $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
+      $out = @()
+      foreach ($w in $wins) {
+        $wt = $w.Current.Name
+        if (-not $wt) { continue }
+        $wtLow = $wt.ToLower()
+        $isBrowser = ($wtLow -match 'edge|chrome|brave|firefox|opera|vivaldi')
+        if ($hint -and ($wtLow -notlike "*$hint*")) { continue }
+        if (-not $hint -and -not $isBrowser) { continue }
+        $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+        if ($tabs.Count -gt 0) {
+          $out += "Window [PID $($w.Current.ProcessId)]: $wt"
+          $i = 1
+          foreach ($t in $tabs) {
+            $n = $t.Current.Name
+            if ($n) {
+              $sel = ''
+              try {
+                $pat = $t.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+                if ($pat.Current.IsSelected) { $sel = ' (Active)' }
+              } catch {}
+              $out += "  [$i] $n$sel"
+              $i++
+              if ($i -gt 40) { break }
+            }
+          }
+        }
+      }
+      $resp.ok = $true
+      $resp.out = if ($out.Count -eq 0) { 'No open browser tabs found via UI Automation.' } else { $out -join "`n" }
+    } elseif ($op -eq 'switch_tab') {
+      $needle = "$($req.needle)".ToLower()
+      $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
+      $matches = @()
+      foreach ($w in $wins) {
+        $wt = $w.Current.Name
+        if (-not $wt) { continue }
+        $wtLow = $wt.ToLower()
+        if ($wtLow -notmatch 'edge|chrome|brave|firefox|opera|vivaldi') { continue }
+        $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+        foreach ($t in $tabs) {
+          $n = $t.Current.Name
+          if ($n -and $n.ToLower().Contains($needle)) {
+            $matches += [PSCustomObject]@{ Tab = $t; Win = $w; Name = $n }
+          }
+        }
+      }
+      $resp.ok = $true
+      if ($matches.Count -eq 0) {
+        $resp.out = 'NOT_FOUND'
+      } else {
+        $exact = $matches | Where-Object { $_.Name.ToLower() -eq $needle } | Select-Object -First 1
+        if (-not $exact -and $matches.Count -eq 1) { $exact = $matches[0] }
+        if ($exact) {
+          try {
+            $pat = $exact.Tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            $pat.Select()
+          } catch {}
+          $hwnd = [IntPtr]$exact.Win.Current.NativeWindowHandle
+          $resp.out = "SELECTED|$($hwnd.ToInt64())|$($exact.Name)"
+        } else {
+          $i = 1
+          $lines = @('MULTIPLE')
+          foreach ($m in ($matches | Select-Object -First 15)) {
+            $lines += "  [$i] $($m.Name)"
+            $i++
+          }
+          $resp.out = $lines -join "`n"
+        }
+      }
+    } elseif ($op -eq 'ui_inspect') {
+      $target = "$($req.target)".ToLower()
+      $query = "$($req.query)".ToLower()
+      $el = Mkp-ResolveWin $target "$($req.fg_hwnd)"
+      $resp.ok = $true
+      if ($null -eq $el) {
+        $resp.out = 'Target window not found.'
+      } else {
+        $out = @("Window [PID $($el.Current.ProcessId)]: $($el.Current.Name)")
+        $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','Slider')
+        $cnt = 0
+        foreach ($c in $all) {
+          $name = $c.Current.Name
+          $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
+          $typeOk = ($tp -in $allowedTypes) -or ($query -and ($tp -in @('Text','Group')))
+          if ($name -and $typeOk) {
+            if ($query -and (-not $name.ToLower().Contains($query)) -and (-not $tp.ToLower().Contains($query))) { continue }
+            $r = $c.Current.BoundingRectangle
+            if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
+              $cx = [int]($r.X + $r.Width / 2)
+              $cy = [int]($r.Y + $r.Height / 2)
+              $out += "[$tp] `"$name`" @ ($cx, $cy)"
+              $cnt++
+              if ($cnt -ge 45) { break }
+            }
+          }
+        }
+        if ($cnt -eq 0 -and $query) { $out += "No controls matched '$query'." }
+        $resp.out = $out -join "`n"
+      }
+    } elseif ($op -eq 'ui_click') {
+      $target = "$($req.target)".ToLower()
+      $ctrl = "$($req.ctrl)".ToLower()
+      $el = Mkp-ResolveWin $target "$($req.fg_hwnd)"
+      $resp.ok = $true
+      if ($null -eq $el) {
+        $resp.out = 'NO_WIN'
+      } else {
+        $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $allowedTypes = @('Button','TabItem','MenuItem','Edit','Hyperlink','ListItem','CheckBox','ComboBox')
+        $escaped = [regex]::Escape($ctrl)
+        $best = $null
+        $bestScore = 99
+        foreach ($c in $all) {
+          $n = $c.Current.Name
+          if (-not $n) { continue }
+          $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
+          if ($tp -notin $allowedTypes) { continue }
+          $nLow = $n.ToLower().Trim()
+          $score = 99
+          if ($nLow -eq $ctrl) { $score = 0 }
+          elseif ($nLow -match "(^|\b)$escaped(\b|$)") { $score = 1 }
+          elseif ($nLow.Contains($ctrl)) { $score = 2 }
+          if ($score -lt $bestScore) {
+            $best = $c
+            $bestScore = $score
+            if ($score -eq 0) { break }
+          }
+        }
+        $done = $false
+        if ($null -ne $best) {
+          $n = $best.Current.Name
+          try {
+            $inv = $best.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $inv.Invoke()
+            $resp.out = "INVOKED|$n"
+            $done = $true
+          } catch {}
+          if (-not $done) {
+            try {
+              $sel = $best.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+              $sel.Select()
+              $resp.out = "INVOKED|$n"
+              $done = $true
+            } catch {}
+          }
+          if (-not $done) {
+            $r = $best.Current.BoundingRectangle
+            if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
+              $cx = [int]($r.X + $r.Width / 2)
+              $cy = [int]($r.Y + $r.Height / 2)
+              $resp.out = "CLICK|$cx|$cy|$n"
+              $done = $true
+            }
+          }
+        }
+        if (-not $done) { $resp.out = 'NOT_FOUND' }
+      }
+    }
+  } catch {
+    $resp.ok = $false
+    $resp.out = "$($_.Exception.Message)"
+  }
+  [Console]::Out.WriteLine(($resp | ConvertTo-Json -Compress))
+  [Console]::Out.Flush()
+}
+"#;
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", loop_script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let mut child = cmd.spawn().map_err(|e| format!("Warm UIA spawn failed: {}", e))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Warm UIA stdin unavailable".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Warm UIA stdout unavailable".to_string())?;
+
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let trimmed = line.trim().to_string();
+                        if !trimmed.is_empty() && tx.send(trimmed).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Self { child, stdin, rx })
+    }
+
+    fn call(&mut self, req: &Value) -> Result<String, String> {
+        let mut line = req.to_string();
+        line.push('\n');
+        self.stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| self.stdin.flush())
+            .map_err(|e| format!("Warm UIA write failed: {}", e))?;
+
+        let raw = self
+            .rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|e| format!("Warm UIA timeout/EOF: {}", e))?;
+        let val: Value =
+            serde_json::from_str(&raw).map_err(|e| format!("Warm UIA JSON error: {}", e))?;
+        if val["ok"].as_bool().unwrap_or(false) {
+            Ok(val["out"].as_str().unwrap_or("").to_string())
+        } else {
+            Err(val["out"].as_str().unwrap_or("Warm UIA error").to_string())
+        }
+    }
+}
+
+fn run_warm_uia(req: Value) -> Result<String, String> {
+    static WORKER: OnceLock<Mutex<Option<WarmUiaWorker>>> = OnceLock::new();
+    let mutex = WORKER.get_or_init(|| Mutex::new(None));
+    let mut guard = mutex
+        .lock()
+        .map_err(|_| "Warm UIA mutex poisoned".to_string())?;
+
+    if guard.is_none() {
+        *guard = Some(WarmUiaWorker::spawn()?);
+    }
+
+    let res = match guard.as_mut() {
+        Some(w) => w.call(&req),
+        None => Err("Warm UIA worker missing".to_string()),
+    };
+
+    if res.is_err() {
+        if let Some(mut old) = guard.take() {
+            let _ = old.child.kill();
+            let _ = old.child.wait();
+        }
+    }
+    res
+}
+
 /// Lists open tabs across running desktop browsers using Windows UI Automation.
 pub fn list_browser_tabs(browser_hint: Option<&str>) -> String {
+    if let Ok(out) = run_warm_uia(json!({
+        "op": "list_tabs",
+        "hint": browser_hint.unwrap_or("")
+    })) {
+        return out;
+    }
     let script = r#"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -512,7 +810,13 @@ foreach ($m in ($matches | Select-Object -First 15)) {
 }
 $lines -join "`n"
 "#;
-    let res = run_ps_hidden_with_env(script, &[("MIKO_NEEDLE", needle)])?;
+    let res = match run_warm_uia(json!({
+        "op": "switch_tab",
+        "needle": needle
+    })) {
+        Ok(out) => out,
+        Err(_) => run_ps_hidden_with_env(script, &[("MIKO_NEEDLE", needle)])?,
+    };
     if let Some(rest) = res.strip_prefix("SELECTED|") {
         let mut parts = rest.splitn(2, '|');
         if let (Some(hwnd_str), Some(tab_name)) = (parts.next(), parts.next()) {
@@ -662,6 +966,14 @@ foreach ($c in $all) {
 if ($cnt -eq 0 -and $query) { $out += "No controls matched '$query'." }
 $out -join "`n"
 "#;
+    if let Ok(out) = run_warm_uia(json!({
+        "op": "ui_inspect",
+        "target": target,
+        "query": q,
+        "fg_hwnd": fg_hwnd
+    })) {
+        return out;
+    }
     run_ps_hidden_with_env(
         script,
         &[("MIKO_TARGET", target), ("MIKO_QUERY", q), ("MIKO_FG_HWND", &fg_hwnd)],
@@ -744,10 +1056,18 @@ if ($null -ne $best) {
 }
 Write-Output 'NOT_FOUND'
 "#;
-    let res = run_ps_hidden_with_env(
-        script,
-        &[("MIKO_TARGET", target), ("MIKO_CTRL", ctrl), ("MIKO_FG_HWND", &fg_hwnd)],
-    )?;
+    let res = match run_warm_uia(json!({
+        "op": "ui_click",
+        "target": target,
+        "ctrl": ctrl,
+        "fg_hwnd": fg_hwnd
+    })) {
+        Ok(out) => out,
+        Err(_) => run_ps_hidden_with_env(
+            script,
+            &[("MIKO_TARGET", target), ("MIKO_CTRL", ctrl), ("MIKO_FG_HWND", &fg_hwnd)],
+        )?,
+    };
     if let Some(name) = res.strip_prefix("INVOKED|") {
         return Ok(format!("Invoked UI control '{}'.", name));
     }
@@ -767,7 +1087,13 @@ Write-Output 'NOT_FOUND'
 }
 
 /// Drafts or appends a formatted document in Microsoft Word and leaves it open for user review/save unless `save_path` is specified.
-pub fn word_write_draft(title: &str, content: &str, save_path: Option<&str>, append: bool) -> Result<String, String> {
+pub fn word_write_draft(
+    title: &str,
+    content: &str,
+    save_path: Option<&str>,
+    append: bool,
+    allow_launch: bool,
+) -> Result<String, String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -786,21 +1112,26 @@ $title = "$env:MIKO_TITLE"
 $bodyPath = "$env:MIKO_BODY_PATH"
 $savePath = "$env:MIKO_SAVE_PATH"
 $appendMode = ($env:MIKO_APPEND -eq '1')
+$allowLaunch = ($env:MIKO_ALLOW_LAUNCH -eq '1')
 $raw = Get-Content -Path $bodyPath -Raw -Encoding UTF8
 try {
   $word = $null
   $doc = $null
   $appended = $false
-  if ($appendMode) {
+  if ($appendMode -or -not $allowLaunch) {
     try {
       $word = [System.Runtime.InteropServices.Marshal]::GetActiveObject("Word.Application")
       if ($null -ne $word -and $word.Documents.Count -gt 0) {
         $doc = $word.ActiveDocument
-        $appended = $true
+        if ($appendMode) { $appended = $true }
       }
     } catch {}
   }
   if ($null -eq $word) {
+    if (-not $allowLaunch) {
+      Write-Output 'BLOCKED_LAUNCH'
+      exit 0
+    }
     $word = New-Object -ComObject Word.Application
   }
   $word.Visible = $true
@@ -838,6 +1169,10 @@ try {
     Write-Output 'OPEN_UNSAVED'
   }
 } catch {
+  if (-not $allowLaunch) {
+    Write-Output 'BLOCKED_LAUNCH'
+    exit 0
+  }
   Start-Process notepad.exe -ArgumentList $bodyPath
   Write-Output "NOTEPAD|$bodyPath"
 }
@@ -849,12 +1184,14 @@ try {
             ("MIKO_BODY_PATH", &body_path_str),
             ("MIKO_SAVE_PATH", save_path.unwrap_or("").trim()),
             ("MIKO_APPEND", if append { "1" } else { "0" }),
+            ("MIKO_ALLOW_LAUNCH", if allow_launch { "1" } else { "0" }),
         ],
     );
     if !matches!(&res, Ok(s) if s.starts_with("NOTEPAD|")) {
         let _ = fs::remove_file(&body_file);
     }
     match res? {
+        s if s == "BLOCKED_LAUNCH" => Err("[PERMISSION_BLOCKED] Microsoft Word is not currently open, and launching apps ('Open an App or Website') is set to Block in MIKO Dashboard -> Permissions & Safety. Do NOT try alternative tools or PowerShell workarounds.".to_string()),
         s if s == "APPENDED_OPEN" => {
             Ok("Added your continuation to the open Microsoft Word document and left it open for review.".to_string())
         }
@@ -907,7 +1244,10 @@ fn open_url_hidden(url: &str) -> Result<(), String> {
 }
 
 /// Plays a song, artist, or playlist seamlessly on YouTube, YouTube Music, or Spotify, reusing any open player/tab in-place.
-pub async fn play_music(query: &str, source: Option<&str>) -> Result<String, String> {
+pub async fn play_music(query: &str, source: Option<&str>, allow_launch: bool) -> Result<String, String> {
+    if !allow_launch {
+        return Err("[PERMISSION_BLOCKED] Opening YouTube, YouTube Music, or Spotify is disabled because 'Open an App or Website' is set to Block in MIKO Dashboard -> Permissions & Safety. Do NOT try alternative tools or PowerShell workarounds.".to_string());
+    }
     let q = query.trim().to_string();
     if q.is_empty() {
         return Err("Provide a song, artist, or playlist name to play.".to_string());

@@ -513,6 +513,23 @@ button.danger {
   max-width: 93%;
 }
 
+.msg.assistant.streaming::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 13px;
+  margin-left: 4px;
+  vertical-align: -2px;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: stream-caret 0.85s steps(2, start) infinite;
+}
+
+@keyframes stream-caret {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.2; }
+}
+
 .msg-wrap {
   display: flex;
   flex-direction: column;

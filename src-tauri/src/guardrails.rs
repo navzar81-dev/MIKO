@@ -356,7 +356,7 @@ pub fn wrap_untrusted_tool_output(tool_name: &str, output: &str, enabled: bool) 
     }
     let is_external = matches!(
         tool_name,
-        "search_web" | "read_file" | "clipboard_read" | "see_screen" | "ui_inspect"
+        "search_web" | "fetch_webpage" | "read_file" | "clipboard_read" | "see_screen" | "ui_inspect"
     ) || tool_name.starts_with("mcp_");
     if !is_external {
         return output.to_string();

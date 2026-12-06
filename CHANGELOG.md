@@ -5,6 +5,17 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-05
+
+### Added
+- **Warm Persistent UIA Worker (`hands.rs`)**: Keeps one hidden Windows UIAutomation PowerShell worker preloaded in memory (`UIAutomationClient`/`UIAutomationTypes`), eliminating per-call cold-start overhead on `list_browser_tabs`, `switch_browser_tab`, `ui_inspect`, and `ui_click` with 10-second timeouts and automatic one-shot fallback.
+- **In-Process `fetch_webpage` Tool (`tools.rs`, `config.rs`, `guardrails.rs`)**: SSRF-safe HTTP/HTTPS page fetcher (`12s` timeout, `12,000`-char cleaned text cap) that strips scripts/styles/tags in pure Rust and wraps output in `<untrusted_external_data>` without opening a browser window.
+- **SSE Token Streaming & Live Companion Bubble (`llm.rs`, `ui/app.js`, `ui/styles.css`)**: Streams visible tokens over SSE (`streamGenerateContent?alt=sse` on Gemini, `"stream": true` on OpenAI-compatible/OpenRouter/Ollama and Anthropic) into a live `.msg.assistant.streaming` bubble in the Bento Drawer with `<think>` splitting and automatic non-streaming fallback.
+- **Parallel Read-Only Tool Execution (`llm.rs`, `tools.rs`)**: Executes multi-call batches of allow-listed read-only tools (`fetch_webpage`, `search_web`, `read_file`, `list_dir`, `ui_inspect`, etc.) concurrently via `tokio::task::JoinSet`, keeping write/GUI actions strictly sequential.
+- **Cross-Tool Permission Guardrail Enforcement (`tools.rs`, `hands.rs`, `llm.rs`, `lib.rs`)**: Blocking `open_app_or_url` (or `write_file` / `press_hotkey`) now also blocks indirect launches/writes across `run_powershell`, `play_music`, `navigate_browser_tab`, and `word_write_draft`, strips blocked tool schemas, injects live Dashboard permissions + strict anti-bypass rules into the prompt, and halts workaround retries.
+- **110-Connector MCP Directory & Streamable HTTP/Header Auth (`connectors-catalog.js`, `mcp.rs`, `dashboard.js`)**: Replicated all 99 Hermes connectors across 8 categories (plus 11 Local & Desktop essentials) with instant `No Sign-In` add, category/search filtering, custom HTTP headers + `Mcp-Session-Id` + Streamable HTTP/SSE parsing, and paste-JSON import.
+- **`v1.2.0` Restore Point**: Created Git baseline branch `restore/v1.2.0-baseline` and local rollback script/backup installer before upgrading.
+
 ## [1.2.0] - 2026-12-05
 
 ### Added

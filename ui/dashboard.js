@@ -3,40 +3,28 @@ const { listen } = window.__TAURI__.event;
 
 let currentConfig = null;
 let allSkills = [];
-
-const CONNECTOR_PRESETS = [
-  { name: "filesystem", label: "Filesystem", desc: "Read/write local directories", cmd: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\Public"] },
-  { name: "github", label: "GitHub", desc: "Issues, PRs, repos & code", cmd: "npx", args: ["-y", "@modelcontextprotocol/server-github"], envKey: "GITHUB_PERSONAL_ACCESS_TOKEN" },
-  { name: "google-workspace", label: "Google Workspace", desc: "Drive, Gmail & Calendar", cmd: "npx", args: ["-y", "@modelcontextprotocol/server-gdrive"] },
-  { name: "slack", label: "Slack", desc: "Channels & messaging", cmd: "npx", args: ["-y", "@modelcontextprotocol/server-slack"], envKey: "SLACK_BOT_TOKEN" },
-  { name: "notion", label: "Notion", desc: "Pages & databases", cmd: "npx", args: ["-y", "@notionhq/notion-mcp-server"], envKey: "NOTION_TOKEN" },
-  { name: "linear", label: "Linear", desc: "Issues & project tracking", cmd: "npx", args: ["-y", "mcp-linear"], envKey: "LINEAR_API_KEY" },
-  { name: "postgres", label: "PostgreSQL", desc: "Read/query Postgres DBs", cmd: "npx", args: ["-y", "@modelcontextprotocol/server-postgres", "postgresql://localhost/mydb"] },
-  { name: "sqlite", label: "SQLite", desc: "Query local SQLite files", cmd: "npx", args: ["-y", "mcp-server-sqlite", "--db-path", "data.db"] },
-  { name: "brave-search", label: "Brave Search", desc: "Web & local search API", cmd: "npx", args: ["-y", "@modelcontextprotocol/server-brave-search"], envKey: "BRAVE_API_KEY" },
-  { name: "fetch", label: "Fetch (Web)", desc: "Fetch & convert web pages", cmd: "uvx", args: ["mcp-server-fetch"] },
-  { name: "memory-graph", label: "Memory Graph", desc: "Knowledge graph memory", cmd: "npx", args: ["-y", "@modelcontextprotocol/server-memory"] },
-  { name: "docker", label: "Docker", desc: "Containers & images", cmd: "npx", args: ["-y", "mcp-server-docker"] },
-];
+let activeConnectorCategory = "all";
+let connectorSearchQuery = "";
 
 const BUILTIN_TOOLS = [
   { name: "read_file", label: "Read a File", desc: "Look inside text files on your computer (read-only)", risk: "safe" },
   { name: "list_dir", label: "Browse a Folder", desc: "See which files and folders are inside a directory (read-only)", risk: "safe" },
   { name: "get_system_info", label: "Check PC Health", desc: "Read CPU and memory usage (read-only)", risk: "safe" },
   { name: "search_web", label: "Search the Web", desc: "Look up live answers online (read-only)", risk: "safe" },
+  { name: "fetch_webpage", label: "Read a Webpage", desc: "Fetch clean text from a public webpage without opening a browser (read-only)", risk: "safe" },
   { name: "clipboard_read", label: "Read Clipboard", desc: "See the text you currently copied (read-only)", risk: "safe" },
   { name: "load_skill", label: "Read a Skill Guide", desc: "Open MIKO's built-in instruction guides (read-only)", risk: "safe" },
   { name: "save_memory", label: "Remember a Fact", desc: "Save a note or preference in MIKO's memory", risk: "safe" },
   { name: "search_memory", label: "Recall Past Notes", desc: "Search saved facts and previous chats (read-only)", risk: "safe" },
   { name: "see_screen", label: "Look at Your Screen", desc: "Take a screenshot so MIKO can see what is open (read-only)", risk: "safe" },
-  { name: "play_music", label: "Play Music", desc: "Play a song, artist, or playlist on YouTube, YouTube Music, or Spotify", risk: "safe" },
   { name: "media_control", label: "Control Music & Volume", desc: "Play, pause, skip track, or change volume", risk: "safe" },
   { name: "list_windows", label: "See Open Apps", desc: "List visible windows on your desktop (read-only)", risk: "safe" },
   { name: "wait_ms", label: "Wait Briefly", desc: "Pause briefly while an app loads", risk: "safe" },
   { name: "list_browser_tabs", label: "See Open Browser Tabs", desc: "Check which tabs are open in Edge, Chrome, Brave, or Firefox (read-only)", risk: "safe" },
   { name: "ui_inspect", label: "Inspect App Buttons", desc: "Read button names inside an open window (read-only)", risk: "safe" },
 
-  { name: "open_app_or_url", label: "Open an App or Website", desc: "Launch a Windows program, file, or web link", risk: "moderate" },
+  { name: "open_app_or_url", label: "Open an App or Website", desc: "Launch a Windows program, file, or web link (blocking this also prevents launching apps/URLs via PowerShell, Play Music, Word, or browser navigation)", risk: "moderate" },
+  { name: "play_music", label: "Play Music", desc: "Play a song, artist, or playlist on YouTube, YouTube Music, or Spotify (also blocked if Open an App or Website is blocked)", risk: "moderate" },
   { name: "clipboard_write", label: "Copy Text to Clipboard", desc: "Replace what is currently on your clipboard", risk: "moderate" },
   { name: "focus_window", label: "Switch to an App", desc: "Bring an already-open app window to the front", risk: "moderate" },
   { name: "switch_browser_tab", label: "Switch Browser Tab", desc: "Move to another open tab in your browser", risk: "moderate" },
@@ -212,7 +200,7 @@ async function loadOverview() {
   const modeKey = currentConfig?.permissions?.approval_mode || "smart";
 
   const cards = [
-    { label: "App Version", value: `v${st.version || "1.2.0"}` },
+    { label: "App Version", value: `v${st.version || "1.3.0"}` },
     { label: "AI Brain", value: `${st.provider} · ${st.model}` },
     { label: "Security Mode", value: `${modeLabels[modeKey] || modeKey} (${allowCount} allow / ${askCount} ask / ${blockCount} block)` },
     { label: "Guardrails & Learning", value: `${gProfile} · ${activeLessons} active rule(s)` },
@@ -269,7 +257,7 @@ async function loadPermissions() {
   }
 
   const DEFAULT_ALLOW_TOOLS = new Set([
-    "read_file", "list_dir", "get_system_info", "search_web", "clipboard_read", "clipboard_write",
+    "read_file", "list_dir", "get_system_info", "search_web", "fetch_webpage", "clipboard_read", "clipboard_write",
     "load_skill", "save_memory", "search_memory", "see_screen", "play_music",
     "media_control", "list_windows", "focus_window", "wait_ms", "list_browser_tabs",
     "switch_browser_tab", "navigate_browser_tab", "ui_inspect"
@@ -361,39 +349,188 @@ document.getElementById("btn-clear-audit").addEventListener("click", async () =>
 });
 
 // 3. Connectors & MCP
-async function loadConnectors() {
-  currentConfig = await invoke("get_config");
+function populateMcpFormFromPreset(p) {
+  const isHttp = p.transport === "http";
+  document.getElementById("mcp-name").value = p.name || "";
+  document.getElementById("mcp-transport").value = isHttp ? "http" : "stdio";
+  document.getElementById("mcp-cmd").value = p.cmd || "";
+  document.getElementById("mcp-args").value = (p.args || []).join(" ");
+  document.getElementById("mcp-url").value = p.url || "";
+  document.getElementById("mcp-headers").value = p.headerHint ? `${p.headerHint}` : "";
+  document.getElementById("mcp-env").value = p.envKey ? `${p.envKey}=` : "";
+  toggleMcpTransportUI();
+  document.getElementById("mcp-form-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (isHttp) {
+    document.getElementById("mcp-headers").focus();
+  } else {
+    document.getElementById("mcp-env").focus();
+  }
+}
+
+function populateMcpFormFromServer(srv) {
+  const isHttp = srv.transport === "http";
+  document.getElementById("mcp-name").value = srv.name || "";
+  document.getElementById("mcp-transport").value = isHttp ? "http" : "stdio";
+  document.getElementById("mcp-cmd").value = srv.command || "";
+  document.getElementById("mcp-args").value = (srv.args || []).join(" ");
+  document.getElementById("mcp-url").value = srv.url || "";
+  document.getElementById("mcp-headers").value = Object.entries(srv.headers || {})
+    .map(([k, v]) => `${k}: ${v}`)
+    .join("\n");
+  document.getElementById("mcp-env").value = Object.entries(srv.env || {})
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+  toggleMcpTransportUI();
+  document.getElementById("mcp-form-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function renderConnectorLogo(slug, label, small = false) {
+  const icons = typeof CONNECTOR_ICONS !== "undefined" ? CONNECTOR_ICONS : {};
+  const entry = icons[slug];
+  const hex = entry?.hex || "6366F1";
+  const cls = `connector-logo${small ? " sm" : ""}${entry?.mono ? " mono" : ""}`;
+  if (entry?.inner) {
+    return `<span class="${cls}" style="--brand-color:#${escapeHtml(hex)}"><svg viewBox="0 0 24 24" aria-hidden="true">${entry.inner}</svg></span>`;
+  }
+  if (entry?.d) {
+    return `<span class="${cls}" style="--brand-color:#${escapeHtml(hex)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${escapeHtml(entry.d)}"/></svg></span>`;
+  }
+  const words = String(label || slug || "?").trim().split(/[\s.-]+/).filter(Boolean);
+  const abbr = words.length >= 2
+    ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+    : String(label || slug || "?").replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "?";
+  return `<span class="${cls}" style="--brand-color:#${escapeHtml(hex)}"><span class="connector-monogram">${escapeHtml(abbr)}</span></span>`;
+}
+
+function renderConnectorDirectory() {
+  const q = connectorSearchQuery.trim().toLowerCase();
+  const list = typeof CONNECTOR_PRESETS !== "undefined" ? CONNECTOR_PRESETS : [];
+  const cats = typeof CONNECTOR_CATEGORIES !== "undefined" ? CONNECTOR_CATEGORIES : [];
+  const configured = currentConfig?.mcp_servers || [];
+
+  const counts = {
+    all: list.length,
+    "no-signin": list.filter((p) => p.noSignIn).length,
+  };
+  list.forEach((p) => {
+    counts[p.category] = (counts[p.category] || 0) + 1;
+  });
+
+  const pillsEl = document.getElementById("connector-cat-pills");
+  if (pillsEl) {
+    pillsEl.innerHTML = cats
+      .map((c) => {
+        const active = activeConnectorCategory === c.id ? "active" : "";
+        const n = counts[c.id] ?? 0;
+        return `<button class="cat-pill ${active}" data-cat="${escapeHtml(c.id)}">${escapeHtml(c.label)} (${n})</button>`;
+      })
+      .join("");
+    pillsEl.querySelectorAll(".cat-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeConnectorCategory = btn.dataset.cat || "all";
+        renderConnectorDirectory();
+      });
+    });
+  }
+
+  const filtered = list.filter((p) => {
+    const catOk =
+      activeConnectorCategory === "all" ||
+      (activeConnectorCategory === "no-signin" ? Boolean(p.noSignIn) : p.category === activeConnectorCategory);
+    if (!catOk) return false;
+    if (!q) return true;
+    return `${p.label} ${p.name} ${p.subgroup || ""} ${p.desc || ""} ${p.category || ""}`
+      .toLowerCase()
+      .includes(q);
+  });
+
+  const countEl = document.getElementById("connector-count");
+  if (countEl) {
+    countEl.textContent = filtered.length === list.length
+      ? `${list.length} connectors`
+      : `${filtered.length} of ${list.length} connectors`;
+  }
+
   const presetsEl = document.getElementById("preset-connectors");
-  presetsEl.innerHTML = CONNECTOR_PRESETS.map((p) => {
-    const added = (currentConfig.mcp_servers || []).some((s) => s.name === p.name);
+  if (!filtered.length) {
+    presetsEl.innerHTML = `<div class="card">No connectors matched "${escapeHtml(connectorSearchQuery)}". Try another keyword or add a custom MCP server below.</div>`;
+    return;
+  }
+
+  presetsEl.innerHTML = filtered.map((p) => {
+    const existing = configured.find((s) => s.name === p.name);
+    const added = Boolean(existing);
+    const transportTag = (p.transport || "stdio").toUpperCase();
+    const noSignInBadge = p.noSignIn ? `<span class="badge-nosignin">No Sign-In</span>` : "";
+    const btnLabel = added ? "Configured ✓" : (p.noSignIn ? "+ Add & Connect" : "Configure");
+    const btnCls = added ? "" : "primary";
+    const logoHtml = renderConnectorLogo(p.name, p.label, false);
     return `<div class="preset-card">
-      <div><strong>${escapeHtml(p.label)}</strong><p>${escapeHtml(p.desc)}</p></div>
-      <button class="preset-add-btn ${added ? "" : "primary"}" data-name="${escapeHtml(p.name)}">
-        ${added ? "Added ✓" : "+ Add Connector"}
-      </button>
+      <div>
+        <div class="preset-head">
+          ${logoHtml}
+          <div style="min-width:0; flex:1;">
+            <div class="preset-badges">
+              <strong>${escapeHtml(p.label)}</strong>
+              ${noSignInBadge}
+              <span class="badge-transport">${escapeHtml(transportTag)}</span>
+            </div>
+            <div class="preset-subgroup">${escapeHtml(p.subgroup || "")}</div>
+          </div>
+        </div>
+        <p>${escapeHtml(p.desc)}</p>
+      </div>
+      <button class="preset-add-btn ${btnCls}" data-name="${escapeHtml(p.name)}">${btnLabel}</button>
     </div>`;
   }).join("");
 
   presetsEl.querySelectorAll(".preset-add-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const p = CONNECTOR_PRESETS.find((x) => x.name === btn.dataset.name);
+      const p = list.find((x) => x.name === btn.dataset.name);
       if (!p) return;
-      document.getElementById("mcp-name").value = p.name;
-      document.getElementById("mcp-transport").value = "stdio";
-      document.getElementById("mcp-cmd").value = p.cmd;
-      document.getElementById("mcp-args").value = p.args.join(" ");
-      document.getElementById("mcp-env").value = p.envKey ? `${p.envKey}=` : "";
-      toggleMcpTransportUI();
-      document.getElementById("mcp-env").focus();
+      const existing = (currentConfig.mcp_servers || []).find((s) => s.name === p.name);
+      if (existing) {
+        populateMcpFormFromServer(existing);
+        showToast(`Loaded existing config for ${p.label}`);
+        return;
+      }
+      if (p.noSignIn) {
+        btn.disabled = true;
+        btn.textContent = "Connecting...";
+        const srv = {
+          name: p.name,
+          transport: p.transport === "http" ? "http" : "stdio",
+          command: p.cmd || "",
+          args: p.args || [],
+          url: p.url || "",
+          env: {},
+          headers: {},
+          enabled: true,
+          disabled_tools: [],
+        };
+        currentConfig.mcp_servers = (currentConfig.mcp_servers || []).filter((s) => s.name !== srv.name);
+        currentConfig.mcp_servers.push(srv);
+        await invoke("update_config", { payload: currentConfig });
+        await invoke("reload_mcp");
+        await loadConnectors();
+        showToast(`Added ${p.label}`);
+      } else {
+        populateMcpFormFromPreset(p);
+      }
     });
   });
+}
+
+async function loadConnectors() {
+  currentConfig = await invoke("get_config");
+  renderConnectorDirectory();
 
   const statuses = await invoke("get_mcp_status");
   const statusMap = Object.fromEntries(statuses.map((s) => [s.name, s]));
   const listEl = document.getElementById("mcp-configured-list");
   const servers = currentConfig.mcp_servers || [];
   if (!servers.length) {
-    listEl.innerHTML = `<div class="card">No MCP servers configured yet. Click any preset above or add a custom server below.</div>`;
+    listEl.innerHTML = `<div class="card">No MCP servers configured yet. Click any connector above (start with "No Sign-In" for instant zero-key servers) or add a custom server below.</div>`;
     return;
   }
   listEl.innerHTML = servers.map((srv, idx) => {
@@ -406,14 +543,19 @@ async function loadConnectors() {
       return `<button class="tool-chip ${off ? "off" : ""}" data-srv="${idx}" data-tool="${safeTool}" title="${escapeHtml(t.description)}">${safeTool}</button>`;
     }).join("");
     const detailText = srv.transport === "http" ? srv.url : `${srv.command} ${(srv.args || []).join(" ")}`;
+    const srvLogo = renderConnectorLogo(srv.name, srv.name, true);
     return `<div class="list-item" style="flex-direction:column;">
       <div class="row" style="width:100%; justify-content:space-between;">
-        <div>
-          <div class="item-meta"><strong>${escapeHtml(srv.name)}</strong> · ${escapeHtml(srv.transport)}</div>
-          <div class="item-body">${escapeHtml(detailText)}</div>
+        <div class="row" style="gap:10px; min-width:0; flex:1;">
+          ${srvLogo}
+          <div style="min-width:0;">
+            <div class="item-meta"><strong>${escapeHtml(srv.name)}</strong> · ${escapeHtml(srv.transport)}</div>
+            <div class="item-body">${escapeHtml(detailText)}</div>
+          </div>
         </div>
         <div class="row">
           ${badge}
+          <button class="mcp-edit-btn" data-idx="${idx}">Edit</button>
           <button class="mcp-toggle-btn" data-idx="${idx}">${srv.enabled ? "Disable" : "Enable"}</button>
           <button class="mcp-del-btn danger" data-idx="${idx}">Remove</button>
         </div>
@@ -421,6 +563,13 @@ async function loadConnectors() {
       ${toolsHtml ? `<div class="mcp-tools-wrap">${toolsHtml}</div>` : ""}
     </div>`;
   }).join("");
+
+  listEl.querySelectorAll(".mcp-edit-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      const s = currentConfig.mcp_servers[Number(b.dataset.idx)];
+      if (s) populateMcpFormFromServer(s);
+    });
+  });
 
   listEl.querySelectorAll(".mcp-toggle-btn").forEach((b) => {
     b.addEventListener("click", async () => {
@@ -458,11 +607,46 @@ async function loadConnectors() {
   });
 }
 
+document.getElementById("connector-search")?.addEventListener("input", (e) => {
+  connectorSearchQuery = e.target.value || "";
+  renderConnectorDirectory();
+});
+
+document.getElementById("btn-paste-mcp-json")?.addEventListener("click", () => {
+  const box = document.getElementById("mcp-paste-box");
+  box?.classList.toggle("hidden");
+  if (box && !box.classList.contains("hidden")) {
+    document.getElementById("mcp-paste-input")?.focus();
+  }
+});
+
+document.getElementById("btn-cancel-paste-json")?.addEventListener("click", () => {
+  document.getElementById("mcp-paste-box")?.classList.add("hidden");
+});
+
+document.getElementById("btn-apply-paste-json")?.addEventListener("click", async () => {
+  const raw = document.getElementById("mcp-paste-input")?.value?.trim();
+  if (!raw) {
+    showToast("Paste an mcpServers JSON object first", true);
+    return;
+  }
+  try {
+    const res = await invoke("import_mcp_json", { rawJson: raw });
+    document.getElementById("mcp-paste-box")?.classList.add("hidden");
+    await loadConnectors();
+    showToast(`Imported ${res?.count ?? 0} MCP server(s)`);
+  } catch (e) {
+    showToast(String(e), true);
+  }
+});
+
 function toggleMcpTransportUI() {
   const isHttp = document.getElementById("mcp-transport").value === "http";
   document.getElementById("mcp-cmd-wrap").classList.toggle("hidden", isHttp);
   document.getElementById("mcp-args-wrap").classList.toggle("hidden", isHttp);
+  document.getElementById("mcp-env-wrap")?.classList.toggle("hidden", isHttp);
   document.getElementById("mcp-url-wrap").classList.toggle("hidden", !isHttp);
+  document.getElementById("mcp-headers-wrap")?.classList.toggle("hidden", !isHttp);
 }
 document.getElementById("mcp-transport").addEventListener("change", toggleMcpTransportUI);
 
@@ -472,6 +656,15 @@ function readMcpForm() {
     const eq = line.indexOf("=");
     if (eq > 0) env[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
   });
+  const headers = {};
+  (document.getElementById("mcp-headers")?.value || "").split(/\r?\n/).forEach((line) => {
+    const colon = line.indexOf(":");
+    if (colon > 0) {
+      const k = line.slice(0, colon).trim();
+      const v = line.slice(colon + 1).trim();
+      if (k && v && !v.endsWith("...")) headers[k] = v;
+    }
+  });
   return {
     name: document.getElementById("mcp-name").value.trim(),
     transport: document.getElementById("mcp-transport").value,
@@ -479,6 +672,7 @@ function readMcpForm() {
     args: document.getElementById("mcp-args").value.trim().split(/\s+/).filter(Boolean),
     url: document.getElementById("mcp-url").value.trim(),
     env,
+    headers,
     enabled: true,
     disabled_tools: [],
   };

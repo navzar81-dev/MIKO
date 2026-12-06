@@ -78,6 +78,7 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "list_dir",
         "get_system_info",
         "search_web",
+        "fetch_webpage",
         "clipboard_read",
         "clipboard_write",
         "load_skill",
@@ -113,7 +114,7 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
     m
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PermissionsConfig {
     pub approval_mode: String, // "smart" | "ask_always" | "autonomous" | "block_all"
@@ -140,6 +141,8 @@ pub struct McpServerConfig {
     pub args: Vec<String>,
     pub url: String,
     pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
     pub enabled: bool,
     pub disabled_tools: Vec<String>,
 }
@@ -153,6 +156,7 @@ impl Default for McpServerConfig {
             args: vec![],
             url: String::new(),
             env: BTreeMap::new(),
+            headers: BTreeMap::new(),
             enabled: true,
             disabled_tools: vec![],
         }

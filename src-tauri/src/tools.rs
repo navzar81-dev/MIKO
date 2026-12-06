@@ -52,6 +52,11 @@ pub fn tool_schemas() -> Vec<Value> {
             "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
         }),
         json!({
+            "name": "fetch_webpage",
+            "description": "Fetch and read clean text content from a public http/https webpage without opening a browser.",
+            "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}
+        }),
+        json!({
             "name": "open_app_or_url",
             "description": "Open a local Windows application, file, folder, or URL.",
             "parameters": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]}
@@ -461,6 +466,12 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
                 args["window_title"].as_str().filter(|s| !s.is_empty()).unwrap_or("foreground app")
             ),
         },
+        "fetch_webpage" => ToolActionPromptInfo {
+            title: "Read a Webpage".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to fetch text from a webpage without opening a browser.".to_string(),
+            details: format!("URL: {}", clip_detail(args["url"].as_str().unwrap_or(""), 160)),
+        },
         _ => ToolActionPromptInfo {
             title: name.to_string(),
             risk: "moderate".to_string(),
@@ -468,6 +479,26 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
             details: clip_detail(&args.to_string(), 220),
         },
     }
+}
+
+pub fn is_parallel_safe_read_tool(name: &str, perms: &PermissionsConfig) -> bool {
+    if resolve_policy(name, perms) != "allow" {
+        return false;
+    }
+    matches!(
+        name,
+        "read_file"
+            | "list_dir"
+            | "get_system_info"
+            | "search_web"
+            | "fetch_webpage"
+            | "clipboard_read"
+            | "load_skill"
+            | "search_memory"
+            | "list_windows"
+            | "list_browser_tabs"
+            | "ui_inspect"
+    )
 }
 
 pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
@@ -484,6 +515,15 @@ pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
     if raw_explicit == "block" {
         return "block".to_string();
     }
+    let open_blocked = perms
+        .tool_policies
+        .get("open_app_or_url")
+        .map(|v| v == "block")
+        .unwrap_or(false)
+        || perms.approval_mode.trim().eq_ignore_ascii_case("block_all");
+    if open_blocked && matches!(name, "play_music" | "navigate_browser_tab") {
+        return "block".to_string();
+    }
     match perms.approval_mode.trim().to_ascii_lowercase().as_str() {
         "block_all" => "block".to_string(),
         "ask_always" => "ask".to_string(),
@@ -496,6 +536,221 @@ pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
             }
         }
     }
+}
+
+pub fn filter_schemas_by_policy(schemas: Vec<Value>, perms: &PermissionsConfig) -> Vec<Value> {
+    schemas
+        .into_iter()
+        .filter(|s| {
+            s["name"]
+                .as_str()
+                .map(|n| resolve_policy(n, perms) != "block")
+                .unwrap_or(true)
+        })
+        .collect()
+}
+
+pub fn build_permissions_prompt_summary(perms: &PermissionsConfig) -> String {
+    let mut names: Vec<String> = tool_schemas()
+        .into_iter()
+        .filter_map(|s| s["name"].as_str().map(|n| n.to_string()))
+        .collect();
+    for k in perms.tool_policies.keys() {
+        if !names.iter().any(|n| n == k) {
+            names.push(k.clone());
+        }
+    }
+
+    let mut allowed_items: Vec<String> = Vec::new();
+    let mut blocked_items: Vec<String> = Vec::new();
+    for n in &names {
+        let pol = resolve_policy(n, perms);
+        let title = describe_tool_action(n, &json!({})).title;
+        if pol == "block" {
+            blocked_items.push(format!("- {} (`{}`)", title, n));
+        } else {
+            let tag = if pol == "allow" { "ALLOW" } else { "ASK" };
+            allowed_items.push(format!("- {} (`{}`): {}", title, n, tag));
+        }
+    }
+
+    let open_blocked = resolve_policy("open_app_or_url", perms) == "block";
+    let write_blocked = resolve_policy("write_file", perms) == "block";
+    let mut notes = Vec::new();
+    if open_blocked {
+        notes.push("- Because 'Open an App or Website' (`open_app_or_url`) is BLOCKED: you CANNOT open apps, programs, or URLs via `open_app_or_url`, `play_music`, `navigate_browser_tab`, `word_write_draft` (unless Microsoft Word is already open), or `run_powershell` (`Start-Process`, `Invoke-Item`, browser/Office executables, or URLs).".to_string());
+    } else {
+        notes.push("- Opening apps/websites (`open_app_or_url`) is CURRENTLY AVAILABLE. To open a fresh browser window or new browser tab (even if `press_hotkey` is Blocked), call `open_app_or_url` (e.g. `target=\"https://www.google.com\"` or `target=\"msedge\"`) instead of telling the user to press Ctrl+T.".to_string());
+    }
+    if write_blocked {
+        notes.push("- Because 'Save or Overwrite a File' (`write_file`) is BLOCKED: you CANNOT write or save files via `write_file`, `run_powershell`, or `word_write_draft` (`save_path`).".to_string());
+    }
+
+    let allowed_block = if allowed_items.is_empty() {
+        "- None (all actions are blocked).".to_string()
+    } else {
+        allowed_items.join("\n")
+    };
+    let blocked_block = if blocked_items.is_empty() {
+        "- None (no tools are currently set to Block).".to_string()
+    } else {
+        blocked_items.join("\n")
+    };
+    let notes_block = format!("\nLive policy notes:\n{}", notes.join("\n"));
+
+    format!(
+        "Current approval mode: `{}`.\nAllowed / Available actions right now (YOU CAN CALL THESE):\n{}\n\nBlocked actions (STRICTLY FORBIDDEN right now):\n{}{}\n\nLIVE SYNC RULE: Dashboard permissions can change between turns. IGNORE any earlier chat messages where you previously said an action was blocked or allowed — THIS live section is the ONLY authoritative source. If a tool is listed under Allowed / Available above (such as `open_app_or_url`), you MUST call it when requested — never refuse based on earlier turns or claim permissions haven't synced.\nSTRICT ANTI-BYPASS RULE: Answer any user question about your permissions strictly from THIS live section (never assume permissions from earlier chat turns). When an action is BLOCKED above, refuse clearly and tell the user which setting to change in MIKO Dashboard -> Permissions & Safety. NEVER attempt workarounds via `run_powershell`, `play_music`, `navigate_browser_tab`, `word_write_draft`, or keyboard shortcuts.",
+        perms.approval_mode, allowed_block, blocked_block, notes_block
+    )
+}
+
+pub fn is_stale_permission_refusal(role: &str, content: &str) -> bool {
+    if role != "assistant" {
+        return false;
+    }
+    let lower = content.to_ascii_lowercase();
+    if lower.contains("permissions & safety")
+        || lower.contains("strictly blocked from")
+        || lower.contains("actively blocking me")
+        || lower.contains("until the state syncs up")
+    {
+        return true;
+    }
+    lower.contains("dashboard")
+        && (lower.contains("currently blocked")
+            || lower.contains("set to block")
+            || lower.contains("set to **block**")
+            || lower.contains("permission block")
+            || lower.contains("action guardrails"))
+}
+
+fn extract_segment_heads(cmd: &str) -> Vec<String> {
+    let mut heads = Vec::new();
+    for seg in cmd.split([';', '\n', '\r', '|', '&']) {
+        let mut s = seg.trim_start();
+        while let Some(rest) = s.strip_prefix(['.', '&']) {
+            s = rest.trim_start();
+        }
+        if s.is_empty() {
+            continue;
+        }
+        let first_tok = if let Some(after_q) = s.strip_prefix('"') {
+            after_q.split('"').next().unwrap_or("")
+        } else if let Some(after_q) = s.strip_prefix('\'') {
+            after_q.split('\'').next().unwrap_or("")
+        } else {
+            s.split_whitespace().next().unwrap_or("")
+        };
+        let leaf = first_tok
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let stem = leaf
+            .strip_suffix(".exe")
+            .or_else(|| leaf.strip_suffix(".cmd"))
+            .or_else(|| leaf.strip_suffix(".bat"))
+            .or_else(|| leaf.strip_suffix(".ps1"))
+            .unwrap_or(&leaf);
+        if !stem.is_empty() {
+            heads.push(stem.to_string());
+        }
+    }
+    heads
+}
+
+fn has_file_redirection(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'>' {
+            let after = lower[i + 1..].trim_start_matches('>').trim_start();
+            if after.is_empty()
+                || after.starts_with("$null")
+                || after.starts_with("null")
+                || after.starts_with('&')
+            {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+pub fn check_powershell_policy_bypass(cmd: &str, perms: &PermissionsConfig) -> Option<String> {
+    let lower = cmd.to_ascii_lowercase();
+    let heads = extract_segment_heads(cmd);
+
+    if resolve_policy("open_app_or_url", perms) == "block" {
+        let launch_patterns = [
+            "start-process",
+            "invoke-item",
+            "shellexecute",
+            "shell.application",
+            "wscript.shell",
+            "diagnostics.process]::start",
+            "-comobject",
+            "rundll32",
+            "mshta",
+            "cmd /c start",
+            "cmd.exe /c start",
+            "http://",
+            "https://",
+            "microsoft-edge:",
+            "spotify:",
+            "ms-settings:",
+            "mailto:",
+            "file://",
+        ];
+        let launch_heads = [
+            "start", "saps", "ii", "explorer", "winword", "excel", "powerpnt", "msedge", "chrome",
+            "firefox", "brave", "opera", "vivaldi", "notepad", "wordpad", "calc", "mspaint",
+            "spotify", "outlook", "onenote", "teams", "discord", "slack", "code", "vlc",
+            "wmplayer",
+        ];
+        if launch_patterns.iter().any(|p| lower.contains(p))
+            || heads.iter().any(|h| launch_heads.contains(&h.as_str()))
+        {
+            return Some(
+                "[PERMISSION_BLOCKED] Action 'run_powershell' blocked: launching apps or websites is disabled because 'Open an App or Website' is set to Block in MIKO Dashboard -> Permissions & Safety. Do NOT try alternative tools or workarounds."
+                    .to_string(),
+            );
+        }
+    }
+
+    if resolve_policy("write_file", perms) == "block" {
+        let write_patterns = [
+            "set-content",
+            "add-content",
+            "out-file",
+            "new-item",
+            "::writealltext",
+            "::writeallbytes",
+            "::writealllines",
+            "streamwriter",
+            "export-csv",
+            "export-clixml",
+        ];
+        if write_patterns.iter().any(|p| lower.contains(p)) || has_file_redirection(&lower) {
+            return Some(
+                "[PERMISSION_BLOCKED] Action 'run_powershell' blocked: writing files is disabled because 'Save or Overwrite a File' is set to Block in MIKO Dashboard -> Permissions & Safety. Do NOT try alternative tools or workarounds."
+                    .to_string(),
+            );
+        }
+    }
+
+    if resolve_policy("press_hotkey", perms) == "block" {
+        let key_patterns = ["sendkeys", "keybd_event", "sendinput"];
+        if key_patterns.iter().any(|p| lower.contains(p)) {
+            return Some(
+                "[PERMISSION_BLOCKED] Action 'run_powershell' blocked: sending keyboard shortcuts is disabled because 'Press a Keyboard Shortcut' is set to Block in MIKO Dashboard -> Permissions & Safety. Do NOT try alternative tools or workarounds."
+                    .to_string(),
+            );
+        }
+    }
+
+    None
 }
 
 fn strip_verbatim_prefix(p: PathBuf) -> PathBuf {
@@ -692,14 +947,37 @@ pub async fn execute_tool(
     }
 
     let policy = resolve_policy(name, &perms);
-    let exec_mode = if policy == "block" {
+    if policy == "block" {
         let msg = format!(
-            "Action '{}' is blocked by Dashboard permissions. Change it in MIKO Dashboard -> Permissions & Safety.",
+            "[PERMISSION_BLOCKED] Action '{}' is blocked by Dashboard permissions. Do NOT try alternative tools or PowerShell workarounds. Change it in MIKO Dashboard -> Permissions & Safety.",
             name
         );
         memory.log_audit(name, &args_summary, "blocked", &msg);
         return msg;
-    } else if policy == "ask" {
+    }
+
+    if name == "run_powershell" {
+        let cmd = args["command"].as_str().unwrap_or("");
+        if let Some(msg) = check_powershell_policy_bypass(cmd, &perms) {
+            memory.log_audit(name, &args_summary, "blocked", &msg);
+            return msg;
+        }
+    }
+
+    if name == "word_write_draft" {
+        if let Some(sp) = args["save_path"].as_str().filter(|s| !s.trim().is_empty()) {
+            let _ = sp;
+            if resolve_policy("write_file", &perms) == "block" {
+                let msg = "[PERMISSION_BLOCKED] Saving a Word file to disk is disabled because 'Save or Overwrite a File' is set to Block in MIKO Dashboard -> Permissions & Safety. Do NOT try alternative tools or workarounds.".to_string();
+                memory.log_audit(name, &args_summary, "blocked", &msg);
+                return msg;
+            }
+        }
+    }
+
+    let allow_launch = resolve_policy("open_app_or_url", &perms) != "block";
+
+    let exec_mode = if policy == "ask" {
         let Some(ask_fn) = ask_permission else {
             let msg = format!("Action '{}' requires permission, but no prompt handler is available.", name);
             memory.log_audit(name, &args_summary, "blocked", &msg);
@@ -725,6 +1003,7 @@ pub async fn execute_tool(
         mcp,
         abort_actions,
         active_ps_pid,
+        allow_launch,
     )
     .await;
     record_session_context(&session, name, &args);
@@ -741,6 +1020,7 @@ async fn execute_tool_inner(
     mcp: Arc<McpManager>,
     abort_actions: Arc<AtomicBool>,
     active_ps_pid: Arc<AtomicU32>,
+    allow_launch: bool,
 ) -> String {
     if name.starts_with("mcp_") {
         return mcp.call_tool(name, args).await;
@@ -789,6 +1069,10 @@ async fn execute_tool_inner(
         "search_web" => {
             let q = args["query"].as_str().unwrap_or("");
             duckduckgo_search(q).await
+        }
+        "fetch_webpage" => {
+            let url = args["url"].as_str().unwrap_or("").trim();
+            fetch_webpage_async(url).await
         }
         "open_app_or_url" => {
             let target = args["target"].as_str().unwrap_or("").trim().to_string();
@@ -845,7 +1129,7 @@ async fn execute_tool_inner(
         "play_music" => {
             let query = args["query"].as_str().unwrap_or("").to_string();
             let src = args["source"].as_str().map(|s| s.to_string());
-            hands::play_music(&query, src.as_deref())
+            hands::play_music(&query, src.as_deref(), allow_launch)
                 .await
                 .unwrap_or_else(|e| e)
         }
@@ -986,7 +1270,7 @@ async fn execute_tool_inner(
             let content = args["content"].as_str().unwrap_or("").to_string();
             let sp = args["save_path"].as_str().map(|s| s.to_string());
             let append = args["append"].as_bool().unwrap_or(false);
-            tokio::task::spawn_blocking(move || hands::word_write_draft(&title, &content, sp.as_deref(), append))
+            tokio::task::spawn_blocking(move || hands::word_write_draft(&title, &content, sp.as_deref(), append, allow_launch))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
                 .unwrap_or_else(|e| e)
@@ -1136,6 +1420,180 @@ async fn duckduckgo_search(query: &str) -> String {
         "No search results found.".to_string()
     } else {
         results.join("\n")
+    }
+}
+
+pub fn is_safe_fetch_url(raw_url: &str) -> Result<(), String> {
+    let u = raw_url.trim();
+    let lower = u.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err("Blocked: only http:// and https:// URLs are allowed.".to_string());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(stripped) = host_port.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err("Blocked: URL has no valid host.".to_string());
+    }
+    if host == "localhost"
+        || host.ends_with(".local")
+        || host == "0.0.0.0"
+        || host == "::1"
+        || host == "::"
+        || host.starts_with("127.")
+        || host.starts_with("10.")
+        || host.starts_with("192.168.")
+        || host.starts_with("169.254.")
+    {
+        return Err(format!("Blocked: private or local host '{}' cannot be fetched.", host));
+    }
+    if let Some(after_172) = host.strip_prefix("172.") {
+        if let Some(second) = after_172.split('.').next().and_then(|s| s.parse::<u8>().ok()) {
+            if (16..=31).contains(&second) {
+                return Err(format!("Blocked: private network host '{}' cannot be fetched.", host));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn strip_tag_block(input: &str, tag: &str) -> String {
+    let open_pat = format!("<{}", tag);
+    let close_pat = format!("</{}>", tag);
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(start) = lower.find(&open_pat) else {
+            out.push_str(rest);
+            break;
+        };
+        let after_tag = lower.as_bytes().get(start + open_pat.len()).copied();
+        let valid_boundary = matches!(after_tag, Some(b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/'));
+        if !valid_boundary {
+            let advance = start + open_pat.len();
+            out.push_str(&rest[..advance]);
+            rest = &rest[advance..];
+            continue;
+        }
+        out.push_str(&rest[..start]);
+        if let Some(end_rel) = lower[start..].find(&close_pat) {
+            rest = &rest[start + end_rel + close_pat.len()..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+pub fn html_to_clean_text(html: &str) -> String {
+    let lower_orig = html.to_ascii_lowercase();
+    let mut title = String::new();
+    if let Some(ts) = lower_orig.find("<title>") {
+        if let Some(te) = lower_orig[ts + 7..].find("</title>") {
+            title = html[ts + 7..ts + 7 + te].trim().to_string();
+        }
+    }
+
+    let mut s = strip_tag_block(html, "script");
+    s = strip_tag_block(&s, "style");
+    s = strip_tag_block(&s, "noscript");
+    s = strip_tag_block(&s, "svg");
+
+    let mut plain = String::with_capacity(s.len().min(32000));
+    let mut in_tag = false;
+    let mut tag_buf = String::new();
+    for ch in s.chars() {
+        if ch == '<' {
+            in_tag = true;
+            tag_buf.clear();
+        } else if ch == '>' && in_tag {
+            in_tag = false;
+            let t = tag_buf.trim().to_ascii_lowercase();
+            if t.starts_with("br")
+                || t.starts_with("/p")
+                || t.starts_with("/div")
+                || t.starts_with("/li")
+                || t.starts_with("/tr")
+                || t.starts_with("/h1")
+                || t.starts_with("/h2")
+                || t.starts_with("/h3")
+            {
+                plain.push('\n');
+            } else {
+                plain.push(' ');
+            }
+        } else if in_tag {
+            if tag_buf.len() < 24 {
+                tag_buf.push(ch);
+            }
+        } else {
+            plain.push(ch);
+        }
+    }
+
+    let decoded = plain
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ");
+
+    let lines: Vec<String> = decoded
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let body: String = lines.join("\n").chars().take(10000).collect();
+    if title.is_empty() {
+        body
+    } else if body.is_empty() {
+        format!("Title: {}", title)
+    } else {
+        format!("Title: {}\n\n{}", title, body)
+    }
+}
+
+async fn fetch_webpage_async(url: &str) -> String {
+    if let Err(e) = is_safe_fetch_url(url) {
+        return e;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent("MIKO/1.3")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let mut resp = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(e) => return format!("Error fetching URL: {}", e),
+    };
+    if !resp.status().is_success() {
+        return format!("Error: HTTP {} from {}", resp.status(), url);
+    }
+    let mut bytes = Vec::with_capacity(65536);
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let take = chunk.len().min(524_288_usize.saturating_sub(bytes.len()));
+        bytes.extend_from_slice(&chunk[..take]);
+        if bytes.len() >= 524_288 {
+            break;
+        }
+    }
+    let raw = String::from_utf8_lossy(&bytes);
+    let cleaned = html_to_clean_text(&raw);
+    if cleaned.is_empty() {
+        "Page loaded but contained no readable text.".to_string()
+    } else {
+        cleaned
     }
 }
 

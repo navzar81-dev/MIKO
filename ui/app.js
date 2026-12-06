@@ -29,6 +29,14 @@ let ttsReplyEnabled = true;
 let themeMode = "dark";
 let lastPromptText = "";
 let isBusy = false;
+let streamingBubble = null;
+
+function clearStreamingBubble() {
+  if (streamingBubble) {
+    streamingBubble.remove();
+    streamingBubble = null;
+  }
+}
 
 function syncComposerBusy(busy) {
   isBusy = Boolean(busy);
@@ -50,6 +58,7 @@ const FRIENDLY_ACTION_NAMES = {
   list_dir: "Browsing folder",
   run_powershell: "Running system command",
   search_web: "Searching the web",
+  fetch_webpage: "Reading a webpage",
   open_app_or_url: "Opening app or link",
   get_system_info: "Checking PC health",
   clipboard_read: "Reading clipboard",
@@ -221,7 +230,7 @@ async function refreshStatus() {
   const st = await invoke("get_status");
   const shortModel = String(st.model || "").split("/").pop() || st.model;
   modelBadge.textContent = shortModel;
-  modelBadge.title = `v${st.version || "1.1.0"} · ${st.provider}:${st.model} · ${st.skills_count} skills`;
+  modelBadge.title = `v${st.version || "1.3.0"} · ${st.provider}:${st.model} · ${st.skills_count} skills`;
 }
 
 async function init() {
@@ -241,7 +250,10 @@ listen("miko-event", (e) => {
     setEyeState(data.state);
     const busy = data.state === "thinking" || data.state === "acting" || data.state === "speaking";
     syncComposerBusy(busy);
-    if (data.state === "idle") toolStatusEl.classList.add("hidden");
+    if (data.state === "idle") {
+      toolStatusEl.classList.add("hidden");
+      clearStreamingBubble();
+    }
     const isSpeaking = data.state === "speaking";
     setBtnIcon(micBtn, isSpeaking ? "#i-stop" : "#i-mic");
     micBtn.title = isSpeaking ? "Stop speaking (Esc)" : "Voice command";
@@ -249,6 +261,7 @@ listen("miko-event", (e) => {
   } else if (event === "task_stopped") {
     syncComposerBusy(false);
     toolStatusEl.classList.add("hidden");
+    clearStreamingBubble();
     appendMessage("assistant", "Stopped the current task.");
   } else if (event === "conversation_mode") {
     micBtn.classList.toggle("active", Boolean(data.active));
@@ -258,10 +271,24 @@ listen("miko-event", (e) => {
     appendMessage("user", data.text);
   } else if (event === "tool_call") {
     setEyeState("acting");
+    clearStreamingBubble();
     toolStatusTextEl.textContent = `${friendlyActionText(data.name)}...`;
     toolStatusEl.classList.remove("hidden");
+  } else if (event === "reply_chunk") {
+    const chunkText = String(data?.text || "");
+    if (chunkText) {
+      toolStatusEl.classList.add("hidden");
+      if (!streamingBubble) {
+        streamingBubble = document.createElement("div");
+        streamingBubble.className = "msg assistant streaming";
+        messagesEl.appendChild(streamingBubble);
+      }
+      streamingBubble.textContent = chunkText;
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
   } else if (event === "reply") {
     toolStatusEl.classList.add("hidden");
+    clearStreamingBubble();
     appendMessage("assistant", data.text, { trackFeedback: true, prompt: data.prompt || lastPromptText });
   } else if (event === "thinking_toggled" && thinkingBtn) {
     const open = Boolean(data?.open);
@@ -271,6 +298,7 @@ listen("miko-event", (e) => {
     thinkingBtn.setAttribute("aria-label", label);
   } else if (event === "error") {
     toolStatusEl.classList.add("hidden");
+    clearStreamingBubble();
     appendMessage("error", data.message);
   } else if (event === "theme_changed") {
     applyTheme(data);

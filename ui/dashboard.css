@@ -521,3 +521,128 @@ body.theme-light .risk-tag-critical {
   pointer-events: none;
   transform: translateY(8px);
 }
+
+.connector-toolbar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.connector-toolbar input {
+  flex: 1;
+}
+
+.cat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.cat-pill {
+  font-size: 11.5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.cat-pill.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.preset-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+
+.badge-nosignin {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  font-weight: 600;
+}
+
+body.theme-light .badge-nosignin {
+  color: #047857;
+}
+
+.badge-transport {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.preset-subgroup {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.preset-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-bottom: 4px;
+}
+
+.connector-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--brand-color, #6366f1) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand-color, #6366f1) 28%, transparent);
+  color: var(--brand-color, #6366f1);
+}
+
+.connector-logo.sm {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+.connector-logo svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+  display: block;
+}
+
+.connector-logo.sm svg {
+  width: 15px;
+  height: 15px;
+}
+
+.connector-logo.mono {
+  color: #f1f5f9;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+body.theme-light .connector-logo.mono {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+.connector-monogram {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}

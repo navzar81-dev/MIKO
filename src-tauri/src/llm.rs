@@ -1,7 +1,9 @@
-use crate::config::{GuardrailsConfig, LLMConfig};
+use crate::config::{GuardrailsConfig, LLMConfig, PermissionsConfig};
 use crate::guardrails;
+use crate::tools;
 use reqwest::Client;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +14,7 @@ pub struct LoopBreaker {
     last_sig: String,
     repeat_count: usize,
     ps_fail_streak: usize,
+    permission_blocked_count: u8,
 }
 
 impl LoopBreaker {
@@ -20,7 +23,23 @@ impl LoopBreaker {
             last_sig: String::new(),
             repeat_count: 0,
             ps_fail_streak: 0,
+            permission_blocked_count: 0,
         }
+    }
+
+    pub fn record_permission_block(&mut self) -> Option<String> {
+        self.permission_blocked_count = self.permission_blocked_count.saturating_add(1);
+        if self.permission_blocked_count >= 2 {
+            return Some(
+                "That action is blocked by your MIKO Dashboard permissions. Update it in MIKO Dashboard -> Permissions & Safety to allow it."
+                    .to_string(),
+            );
+        }
+        None
+    }
+
+    pub fn has_permission_block(&self) -> bool {
+        self.permission_blocked_count > 0
     }
 
     pub fn record(&mut self, name: &str, args_str: &str, is_err: bool) -> Option<String> {
@@ -95,52 +114,124 @@ pub struct AgentTurnResult {
 }
 
 pub fn split_think_tags(raw: &str) -> (Option<String>, String) {
-    let mut rest = raw;
-    let mut thoughts = Vec::new();
-    let mut visible = String::with_capacity(raw.len());
+    let mut splitter = StreamThinkSplitter::new();
+    let (mut t1, mut v1) = splitter.push(raw);
+    let (t2, v2) = splitter.finish();
+    t1.push_str(&t2);
+    v1.push_str(&v2);
+    let trimmed_t = t1.trim().to_string();
+    let opt = if trimmed_t.is_empty() {
+        None
+    } else {
+        Some(trimmed_t)
+    };
+    (opt, v1.trim().to_string())
+}
 
-    loop {
-        let lower = rest.to_ascii_lowercase();
-        let Some(start) = lower.find("<think>") else {
-            visible.push_str(rest);
-            break;
-        };
-        visible.push_str(&rest[..start]);
-        let after_open = &rest[start + 7..];
-        let after_lower = &lower[start + 7..];
-        if let Some(end) = after_lower.find("</think>") {
-            let chunk = after_open[..end].trim();
-            if !chunk.is_empty() {
-                thoughts.push(chunk.to_string());
-            }
-            rest = &after_open[end + 8..];
-        } else {
-            let chunk = after_open.trim();
-            if !chunk.is_empty() {
-                thoughts.push(chunk.to_string());
-            }
-            break;
+pub struct StreamThinkSplitter {
+    in_think: bool,
+    pending: String,
+}
+
+impl StreamThinkSplitter {
+    pub fn new() -> Self {
+        Self {
+            in_think: false,
+            pending: String::new(),
         }
     }
 
-    let joined = thoughts.join("\n\n").trim().to_string();
-    let opt = if joined.is_empty() { None } else { Some(joined) };
-    (opt, visible.trim().to_string())
+    fn holdback_suffix_len(pending: &str, tag: &str) -> usize {
+        let lower = pending.to_ascii_lowercase();
+        let max_check = (tag.len() - 1).min(lower.len());
+        for len in (1..=max_check).rev() {
+            let start = lower.len() - len;
+            if pending.is_char_boundary(start) && tag.starts_with(&lower[start..]) {
+                return len;
+            }
+        }
+        0
+    }
+
+    pub fn push(&mut self, delta: &str) -> (String, String) {
+        self.pending.push_str(delta);
+        let mut think_out = String::new();
+        let mut vis_out = String::new();
+
+        loop {
+            let lower = self.pending.to_ascii_lowercase();
+            if !self.in_think {
+                if let Some(idx) = lower.find("<think>") {
+                    vis_out.push_str(&self.pending[..idx]);
+                    self.pending.drain(..idx + 7);
+                    self.in_think = true;
+                } else {
+                    let hold = Self::holdback_suffix_len(&self.pending, "<think>");
+                    let flush_len = self.pending.len() - hold;
+                    if flush_len > 0 {
+                        vis_out.push_str(&self.pending[..flush_len]);
+                        self.pending.drain(..flush_len);
+                    }
+                    break;
+                }
+            } else if let Some(idx) = lower.find("</think>") {
+                think_out.push_str(&self.pending[..idx]);
+                self.pending.drain(..idx + 8);
+                self.in_think = false;
+            } else {
+                let hold = Self::holdback_suffix_len(&self.pending, "</think>");
+                let flush_len = self.pending.len() - hold;
+                if flush_len > 0 {
+                    think_out.push_str(&self.pending[..flush_len]);
+                    self.pending.drain(..flush_len);
+                }
+                break;
+            }
+        }
+
+        (think_out, vis_out)
+    }
+
+    pub fn finish(&mut self) -> (String, String) {
+        let tail = std::mem::take(&mut self.pending);
+        if self.in_think {
+            (tail, String::new())
+        } else {
+            (String::new(), tail)
+        }
+    }
+}
+
+fn consume_sse_lines(buf: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
+    buf.extend_from_slice(chunk);
+    let mut lines = Vec::new();
+    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+        let raw_line: Vec<u8> = buf.drain(..=pos).collect();
+        let s = String::from_utf8_lossy(&raw_line)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        lines.push(s);
+    }
+    lines
 }
 
 fn classify_tool_outcome(name: &str, result: &str) -> (bool, bool, String) {
     let lower = result.trim().to_ascii_lowercase();
-    let is_denied = lower.contains("cancelled by user") || lower.contains("denied by user");
+    let is_perm_blocked =
+        lower.contains("[permission_blocked]") || lower.contains("blocked by dashboard permissions");
+    let is_denied = lower.contains("cancelled by user")
+        || lower.contains("denied by user")
+        || is_perm_blocked;
     let is_err = !is_denied
         && (lower.starts_with("error")
             || lower.starts_with("blocked")
             || lower.starts_with("tool error")
             || lower.contains("failed:"));
     let clipped: String = result.trim().chars().take(180).collect();
-    let summary = if is_denied {
-        format!("{}: cancelled by user", name)
-    } else if is_err {
+    let summary = if is_perm_blocked {
         format!("{}: {}", name, clipped)
+    } else if is_denied {
+        format!("{}: cancelled by user", name)
     } else {
         format!("{}: {}", name, clipped)
     };
@@ -158,8 +249,8 @@ fn http_client() -> &'static Client {
     })
 }
 
-pub type ToolExec<'a> =
-    Box<dyn FnMut(String, Value) -> Pin<Box<dyn Future<Output = String> + Send>> + Send + 'a>;
+pub type ToolExec =
+    Arc<dyn Fn(String, Value) -> Pin<Box<dyn Future<Output = String> + Send>> + Send + Sync>;
 pub type StatusCb<'a> =
     Box<dyn FnMut(String, Value) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + 'a>;
 
@@ -313,15 +404,197 @@ pub async fn complete_json_prompt(
     }
 }
 
+async fn emit_reply_chunk(
+    on_status: &mut StatusCb<'_>,
+    raw_visible_acc: &str,
+    guardrails_cfg: &GuardrailsConfig,
+) {
+    let clean = guardrails::sanitize_output(raw_visible_acc, guardrails_cfg, false, &[]).text;
+    on_status("reply_chunk".to_string(), json!({"text": clean})).await;
+}
+
+async fn execute_tool_batch(
+    calls: Vec<(String, String, Value)>,
+    exec_tool: &ToolExec,
+    perms: &PermissionsConfig,
+    guardrails_cfg: &GuardrailsConfig,
+    abort_actions: &Arc<AtomicBool>,
+    breaker: &mut LoopBreaker,
+    had_tool_error: &mut bool,
+    had_user_denial: &mut bool,
+    tool_events: &mut Vec<String>,
+    failed_tools: &mut Vec<String>,
+    had_native_thinking: bool,
+    prompt_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    thoughts_tokens: Option<u64>,
+    on_status: &mut StatusCb<'_>,
+) -> Result<Vec<(String, String, String)>, AgentTurnResult> {
+    if breaker.has_permission_block() && !calls.is_empty() {
+        return Err(aborted_result(
+            "That action is blocked by your MIKO Dashboard permissions. Update it in MIKO Dashboard -> Permissions & Safety to allow it.",
+            *had_tool_error,
+            *had_user_denial,
+            false,
+            tool_events.clone(),
+            failed_tools.clone(),
+            had_native_thinking,
+            prompt_tokens,
+            output_tokens,
+            thoughts_tokens,
+        ));
+    }
+
+    let can_parallel = calls.len() > 1
+        && calls
+            .iter()
+            .all(|(_, name, _)| tools::is_parallel_safe_read_tool(name, perms));
+
+    let raw_outcomes: Vec<(String, String, String, String)> = if can_parallel {
+        if abort_actions.load(Ordering::SeqCst) {
+            return Err(aborted_result(
+                "Stopped the current task.",
+                *had_tool_error,
+                *had_user_denial,
+                false,
+                tool_events.clone(),
+                failed_tools.clone(),
+                had_native_thinking,
+                prompt_tokens,
+                output_tokens,
+                thoughts_tokens,
+            ));
+        }
+        for (_, name, _) in &calls {
+            on_status("tool_call".to_string(), json!({"name": name})).await;
+        }
+        let mut join_set = tokio::task::JoinSet::new();
+        for (idx, (id, name, args)) in calls.into_iter().enumerate() {
+            let args_str = args.to_string();
+            let exec_fn = exec_tool.clone();
+            join_set.spawn(async move {
+                let res = exec_fn(name.clone(), args).await;
+                (idx, id, name, args_str, res)
+            });
+        }
+        let mut ordered: Vec<(usize, String, String, String, String)> = Vec::new();
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok(item) = joined {
+                ordered.push(item);
+            }
+        }
+        ordered.sort_by_key(|x| x.0);
+        ordered
+            .into_iter()
+            .map(|(_, id, name, args_str, res)| (id, name, args_str, res))
+            .collect()
+    } else {
+        let mut seq_out = Vec::with_capacity(calls.len());
+        for (id, name, args) in calls {
+            if abort_actions.load(Ordering::SeqCst) {
+                return Err(aborted_result(
+                    "Stopped the current task.",
+                    *had_tool_error,
+                    *had_user_denial,
+                    false,
+                    tool_events.clone(),
+                    failed_tools.clone(),
+                    had_native_thinking,
+                    prompt_tokens,
+                    output_tokens,
+                    thoughts_tokens,
+                ));
+            }
+            let args_str = args.to_string();
+            on_status("tool_call".to_string(), json!({"name": name})).await;
+            let res = exec_tool(name.clone(), args).await;
+            seq_out.push((id, name, args_str, res));
+        }
+        seq_out
+    };
+
+    let mut wrapped_results = Vec::with_capacity(raw_outcomes.len());
+    for (id, name, args_str, result) in raw_outcomes {
+        let (is_err, is_denied, summary) = classify_tool_outcome(&name, &result);
+        if is_err {
+            *had_tool_error = true;
+            failed_tools.push(summary.clone());
+        }
+        if is_denied {
+            *had_user_denial = true;
+            failed_tools.push(summary.clone());
+        }
+        tool_events.push(summary.clone());
+        on_status(
+            "tool_result".to_string(),
+            json!({"name": name, "ok": !is_err && !is_denied, "denied": is_denied, "summary": summary}),
+        )
+        .await;
+        if abort_actions.load(Ordering::SeqCst) {
+            return Err(aborted_result(
+                "Stopped the current task.",
+                *had_tool_error,
+                *had_user_denial,
+                false,
+                tool_events.clone(),
+                failed_tools.clone(),
+                had_native_thinking,
+                prompt_tokens,
+                output_tokens,
+                thoughts_tokens,
+            ));
+        }
+        if result.contains("[PERMISSION_BLOCKED]") {
+            if let Some(block_stop_msg) = breaker.record_permission_block() {
+                return Err(aborted_result(
+                    &block_stop_msg,
+                    *had_tool_error,
+                    *had_user_denial,
+                    false,
+                    tool_events.clone(),
+                    failed_tools.clone(),
+                    had_native_thinking,
+                    prompt_tokens,
+                    output_tokens,
+                    thoughts_tokens,
+                ));
+            }
+        }
+        if let Some(loop_msg) = breaker.record(&name, &args_str, is_err) {
+            return Err(aborted_result(
+                &loop_msg,
+                *had_tool_error,
+                *had_user_denial,
+                true,
+                tool_events.clone(),
+                failed_tools.clone(),
+                had_native_thinking,
+                prompt_tokens,
+                output_tokens,
+                thoughts_tokens,
+            ));
+        }
+        let wrapped = guardrails::wrap_untrusted_tool_output(
+            &name,
+            &result,
+            guardrails_cfg.block_prompt_injection,
+        );
+        wrapped_results.push((id, name, wrapped));
+    }
+
+    Ok(wrapped_results)
+}
+
 pub async fn run_agent_turn(
     cfg: &LLMConfig,
     guardrails_cfg: &GuardrailsConfig,
+    perms: &PermissionsConfig,
     system_prompt: &str,
     history: &[(String, String)],
     tools_schema: &[Value],
     thinking_open: bool,
     abort_actions: Arc<AtomicBool>,
-    mut exec_tool: ToolExec<'_>,
+    exec_tool: ToolExec,
     mut on_status: StatusCb<'_>,
 ) -> Result<AgentTurnResult, String> {
     let started = std::time::Instant::now();
@@ -330,12 +603,13 @@ pub async fn run_agent_turn(
             run_gemini(
                 cfg,
                 guardrails_cfg,
+                perms,
                 system_prompt,
                 history,
                 tools_schema,
                 thinking_open,
                 abort_actions,
-                &mut exec_tool,
+                &exec_tool,
                 &mut on_status,
             )
             .await?
@@ -344,11 +618,12 @@ pub async fn run_agent_turn(
             run_anthropic(
                 cfg,
                 guardrails_cfg,
+                perms,
                 system_prompt,
                 history,
                 tools_schema,
                 abort_actions,
-                &mut exec_tool,
+                &exec_tool,
                 &mut on_status,
             )
             .await?
@@ -357,12 +632,13 @@ pub async fn run_agent_turn(
             run_openai_compat(
                 cfg,
                 guardrails_cfg,
+                perms,
                 system_prompt,
                 history,
                 tools_schema,
                 thinking_open,
                 abort_actions,
-                &mut exec_tool,
+                &exec_tool,
                 &mut on_status,
             )
             .await?
@@ -375,12 +651,13 @@ pub async fn run_agent_turn(
 async fn run_openai_compat(
     cfg: &LLMConfig,
     guardrails_cfg: &GuardrailsConfig,
+    perms: &PermissionsConfig,
     system_prompt: &str,
     history: &[(String, String)],
     tools_schema: &[Value],
     thinking_open: bool,
     abort_actions: Arc<AtomicBool>,
-    exec_tool: &mut ToolExec<'_>,
+    exec_tool: &ToolExec,
     on_status: &mut StatusCb<'_>,
 ) -> Result<AgentTurnResult, String> {
     let base = resolve_base_url(cfg);
@@ -421,10 +698,12 @@ async fn run_openai_compat(
                 thoughts_tokens,
             ));
         }
+
         let mut payload = json!({
             "model": cfg.model,
             "messages": messages,
-            "temperature": cfg.temperature
+            "temperature": cfg.temperature,
+            "stream": true
         });
         if cfg.provider == "openrouter" && thinking_open {
             payload["include_reasoning"] = json!(true);
@@ -441,54 +720,234 @@ async fn run_openai_compat(
                 .header("HTTP-Referer", "https://miko-assistant.netlify.app")
                 .header("X-Title", "MIKO");
         }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!("HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
-        }
-        let data: Value = resp.json().await.map_err(|e| e.to_string())?;
-        if let Some(u) = data.get("usage") {
-            prompt_tokens = u.get("prompt_tokens").and_then(|v| v.as_u64()).or(prompt_tokens);
-            output_tokens = u.get("completion_tokens").and_then(|v| v.as_u64()).or(output_tokens);
-            thoughts_tokens = u
-                .pointer("/completion_tokens_details/reasoning_tokens")
-                .and_then(|v| v.as_u64())
-                .or(thoughts_tokens);
-        }
-        let msg = data["choices"][0]["message"].clone();
-        messages.push(msg.clone());
 
-        if let Some(reason) = msg
-            .get("reasoning")
-            .or_else(|| msg.get("reasoning_content"))
-            .and_then(|v| v.as_str())
-        {
-            emit_thought(on_status, reason, &cfg.provider, &mut had_native_thinking).await;
-        }
-        if let Some(details) = msg.get("reasoning_details").and_then(|v| v.as_array()) {
-            let chunks: Vec<String> = details
-                .iter()
-                .filter_map(|d| {
-                    d.get("text")
-                        .or_else(|| d.get("summary"))
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.trim().to_string())
-                })
-                .filter(|s| !s.is_empty())
-                .collect();
-            if !chunks.is_empty() {
-                emit_thought(on_status, &chunks.join("\n"), &cfg.provider, &mut had_native_thinking).await;
+        let mut streamed_ok = false;
+        let mut msg_content = String::new();
+        let mut msg_thought = String::new();
+        let mut tc_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+
+        if let Ok(mut resp) = req.send().await {
+            if resp.status().is_success() {
+                let is_sse = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|ct| ct.to_ascii_lowercase().contains("text/event-stream"))
+                    .unwrap_or(false);
+
+                if is_sse {
+                    let mut byte_buf = Vec::new();
+                    let mut splitter = StreamThinkSplitter::new();
+                    let mut visible_acc = String::new();
+                    let mut saw_sse_event = false;
+
+                    'sse_loop: while let Ok(Some(chunk)) = resp.chunk().await {
+                        if abort_actions.load(Ordering::SeqCst) {
+                            return Ok(aborted_result(
+                                "Stopped the current task.",
+                                had_tool_error,
+                                had_user_denial,
+                                false,
+                                tool_events,
+                                failed_tools,
+                                had_native_thinking,
+                                prompt_tokens,
+                                output_tokens,
+                                thoughts_tokens,
+                            ));
+                        }
+                        for line in consume_sse_lines(&mut byte_buf, &chunk) {
+                            let Some(data_str) = line.strip_prefix("data:").map(|s| s.trim()) else {
+                                continue;
+                            };
+                            if data_str == "[DONE]" {
+                                streamed_ok = true;
+                                break 'sse_loop;
+                            }
+                            let Ok(ev) = serde_json::from_str::<Value>(data_str) else {
+                                continue;
+                            };
+                            saw_sse_event = true;
+                            if let Some(u) = ev.get("usage") {
+                                prompt_tokens = u.get("prompt_tokens").and_then(|v| v.as_u64()).or(prompt_tokens);
+                                output_tokens = u.get("completion_tokens").and_then(|v| v.as_u64()).or(output_tokens);
+                                thoughts_tokens = u
+                                    .pointer("/completion_tokens_details/reasoning_tokens")
+                                    .and_then(|v| v.as_u64())
+                                    .or(thoughts_tokens);
+                            }
+                            let delta = &ev["choices"][0]["delta"];
+                            if let Some(r) = delta
+                                .get("reasoning")
+                                .or_else(|| delta.get("reasoning_content"))
+                                .and_then(|v| v.as_str())
+                            {
+                                if !r.is_empty() {
+                                    msg_thought.push_str(r);
+                                }
+                            }
+                            if let Some(details) = delta.get("reasoning_details").and_then(|v| v.as_array()) {
+                                for d in details {
+                                    if let Some(t) = d.get("text").or_else(|| d.get("summary")).and_then(|v| v.as_str()) {
+                                        msg_thought.push_str(t);
+                                    }
+                                }
+                            }
+                            if let Some(c) = delta.get("content").and_then(|v| v.as_str()) {
+                                if !c.is_empty() {
+                                    msg_content.push_str(c);
+                                    let (td, vd) = splitter.push(c);
+                                    if !td.is_empty() {
+                                        msg_thought.push_str(&td);
+                                    }
+                                    if !vd.is_empty() {
+                                        visible_acc.push_str(&vd);
+                                        emit_reply_chunk(on_status, &visible_acc, guardrails_cfg).await;
+                                    }
+                                }
+                            }
+                            if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                                for tc in tcs {
+                                    let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                                    let entry = tc_acc.entry(idx).or_insert_with(|| (String::new(), String::new(), String::new()));
+                                    if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                                        entry.0 = id.to_string();
+                                    }
+                                    if let Some(n) = tc.pointer("/function/name").and_then(|v| v.as_str()) {
+                                        entry.1.push_str(n);
+                                    }
+                                    if let Some(a) = tc.pointer("/function/arguments").and_then(|v| v.as_str()) {
+                                        entry.2.push_str(a);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let (td_tail, vd_tail) = splitter.finish();
+                    if !td_tail.is_empty() {
+                        msg_thought.push_str(&td_tail);
+                    }
+                    if !vd_tail.is_empty() {
+                        visible_acc.push_str(&vd_tail);
+                        emit_reply_chunk(on_status, &visible_acc, guardrails_cfg).await;
+                    }
+                    if saw_sse_event {
+                        streamed_ok = true;
+                        msg_content = visible_acc;
+                    }
+                }
             }
         }
-        let raw_content = msg["content"].as_str().unwrap_or("");
-        let (tagged_thought, clean_reply) = split_think_tags(raw_content);
-        if let Some(t) = tagged_thought {
-            emit_thought(on_status, &t, &cfg.provider, &mut had_native_thinking).await;
+
+        if abort_actions.load(Ordering::SeqCst) {
+            return Ok(aborted_result(
+                "Stopped the current task.",
+                had_tool_error,
+                had_user_denial,
+                false,
+                tool_events,
+                failed_tools,
+                had_native_thinking,
+                prompt_tokens,
+                output_tokens,
+                thoughts_tokens,
+            ));
         }
 
-        let tool_calls = msg["tool_calls"].as_array().cloned().unwrap_or_default();
-        if tool_calls.is_empty() {
+        let (assistant_msg, calls): (Value, Vec<(String, String, Value)>) = if streamed_ok {
+            if !msg_thought.trim().is_empty() {
+                emit_thought(on_status, &msg_thought, &cfg.provider, &mut had_native_thinking).await;
+            }
+            let tc_json: Vec<Value> = tc_acc
+                .iter()
+                .map(|(_, (id, n, a))| {
+                    json!({
+                        "id": if id.is_empty() { n.clone() } else { id.clone() },
+                        "type": "function",
+                        "function": {"name": n, "arguments": a}
+                    })
+                })
+                .collect();
+            let mut m = json!({"role": "assistant", "content": msg_content.trim()});
+            if !tc_json.is_empty() {
+                m["tool_calls"] = Value::Array(tc_json);
+            }
+            let parsed_calls = tc_acc
+                .into_values()
+                .map(|(id, n, a)| {
+                    let args_val = serde_json::from_str(&a).unwrap_or_else(|_| json!({}));
+                    (if id.is_empty() { n.clone() } else { id }, n, args_val)
+                })
+                .collect();
+            (m, parsed_calls)
+        } else {
+            payload["stream"] = json!(false);
+            let mut req2 = client.post(format!("{}/chat/completions", base)).json(&payload);
+            if !key.is_empty() {
+                req2 = req2.bearer_auth(&key);
+            }
+            if cfg.provider == "openrouter" {
+                req2 = req2
+                    .header("HTTP-Referer", "https://miko-assistant.netlify.app")
+                    .header("X-Title", "MIKO");
+            }
+            let resp2 = req2.send().await.map_err(|e| e.to_string())?;
+            if !resp2.status().is_success() {
+                return Err(format!("HTTP {}: {}", resp2.status(), resp2.text().await.unwrap_or_default()));
+            }
+            let data: Value = resp2.json().await.map_err(|e| e.to_string())?;
+            if let Some(u) = data.get("usage") {
+                prompt_tokens = u.get("prompt_tokens").and_then(|v| v.as_u64()).or(prompt_tokens);
+                output_tokens = u.get("completion_tokens").and_then(|v| v.as_u64()).or(output_tokens);
+                thoughts_tokens = u
+                    .pointer("/completion_tokens_details/reasoning_tokens")
+                    .and_then(|v| v.as_u64())
+                    .or(thoughts_tokens);
+            }
+            let m = data["choices"][0]["message"].clone();
+            if let Some(reason) = m
+                .get("reasoning")
+                .or_else(|| m.get("reasoning_content"))
+                .and_then(|v| v.as_str())
+            {
+                emit_thought(on_status, reason, &cfg.provider, &mut had_native_thinking).await;
+            }
+            if let Some(details) = m.get("reasoning_details").and_then(|v| v.as_array()) {
+                let chunks: Vec<String> = details
+                    .iter()
+                    .filter_map(|d| d.get("text").or_else(|| d.get("summary")).and_then(|v| v.as_str()).map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !chunks.is_empty() {
+                    emit_thought(on_status, &chunks.join("\n"), &cfg.provider, &mut had_native_thinking).await;
+                }
+            }
+            let raw_content = m["content"].as_str().unwrap_or("");
+            let (tagged_thought, clean_reply) = split_think_tags(raw_content);
+            if let Some(t) = tagged_thought {
+                emit_thought(on_status, &t, &cfg.provider, &mut had_native_thinking).await;
+            }
+            msg_content = clean_reply;
+            let raw_tcs = m["tool_calls"].as_array().cloned().unwrap_or_default();
+            let parsed_calls = raw_tcs
+                .into_iter()
+                .map(|tc| {
+                    let name = tc["function"]["name"].as_str().unwrap_or("").to_string();
+                    let args_val = match &tc["function"]["arguments"] {
+                        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                        v => v.clone(),
+                    };
+                    let id = tc["id"].as_str().unwrap_or(&name).to_string();
+                    (id, name, args_val)
+                })
+                .collect();
+            (m, parsed_calls)
+        };
+
+        messages.push(assistant_msg);
+        if calls.is_empty() {
             return Ok(AgentTurnResult {
-                reply: clean_reply,
+                reply: msg_content.trim().to_string(),
                 had_tool_error,
                 had_user_denial,
                 hit_max_steps: false,
@@ -502,108 +961,238 @@ async fn run_openai_compat(
             });
         }
 
-        for tc in tool_calls {
-            if abort_actions.load(Ordering::SeqCst) {
-                return Ok(aborted_result(
-                    "Stopped the current task.",
-                    had_tool_error,
-                    had_user_denial,
-                    false,
-                    tool_events,
-                    failed_tools,
-                    had_native_thinking,
-                    prompt_tokens,
-                    output_tokens,
-                    thoughts_tokens,
-                ));
-            }
-            let name = tc["function"]["name"].as_str().unwrap_or("").to_string();
-            let args_val = match &tc["function"]["arguments"] {
-                Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
-                v => v.clone(),
-            };
-            let args_str = args_val.to_string();
-            on_status("tool_call".to_string(), json!({"name": name})).await;
-            let result = exec_tool(name.clone(), args_val).await;
-            let (is_err, is_denied, summary) = classify_tool_outcome(&name, &result);
-            if is_err {
-                had_tool_error = true;
-                failed_tools.push(summary.clone());
-            }
-            if is_denied {
-                had_user_denial = true;
-                failed_tools.push(summary.clone());
-            }
-            tool_events.push(summary.clone());
-            on_status(
-                "tool_result".to_string(),
-                json!({"name": name, "ok": !is_err && !is_denied, "denied": is_denied, "summary": summary}),
-            )
-            .await;
-            if abort_actions.load(Ordering::SeqCst) {
-                return Ok(aborted_result(
-                    "Stopped the current task.",
-                    had_tool_error,
-                    had_user_denial,
-                    false,
-                    tool_events,
-                    failed_tools,
-                    had_native_thinking,
-                    prompt_tokens,
-                    output_tokens,
-                    thoughts_tokens,
-                ));
-            }
-            if let Some(loop_msg) = breaker.record(&name, &args_str, is_err) {
-                return Ok(aborted_result(
-                    &loop_msg,
-                    had_tool_error,
-                    had_user_denial,
-                    true,
-                    tool_events,
-                    failed_tools,
-                    had_native_thinking,
-                    prompt_tokens,
-                    output_tokens,
-                    thoughts_tokens,
-                ));
-            }
-            let wrapped = guardrails::wrap_untrusted_tool_output(
-                &name,
-                &result,
-                guardrails_cfg.block_prompt_injection,
-            );
+        let results = match execute_tool_batch(
+            calls,
+            exec_tool,
+            perms,
+            guardrails_cfg,
+            &abort_actions,
+            &mut breaker,
+            &mut had_tool_error,
+            &mut had_user_denial,
+            &mut tool_events,
+            &mut failed_tools,
+            had_native_thinking,
+            prompt_tokens,
+            output_tokens,
+            thoughts_tokens,
+            on_status,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(early) => return Ok(early),
+        };
+
+        for (id, _name, wrapped) in results {
             messages.push(json!({
                 "role": "tool",
-                "tool_call_id": tc["id"].as_str().unwrap_or(&name),
+                "tool_call_id": id,
                 "content": wrapped
             }));
         }
     }
-    Ok(AgentTurnResult {
-        reply: "Reached maximum tool steps.".to_string(),
+    Ok(aborted_result(
+        "Reached maximum tool steps.",
         had_tool_error,
         had_user_denial,
-        hit_max_steps: true,
+        true,
         tool_events,
         failed_tools,
         had_native_thinking,
-        elapsed_ms: 0,
         prompt_tokens,
         output_tokens,
         thoughts_tokens,
-    })
+    ))
+}
+
+pub fn sanitize_gemini_schema(schema: &Value) -> Value {
+    let Some(obj) = schema.as_object() else {
+        return json!({"type": "string"});
+    };
+
+    let mut out = serde_json::Map::new();
+    let mut is_nullable = obj.get("nullable").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    if let Some(desc) = obj.get("description").and_then(|v| v.as_str()) {
+        if !desc.is_empty() {
+            out.insert("description".to_string(), json!(desc));
+        }
+    }
+
+    // Handle JSON Schema `const` -> single-value string enum
+    if let Some(cval) = obj.get("const") {
+        let s = cval.as_str().map(|x| x.to_string()).unwrap_or_else(|| cval.to_string());
+        out.insert("type".to_string(), json!("string"));
+        out.insert("enum".to_string(), json!([s]));
+        if is_nullable {
+            out.insert("nullable".to_string(), json!(true));
+        }
+        return Value::Object(out);
+    }
+
+    // Handle `anyOf` / `oneOf`, stripping null branches into `nullable: true`
+    if let Some(union_arr) = obj
+        .get("anyOf")
+        .or_else(|| obj.get("oneOf"))
+        .and_then(|v| v.as_array())
+    {
+        let mut non_null: Vec<Value> = Vec::new();
+        for branch in union_arr {
+            if branch.get("type").and_then(|t| t.as_str()) == Some("null") {
+                is_nullable = true;
+            } else {
+                non_null.push(sanitize_gemini_schema(branch));
+            }
+        }
+        if non_null.len() == 1 {
+            let mut single = non_null.into_iter().next().unwrap_or_else(|| json!({"type": "string"}));
+            if let Some(m) = single.as_object_mut() {
+                if let Some(desc) = out.get("description").cloned() {
+                    m.entry("description".to_string()).or_insert(desc);
+                }
+                if is_nullable {
+                    m.insert("nullable".to_string(), json!(true));
+                }
+            }
+            return single;
+        } else if !non_null.is_empty() {
+            out.insert("anyOf".to_string(), Value::Array(non_null));
+            if is_nullable {
+                out.insert("nullable".to_string(), json!(true));
+            }
+            return Value::Object(out);
+        }
+    }
+
+    // Resolve `type` (handles string OR array such as ["string", "null"])
+    let mut resolved_type: Option<String> = None;
+    if let Some(t) = obj.get("type") {
+        if let Some(ts) = t.as_str() {
+            if ts == "null" {
+                is_nullable = true;
+            } else {
+                resolved_type = Some(ts.to_string());
+            }
+        } else if let Some(arr) = t.as_array() {
+            for item in arr {
+                if let Some(ts) = item.as_str() {
+                    if ts == "null" {
+                        is_nullable = true;
+                    } else if resolved_type.is_none() {
+                        resolved_type = Some(ts.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    // Recursively sanitize `properties`
+    let mut prop_keys: Vec<String> = Vec::new();
+    if let Some(props) = obj.get("properties").and_then(|v| v.as_object()) {
+        let mut clean_props = serde_json::Map::new();
+        for (k, v) in props {
+            prop_keys.push(k.clone());
+            clean_props.insert(k.clone(), sanitize_gemini_schema(v));
+        }
+        out.insert("properties".to_string(), Value::Object(clean_props));
+        if resolved_type.is_none() {
+            resolved_type = Some("object".to_string());
+        }
+    }
+
+    // Filter `required` to keys that actually exist in `properties`
+    if let Some(req) = obj.get("required").and_then(|v| v.as_array()) {
+        let filtered: Vec<Value> = req
+            .iter()
+            .filter_map(|r| r.as_str())
+            .filter(|r| prop_keys.iter().any(|k| k == r))
+            .map(|r| json!(r))
+            .collect();
+        if !filtered.is_empty() {
+            out.insert("required".to_string(), Value::Array(filtered));
+        }
+    }
+
+    // Recursively sanitize `items`
+    if let Some(items) = obj.get("items") {
+        if let Some(first) = items.as_array().and_then(|a| a.first()) {
+            out.insert("items".to_string(), sanitize_gemini_schema(first));
+        } else {
+            out.insert("items".to_string(), sanitize_gemini_schema(items));
+        }
+        if resolved_type.is_none() {
+            resolved_type = Some("array".to_string());
+        }
+    }
+
+    // Handle `enum` (Gemini expects string values when type is string/enum)
+    if let Some(enum_arr) = obj.get("enum").and_then(|v| v.as_array()) {
+        let vals: Vec<Value> = enum_arr
+            .iter()
+            .filter_map(|v| match v {
+                Value::Null => {
+                    is_nullable = true;
+                    None
+                }
+                Value::String(s) => Some(json!(s)),
+                other => Some(json!(other.to_string())),
+            })
+            .collect();
+        if !vals.is_empty() {
+            out.insert("enum".to_string(), Value::Array(vals));
+            resolved_type = Some("string".to_string());
+        }
+    }
+
+    // Keep only Gemini-supported `format` values
+    if let Some(fmt) = obj.get("format").and_then(|v| v.as_str()) {
+        if matches!(fmt, "enum" | "date-time" | "float" | "double" | "int32" | "int64") {
+            out.insert("format".to_string(), json!(fmt));
+        }
+    }
+
+    for num_key in ["minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum"] {
+        if let Some(v) = obj.get(num_key).filter(|n| n.is_number()) {
+            out.insert(num_key.to_string(), v.clone());
+        }
+    }
+
+    let final_type = resolved_type.unwrap_or_else(|| "string".to_string());
+    if final_type == "array" && !out.contains_key("items") {
+        out.insert("items".to_string(), json!({"type": "string"}));
+    }
+    out.insert("type".to_string(), json!(final_type));
+    if is_nullable {
+        out.insert("nullable".to_string(), json!(true));
+    }
+
+    Value::Object(out)
+}
+
+pub fn sanitize_gemini_parameters(params: &Value) -> Value {
+    let mut sanitized = sanitize_gemini_schema(params);
+    if let Some(m) = sanitized.as_object_mut() {
+        m.insert("type".to_string(), json!("object"));
+        if !m.contains_key("properties") {
+            m.insert("properties".to_string(), json!({}));
+        }
+    } else {
+        sanitized = json!({"type": "object", "properties": {}});
+    }
+    sanitized
 }
 
 async fn run_gemini(
     cfg: &LLMConfig,
     guardrails_cfg: &GuardrailsConfig,
+    perms: &PermissionsConfig,
     system_prompt: &str,
     history: &[(String, String)],
     tools_schema: &[Value],
     thinking_open: bool,
     abort_actions: Arc<AtomicBool>,
-    exec_tool: &mut ToolExec<'_>,
+    exec_tool: &ToolExec,
     on_status: &mut StatusCb<'_>,
 ) -> Result<AgentTurnResult, String> {
     let key = resolve_key(cfg);
@@ -611,6 +1200,7 @@ async fn run_gemini(
         return Err("Gemini API key is not configured. Open Settings or Setup Wizard.".to_string());
     }
     let base = resolve_base_url(cfg);
+    let stream_url = format!("{}/models/{}:streamGenerateContent?alt=sse&key={}", base, cfg.model, key);
     let url = format!("{}/models/{}:generateContent?key={}", base, cfg.model, key);
     let client = http_client();
 
@@ -649,6 +1239,7 @@ async fn run_gemini(
                 thoughts_tokens,
             ));
         }
+
         let mut gen_cfg = json!({"temperature": cfg.temperature});
         if wants_thoughts && thinking_open {
             gen_cfg["thinkingConfig"] = json!({"includeThoughts": true, "thinkingBudget": 512});
@@ -660,45 +1251,164 @@ async fn run_gemini(
             "safetySettings": guardrails::gemini_safety_settings(&guardrails_cfg.profile)
         });
         if !tools_schema.is_empty() {
-            payload["tools"] = json!([{"functionDeclarations": tools_schema}]);
+            let gemini_decls: Vec<Value> = tools_schema
+                .iter()
+                .map(|t| {
+                    let mut decl = serde_json::Map::new();
+                    decl.insert("name".to_string(), t["name"].clone());
+                    decl.insert(
+                        "description".to_string(),
+                        t.get("description").cloned().unwrap_or_else(|| json!("")),
+                    );
+                    if let Some(params) = t.get("parameters") {
+                        decl.insert("parameters".to_string(), sanitize_gemini_parameters(params));
+                    }
+                    Value::Object(decl)
+                })
+                .collect();
+            payload["tools"] = json!([{"functionDeclarations": gemini_decls}]);
         }
-        let resp = client.post(&url).json(&payload).send().await.map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!("Gemini HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
-        }
-        let data: Value = resp.json().await.map_err(|e| e.to_string())?;
-        if let Some(u) = data.get("usageMetadata") {
-            prompt_tokens = u.get("promptTokenCount").and_then(|v| v.as_u64()).or(prompt_tokens);
-            output_tokens = u.get("candidatesTokenCount").and_then(|v| v.as_u64()).or(output_tokens);
-            thoughts_tokens = u.get("thoughtsTokenCount").and_then(|v| v.as_u64()).or(thoughts_tokens);
-        }
-        let candidate = data["candidates"][0]["content"].clone();
-        contents.push(candidate.clone());
 
-        let parts = candidate["parts"].as_array().cloned().unwrap_or_default();
-        for p in &parts {
-            if p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
-                if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
-                    emit_thought(on_status, t, "gemini", &mut had_native_thinking).await;
+        let mut streamed_ok = false;
+        let mut collected_parts: Vec<Value> = Vec::new();
+        let mut visible_acc = String::new();
+        let mut thought_acc = String::new();
+
+        if let Ok(mut resp) = client.post(&stream_url).json(&payload).send().await {
+            if resp.status().is_success() {
+                let mut byte_buf = Vec::new();
+                let mut splitter = StreamThinkSplitter::new();
+                let mut saw_sse_event = false;
+
+                while let Ok(Some(chunk)) = resp.chunk().await {
+                    if abort_actions.load(Ordering::SeqCst) {
+                        return Ok(aborted_result(
+                            "Stopped the current task.",
+                            had_tool_error,
+                            had_user_denial,
+                            false,
+                            tool_events,
+                            failed_tools,
+                            had_native_thinking,
+                            prompt_tokens,
+                            output_tokens,
+                            thoughts_tokens,
+                        ));
+                    }
+                    for line in consume_sse_lines(&mut byte_buf, &chunk) {
+                        let Some(data_str) = line.strip_prefix("data:").map(|s| s.trim()) else {
+                            continue;
+                        };
+                        let Ok(ev) = serde_json::from_str::<Value>(data_str) else {
+                            continue;
+                        };
+                        saw_sse_event = true;
+                        if let Some(u) = ev.get("usageMetadata") {
+                            prompt_tokens = u.get("promptTokenCount").and_then(|v| v.as_u64()).or(prompt_tokens);
+                            output_tokens = u.get("candidatesTokenCount").and_then(|v| v.as_u64()).or(output_tokens);
+                            thoughts_tokens = u.get("thoughtsTokenCount").and_then(|v| v.as_u64()).or(thoughts_tokens);
+                        }
+                        if let Some(parts) = ev["candidates"][0]["content"]["parts"].as_array() {
+                            for p in parts {
+                                collected_parts.push(p.clone());
+                                if p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                    if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                                        thought_acc.push_str(t);
+                                    }
+                                } else if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                                    let (td, vd) = splitter.push(t);
+                                    if !td.is_empty() {
+                                        thought_acc.push_str(&td);
+                                    }
+                                    if !vd.is_empty() {
+                                        visible_acc.push_str(&vd);
+                                        emit_reply_chunk(on_status, &visible_acc, guardrails_cfg).await;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let (td_tail, vd_tail) = splitter.finish();
+                if !td_tail.is_empty() {
+                    thought_acc.push_str(&td_tail);
+                }
+                if !vd_tail.is_empty() {
+                    visible_acc.push_str(&vd_tail);
+                    emit_reply_chunk(on_status, &visible_acc, guardrails_cfg).await;
+                }
+                if saw_sse_event {
+                    streamed_ok = true;
                 }
             }
         }
 
-        let fn_calls: Vec<Value> = parts
-            .iter()
-            .filter_map(|p| p.get("functionCall").cloned())
-            .collect();
-        if fn_calls.is_empty() {
-            let text: Vec<String> = parts
+        if abort_actions.load(Ordering::SeqCst) {
+            return Ok(aborted_result(
+                "Stopped the current task.",
+                had_tool_error,
+                had_user_denial,
+                false,
+                tool_events,
+                failed_tools,
+                had_native_thinking,
+                prompt_tokens,
+                output_tokens,
+                thoughts_tokens,
+            ));
+        }
+
+        let (candidate, parts, clean_reply) = if streamed_ok {
+            if !thought_acc.trim().is_empty() {
+                emit_thought(on_status, &thought_acc, "gemini", &mut had_native_thinking).await;
+            }
+            (json!({"role": "model", "parts": collected_parts.clone()}), collected_parts, visible_acc.trim().to_string())
+        } else {
+            let resp = client.post(&url).json(&payload).send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("Gemini HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+            }
+            let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if let Some(u) = data.get("usageMetadata") {
+                prompt_tokens = u.get("promptTokenCount").and_then(|v| v.as_u64()).or(prompt_tokens);
+                output_tokens = u.get("candidatesTokenCount").and_then(|v| v.as_u64()).or(output_tokens);
+                thoughts_tokens = u.get("thoughtsTokenCount").and_then(|v| v.as_u64()).or(thoughts_tokens);
+            }
+            let cand = data["candidates"][0]["content"].clone();
+            let pts = cand["parts"].as_array().cloned().unwrap_or_default();
+            for p in &pts {
+                if p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                        emit_thought(on_status, t, "gemini", &mut had_native_thinking).await;
+                    }
+                }
+            }
+            let raw_joined: String = pts
                 .iter()
                 .filter(|p| !p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false))
                 .filter_map(|p| p.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()))
-                .collect();
-            let raw_joined = text.join("\n");
-            let (tagged_thought, clean_reply) = split_think_tags(&raw_joined);
+                .collect::<Vec<_>>()
+                .join("\n");
+            let (tagged_thought, clean) = split_think_tags(&raw_joined);
             if let Some(t) = tagged_thought {
                 emit_thought(on_status, &t, "gemini-guided", &mut had_native_thinking).await;
             }
+            (cand, pts, clean)
+        };
+
+        contents.push(candidate);
+
+        let fn_calls: Vec<(String, String, Value)> = parts
+            .iter()
+            .filter_map(|p| p.get("functionCall"))
+            .map(|fc| {
+                let name = fc["name"].as_str().unwrap_or("").to_string();
+                let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                (name.clone(), name, args)
+            })
+            .collect();
+
+        if fn_calls.is_empty() {
             return Ok(AgentTurnResult {
                 reply: clean_reply,
                 had_tool_error,
@@ -714,107 +1424,65 @@ async fn run_gemini(
             });
         }
 
-        let mut resp_parts = Vec::new();
-        for fc in fn_calls {
-            if abort_actions.load(Ordering::SeqCst) {
-                return Ok(aborted_result(
-                    "Stopped the current task.",
-                    had_tool_error,
-                    had_user_denial,
-                    false,
-                    tool_events,
-                    failed_tools,
-                    had_native_thinking,
-                    prompt_tokens,
-                    output_tokens,
-                    thoughts_tokens,
-                ));
-            }
-            let name = fc["name"].as_str().unwrap_or("").to_string();
-            let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-            let args_str = args.to_string();
-            on_status("tool_call".to_string(), json!({"name": name})).await;
-            let result = exec_tool(name.clone(), args).await;
-            let (is_err, is_denied, summary) = classify_tool_outcome(&name, &result);
-            if is_err {
-                had_tool_error = true;
-                failed_tools.push(summary.clone());
-            }
-            if is_denied {
-                had_user_denial = true;
-                failed_tools.push(summary.clone());
-            }
-            tool_events.push(summary.clone());
-            on_status(
-                "tool_result".to_string(),
-                json!({"name": name, "ok": !is_err && !is_denied, "denied": is_denied, "summary": summary}),
-            )
-            .await;
-            if abort_actions.load(Ordering::SeqCst) {
-                return Ok(aborted_result(
-                    "Stopped the current task.",
-                    had_tool_error,
-                    had_user_denial,
-                    false,
-                    tool_events,
-                    failed_tools,
-                    had_native_thinking,
-                    prompt_tokens,
-                    output_tokens,
-                    thoughts_tokens,
-                ));
-            }
-            if let Some(loop_msg) = breaker.record(&name, &args_str, is_err) {
-                return Ok(aborted_result(
-                    &loop_msg,
-                    had_tool_error,
-                    had_user_denial,
-                    true,
-                    tool_events,
-                    failed_tools,
-                    had_native_thinking,
-                    prompt_tokens,
-                    output_tokens,
-                    thoughts_tokens,
-                ));
-            }
-            let wrapped = guardrails::wrap_untrusted_tool_output(
-                &name,
-                &result,
-                guardrails_cfg.block_prompt_injection,
-            );
-            resp_parts.push(json!({
-                "functionResponse": {
-                    "name": name,
-                    "response": {"result": wrapped}
-                }
-            }));
-        }
+        let results = match execute_tool_batch(
+            fn_calls,
+            exec_tool,
+            perms,
+            guardrails_cfg,
+            &abort_actions,
+            &mut breaker,
+            &mut had_tool_error,
+            &mut had_user_denial,
+            &mut tool_events,
+            &mut failed_tools,
+            had_native_thinking,
+            prompt_tokens,
+            output_tokens,
+            thoughts_tokens,
+            on_status,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(early) => return Ok(early),
+        };
+
+        let resp_parts: Vec<Value> = results
+            .into_iter()
+            .map(|(_id, name, wrapped)| {
+                json!({
+                    "functionResponse": {
+                        "name": name,
+                        "response": {"result": wrapped}
+                    }
+                })
+            })
+            .collect();
         contents.push(json!({"role": "user", "parts": resp_parts}));
     }
-    Ok(AgentTurnResult {
-        reply: "Reached maximum tool steps.".to_string(),
+    Ok(aborted_result(
+        "Reached maximum tool steps.",
         had_tool_error,
         had_user_denial,
-        hit_max_steps: true,
+        true,
         tool_events,
         failed_tools,
         had_native_thinking,
-        elapsed_ms: 0,
         prompt_tokens,
         output_tokens,
         thoughts_tokens,
-    })
+    ))
 }
 
 async fn run_anthropic(
     cfg: &LLMConfig,
     guardrails_cfg: &GuardrailsConfig,
+    perms: &PermissionsConfig,
     system_prompt: &str,
     history: &[(String, String)],
     tools_schema: &[Value],
     abort_actions: Arc<AtomicBool>,
-    exec_tool: &mut ToolExec<'_>,
+    exec_tool: &ToolExec,
     on_status: &mut StatusCb<'_>,
 ) -> Result<AgentTurnResult, String> {
     let key = resolve_key(cfg);
@@ -863,59 +1531,218 @@ async fn run_anthropic(
                 None,
             ));
         }
+
         let mut payload = json!({
             "model": cfg.model,
             "max_tokens": 2048,
             "system": system_prompt,
             "messages": messages,
-            "temperature": cfg.temperature
+            "temperature": cfg.temperature,
+            "stream": true
         });
         if !ant_tools.is_empty() {
             payload["tools"] = Value::Array(ant_tools.clone());
         }
-        let resp = client
+
+        let mut streamed_ok = false;
+        let mut block_acc: BTreeMap<usize, (String, String, String, String)> = BTreeMap::new();
+        let mut visible_acc = String::new();
+        let mut thought_acc = String::new();
+
+        if let Ok(mut resp) = client
             .post(format!("{}/messages", base))
             .header("x-api-key", &key)
             .header("anthropic-version", "2023-06-01")
             .json(&payload)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
-        if !resp.status().is_success() {
-            return Err(format!("Anthropic HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
-        }
-        let data: Value = resp.json().await.map_err(|e| e.to_string())?;
-        if let Some(u) = data.get("usage") {
-            prompt_tokens = u.get("input_tokens").and_then(|v| v.as_u64()).or(prompt_tokens);
-            output_tokens = u.get("output_tokens").and_then(|v| v.as_u64()).or(output_tokens);
-        }
-        let blocks = data["content"].as_array().cloned().unwrap_or_default();
-        messages.push(json!({"role": "assistant", "content": blocks}));
+        {
+            if resp.status().is_success() {
+                let is_sse = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|ct| ct.to_ascii_lowercase().contains("text/event-stream"))
+                    .unwrap_or(false);
 
-        for b in &blocks {
-            if b["type"] == "thinking" {
-                if let Some(t) = b.get("thinking").and_then(|v| v.as_str()) {
-                    emit_thought(on_status, t, "anthropic", &mut had_native_thinking).await;
+                if is_sse {
+                    let mut byte_buf = Vec::new();
+                    let mut splitter = StreamThinkSplitter::new();
+                    let mut saw_sse_event = false;
+
+                    'ant_sse: while let Ok(Some(chunk)) = resp.chunk().await {
+                        if abort_actions.load(Ordering::SeqCst) {
+                            return Ok(aborted_result(
+                                "Stopped the current task.",
+                                had_tool_error,
+                                had_user_denial,
+                                false,
+                                tool_events,
+                                failed_tools,
+                                had_native_thinking,
+                                prompt_tokens,
+                                output_tokens,
+                                None,
+                            ));
+                        }
+                        for line in consume_sse_lines(&mut byte_buf, &chunk) {
+                            let Some(data_str) = line.strip_prefix("data:").map(|s| s.trim()) else {
+                                continue;
+                            };
+                            let Ok(ev) = serde_json::from_str::<Value>(data_str) else {
+                                continue;
+                            };
+                            saw_sse_event = true;
+                            match ev["type"].as_str().unwrap_or("") {
+                                "message_start" => {
+                                    prompt_tokens = ev.pointer("/message/usage/input_tokens").and_then(|v| v.as_u64()).or(prompt_tokens);
+                                }
+                                "message_delta" => {
+                                    output_tokens = ev.pointer("/usage/output_tokens").and_then(|v| v.as_u64()).or(output_tokens);
+                                }
+                                "message_stop" => {
+                                    streamed_ok = true;
+                                    break 'ant_sse;
+                                }
+                                "content_block_start" => {
+                                    let idx = ev["index"].as_u64().unwrap_or(0) as usize;
+                                    let b = &ev["content_block"];
+                                    let btype = b["type"].as_str().unwrap_or("text").to_string();
+                                    let id = b["id"].as_str().unwrap_or("").to_string();
+                                    let name_or_txt = b["name"].as_str().unwrap_or("").to_string();
+                                    block_acc.insert(idx, (btype, id, name_or_txt, String::new()));
+                                }
+                                "content_block_delta" => {
+                                    let idx = ev["index"].as_u64().unwrap_or(0) as usize;
+                                    let d = &ev["delta"];
+                                    let dtype = d["type"].as_str().unwrap_or("");
+                                    let entry = block_acc.entry(idx).or_insert_with(|| ("text".to_string(), String::new(), String::new(), String::new()));
+                                    if dtype == "text_delta" {
+                                        if let Some(t) = d["text"].as_str() {
+                                            entry.2.push_str(t);
+                                            let (td, vd) = splitter.push(t);
+                                            if !td.is_empty() {
+                                                thought_acc.push_str(&td);
+                                            }
+                                            if !vd.is_empty() {
+                                                visible_acc.push_str(&vd);
+                                                emit_reply_chunk(on_status, &visible_acc, guardrails_cfg).await;
+                                            }
+                                        }
+                                    } else if dtype == "thinking_delta" {
+                                        if let Some(t) = d["thinking"].as_str() {
+                                            entry.2.push_str(t);
+                                            thought_acc.push_str(t);
+                                        }
+                                    } else if dtype == "input_json_delta" {
+                                        if let Some(p) = d["partial_json"].as_str() {
+                                            entry.3.push_str(p);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    let (td_tail, vd_tail) = splitter.finish();
+                    if !td_tail.is_empty() {
+                        thought_acc.push_str(&td_tail);
+                    }
+                    if !vd_tail.is_empty() {
+                        visible_acc.push_str(&vd_tail);
+                        emit_reply_chunk(on_status, &visible_acc, guardrails_cfg).await;
+                    }
+                    if saw_sse_event {
+                        streamed_ok = true;
+                    }
                 }
             }
         }
 
-        let tool_uses: Vec<Value> = blocks
-            .iter()
-            .filter(|b| b["type"] == "tool_use")
-            .cloned()
-            .collect();
-        if tool_uses.is_empty() {
-            let text: Vec<String> = blocks
+        if abort_actions.load(Ordering::SeqCst) {
+            return Ok(aborted_result(
+                "Stopped the current task.",
+                had_tool_error,
+                had_user_denial,
+                false,
+                tool_events,
+                failed_tools,
+                had_native_thinking,
+                prompt_tokens,
+                output_tokens,
+                None,
+            ));
+        }
+
+        let (blocks, clean_reply) = if streamed_ok {
+            if !thought_acc.trim().is_empty() {
+                emit_thought(on_status, &thought_acc, "anthropic", &mut had_native_thinking).await;
+            }
+            let built: Vec<Value> = block_acc
+                .into_values()
+                .map(|(btype, id, name_or_txt, raw_json)| match btype.as_str() {
+                    "tool_use" => {
+                        let input: Value = serde_json::from_str(&raw_json).unwrap_or_else(|_| json!({}));
+                        json!({"type": "tool_use", "id": id, "name": name_or_txt, "input": input})
+                    }
+                    "thinking" => json!({"type": "thinking", "thinking": name_or_txt}),
+                    _ => json!({"type": "text", "text": name_or_txt}),
+                })
+                .collect();
+            (built, visible_acc.trim().to_string())
+        } else {
+            payload["stream"] = json!(false);
+            let resp = client
+                .post(format!("{}/messages", base))
+                .header("x-api-key", &key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("Anthropic HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+            }
+            let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if let Some(u) = data.get("usage") {
+                prompt_tokens = u.get("input_tokens").and_then(|v| v.as_u64()).or(prompt_tokens);
+                output_tokens = u.get("output_tokens").and_then(|v| v.as_u64()).or(output_tokens);
+            }
+            let blks = data["content"].as_array().cloned().unwrap_or_default();
+            for b in &blks {
+                if b["type"] == "thinking" {
+                    if let Some(t) = b.get("thinking").and_then(|v| v.as_str()) {
+                        emit_thought(on_status, t, "anthropic", &mut had_native_thinking).await;
+                    }
+                }
+            }
+            let raw_joined: String = blks
                 .iter()
                 .filter(|b| b["type"] == "text")
                 .filter_map(|b| b["text"].as_str().map(|s| s.to_string()))
-                .collect();
-            let raw_joined = text.join("\n");
-            let (tagged_thought, clean_reply) = split_think_tags(&raw_joined);
+                .collect::<Vec<_>>()
+                .join("\n");
+            let (tagged_thought, clean) = split_think_tags(&raw_joined);
             if let Some(t) = tagged_thought {
                 emit_thought(on_status, &t, "anthropic-guided", &mut had_native_thinking).await;
             }
+            (blks, clean)
+        };
+
+        messages.push(json!({"role": "assistant", "content": blocks}));
+
+        let tool_uses: Vec<(String, String, Value)> = blocks
+            .iter()
+            .filter(|b| b["type"] == "tool_use")
+            .map(|tu| {
+                let id = tu["id"].as_str().unwrap_or("").to_string();
+                let name = tu["name"].as_str().unwrap_or("").to_string();
+                let args = tu.get("input").cloned().unwrap_or_else(|| json!({}));
+                (id, name, args)
+            })
+            .collect();
+
+        if tool_uses.is_empty() {
             return Ok(AgentTurnResult {
                 reply: clean_reply,
                 had_tool_error,
@@ -931,96 +1758,53 @@ async fn run_anthropic(
             });
         }
 
-        let mut results = Vec::new();
-        for tu in tool_uses {
-            if abort_actions.load(Ordering::SeqCst) {
-                return Ok(aborted_result(
-                    "Stopped the current task.",
-                    had_tool_error,
-                    had_user_denial,
-                    false,
-                    tool_events,
-                    failed_tools,
-                    had_native_thinking,
-                    prompt_tokens,
-                    output_tokens,
-                    None,
-                ));
-            }
-            let name = tu["name"].as_str().unwrap_or("").to_string();
-            let args = tu.get("input").cloned().unwrap_or_else(|| json!({}));
-            let args_str = args.to_string();
-            on_status("tool_call".to_string(), json!({"name": name})).await;
-            let result = exec_tool(name.clone(), args).await;
-            let (is_err, is_denied, summary) = classify_tool_outcome(&name, &result);
-            if is_err {
-                had_tool_error = true;
-                failed_tools.push(summary.clone());
-            }
-            if is_denied {
-                had_user_denial = true;
-                failed_tools.push(summary.clone());
-            }
-            tool_events.push(summary.clone());
-            on_status(
-                "tool_result".to_string(),
-                json!({"name": name, "ok": !is_err && !is_denied, "denied": is_denied, "summary": summary}),
-            )
-            .await;
-            if abort_actions.load(Ordering::SeqCst) {
-                return Ok(aborted_result(
-                    "Stopped the current task.",
-                    had_tool_error,
-                    had_user_denial,
-                    false,
-                    tool_events,
-                    failed_tools,
-                    had_native_thinking,
-                    prompt_tokens,
-                    output_tokens,
-                    None,
-                ));
-            }
-            if let Some(loop_msg) = breaker.record(&name, &args_str, is_err) {
-                return Ok(aborted_result(
-                    &loop_msg,
-                    had_tool_error,
-                    had_user_denial,
-                    true,
-                    tool_events,
-                    failed_tools,
-                    had_native_thinking,
-                    prompt_tokens,
-                    output_tokens,
-                    None,
-                ));
-            }
-            let wrapped = guardrails::wrap_untrusted_tool_output(
-                &name,
-                &result,
-                guardrails_cfg.block_prompt_injection,
-            );
-            results.push(json!({
-                "type": "tool_result",
-                "tool_use_id": tu["id"],
-                "content": wrapped
-            }));
-        }
-        messages.push(json!({"role": "user", "content": results}));
+        let results = match execute_tool_batch(
+            tool_uses,
+            exec_tool,
+            perms,
+            guardrails_cfg,
+            &abort_actions,
+            &mut breaker,
+            &mut had_tool_error,
+            &mut had_user_denial,
+            &mut tool_events,
+            &mut failed_tools,
+            had_native_thinking,
+            prompt_tokens,
+            output_tokens,
+            None,
+            on_status,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(early) => return Ok(early),
+        };
+
+        let ant_results: Vec<Value> = results
+            .into_iter()
+            .map(|(id, _name, wrapped)| {
+                json!({
+                    "type": "tool_result",
+                    "tool_use_id": id,
+                    "content": wrapped
+                })
+            })
+            .collect();
+        messages.push(json!({"role": "user", "content": ant_results}));
     }
-    Ok(AgentTurnResult {
-        reply: "Reached maximum tool steps.".to_string(),
+    Ok(aborted_result(
+        "Reached maximum tool steps.",
         had_tool_error,
         had_user_denial,
-        hit_max_steps: true,
+        true,
         tool_events,
         failed_tools,
         had_native_thinking,
-        elapsed_ms: 0,
         prompt_tokens,
         output_tokens,
-        thoughts_tokens: None,
-    })
+        None,
+    ))
 }
 
 pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Result<String, String> {
