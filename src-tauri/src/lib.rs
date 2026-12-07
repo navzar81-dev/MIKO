@@ -204,7 +204,7 @@ fn build_system_prompt(
     };
 
     let prompt = format!(
-        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Conversational Guardrails\n{}\n\n## Active Dashboard Permissions (Live & Strictly Enforced)\n{}\n\n## Learned Lessons (Apply These)\n{}\n\n## Active Desktop Context\n{}\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context above) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Mouse/Keyboard Fallback:** Use `see_screen` (passing its screen size into `mouse_click`) and `mouse_scroll` when UIA cannot see custom elements.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}{}\n",
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts.\n\n## Conversational Guardrails\n{}\n\n## Active Dashboard Permissions (Live & Strictly Enforced)\n{}\n\n## Learned Lessons (Apply These)\n{}\n\n## Active Desktop Context\n{}\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context above) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Persistent Memory\n{}\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
@@ -2132,5 +2132,71 @@ mod tests {
         assert_eq!(clean["properties"]["mode"]["enum"][0], "fast");
         assert_eq!(clean["properties"]["tags"]["items"]["type"], "string");
         assert_eq!(clean["required"], json!(["libraryName"]));
+    }
+
+    #[test]
+    fn test_ocr_fuzzy_matching() {
+        assert_eq!(
+            hands::score_ocr_match("AI History Timewheel Three.js Prototype", "AI History Timewheel Three.js Prototype"),
+            100
+        );
+        // Word-spacing difference ("time wheel" vs "Timewheel")
+        let s_space = hands::score_ocr_match("AI History Timewheel Three.js Prototype", "AI history time wheel");
+        assert!(s_space >= 80, "expected >= 80 for spaceless match, got {}", s_space);
+        // Truncated sidebar label
+        let s_trunc = hands::score_ocr_match("AI History Timewheel...", "AI History Timewheel Three.js Prototype");
+        assert!(s_trunc >= 75, "expected >= 75 for truncated match, got {}", s_trunc);
+        // Unrelated text
+        assert_eq!(hands::score_ocr_match("Customizations and Plugins", "AI history time wheel"), 0);
+    }
+
+    #[test]
+    fn test_grounding_norm1000_mapping() {
+        // Gemini's native [y, x] point in 0..1000 from the real Antigravity incident (#394)
+        let b1 = tools::parse_normalized_grounding(
+            "```json\n[{\"point\": [508, 128], \"label\": \"AI history time wheel conversation\"}]\n```",
+        )
+        .unwrap();
+        let (_, _, _, _, cx, cy) = tools::map_norm1000_to_rect(&b1, 0, 0, 2256, 1504);
+        assert_eq!(cx, 289);
+        assert_eq!(cy, 764);
+
+        // Stage-2 crop box_2d mapped back into full screen coordinates
+        let b2 = tools::parse_normalized_grounding(
+            r#"{"found": true, "box_2d": [200, 100, 400, 500], "label": "Sidebar row"}"#,
+        )
+        .unwrap();
+        let (x1, y1, x2, y2, c2x, c2y) = tools::map_norm1000_to_rect(&b2, 50, 500, 601, 601);
+        assert_eq!((x1, y1, x2, y2, c2x, c2y), (110, 620, 350, 740, 230, 680));
+
+        // Missing element error
+        let not_found = tools::parse_normalized_grounding(r#"{"found": false, "reason": "scrolled off screen"}"#);
+        assert!(not_found.is_err());
+    }
+
+    #[test]
+    fn test_click_text_and_ocr_policies() {
+        let mut p = config::PermissionsConfig::default();
+        assert_eq!(tools::resolve_policy("find_text_on_screen", &p), "allow");
+        assert_eq!(tools::resolve_policy("locate_on_screen", &p), "allow");
+        assert_eq!(tools::resolve_policy("click_text", &p), "ask");
+
+        p.tool_policies.insert("mouse_click".to_string(), "block".to_string());
+        assert_eq!(tools::resolve_policy("click_text", &p), "block");
+
+        let d_ocr = tools::describe_tool_action("click_text", &json!({"text": "AI History Timewheel", "region": "left"}));
+        assert_eq!(d_ocr.risk, "moderate");
+        assert_eq!(d_ocr.title, "Click Text on Screen");
+    }
+
+    #[test]
+    fn test_frame_diff_percent() {
+        let a = vec![100u8; 100];
+        let mut b = a.clone();
+        assert_eq!(hands::frame_diff_percent(&a, &b), 0.0);
+        for item in b.iter_mut().take(10) {
+            *item = 200;
+        }
+        assert!((hands::frame_diff_percent(&a, &b) - 10.0).abs() < 0.01);
     }
 }

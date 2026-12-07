@@ -5,6 +5,16 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-06
+
+### Added
+- **Native Offline Windows OCR Clicking (`click_text`, `find_text_on_screen` in `hands.rs`, `tools.rs`)**: Uses built-in `Windows.Media.Ocr.OcrEngine` to locate exact pixel bounding boxes and click labeled UI items (Antigravity/VS Code sidebars, menus, links, Electron lists) with exact, substring, spaceless (`"time wheel"` ↔ `"Timewheel"`), and truncated-label fuzzy matching.
+- **2-Stage Calibrated Vision Grounding (`locate_on_screen` in `tools.rs`)**: Parses Gemini/vision `0..1000` normalized `box_2d: [ymin, xmin, ymax, xmax]` and `point: [y, x]` outputs directly in Rust, eliminating `[y, x]` axis swaps and `1280px` vs native-resolution scaling bugs, with automatic Stage-2 1:1 high-res crop refinement for dense UIs.
+- **Pre/Post-Click Verification & Debug Crosshair (`hands.rs`, `guardrails.rs`)**: Runs UIA `AutomationElement::FromPoint` hit-testing before clicking, computes a 250ms post-click before/after thumbnail diff (`frame_diff_percent`) with warnings if the screen barely changed (`< 0.3%`), saves `%USERPROFILE%\.miko-rust\last_click_debug.jpg`, and strengthens Action Truthfulness guardrails.
+
+### Fixed
+- **Per-Monitor-V2 DPI Awareness & Non-MIKO Window Resolution (`hands.rs`)**: Sets `SetProcessDpiAwarenessContext(-4)` inside `WarmUiaWorker` and fallback UIA scripts so UIA rectangles match physical pixels (e.g. `2256×1504` at 150% DPI), automatically skips MIKO's own PID when `window_title` is omitted, expands Electron UIA control types (`TreeItem`, `DataItem`, `Document`, `Text`, `Custom`), and splits `mouse_click` into `MOVE` → `30ms` hover settle → `DOWN/UP`.
+
 ## [1.3.0] - 2026-12-05
 
 ### Added

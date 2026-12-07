@@ -228,8 +228,216 @@ pub fn media_control(action: &str) -> Result<String, String> {
     Ok(format!("Executed media action '{}'.", action))
 }
 
-/// Moves mouse to `(x, y)` (on `screen_w x screen_h`, or primary screen metrics if `<= 0`) and clicks.
-pub fn mouse_click(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -> Result<String, String> {
+fn foreground_hwnd_val() -> isize {
+    unsafe { GetForegroundWindow() as isize }
+}
+
+fn non_miko_foreground_hwnd() -> isize {
+    let self_pid = std::process::id();
+    let (fg_pid, fg_title) = foreground_pid_and_title();
+    let fg = foreground_hwnd_val();
+    if fg != 0 && fg_pid != self_pid && !fg_title.is_empty() {
+        return fg;
+    }
+    list_windows()
+        .into_iter()
+        .find(|w| w.pid != self_pid && !w.title.trim().is_empty())
+        .map(|w| w.hwnd)
+        .unwrap_or(fg)
+}
+
+#[derive(Debug, Clone)]
+pub struct OcrLine {
+    pub text: String,
+    pub x1: i32,
+    pub y1: i32,
+    pub x2: i32,
+    pub y2: i32,
+    pub cx: i32,
+    pub cy: i32,
+}
+
+fn normalize_ocr_parts(raw: &str) -> (String, String) {
+    let mut spaced = String::with_capacity(raw.len());
+    let mut flat = String::with_capacity(raw.len());
+    let mut last_space = true;
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                spaced.push(lc);
+                flat.push(lc);
+            }
+            last_space = false;
+        } else if !last_space {
+            spaced.push(' ');
+            last_space = true;
+        }
+    }
+    (spaced.trim().to_string(), flat)
+}
+
+/// Scores how well an OCR line matches a user's target text (`0..=100`, where `>= 55` is a plausible match).
+pub fn score_ocr_match(line_text: &str, query: &str) -> u32 {
+    let (norm_line, flat_line) = normalize_ocr_parts(line_text);
+    let (norm_query, flat_query) = normalize_ocr_parts(query);
+    if norm_line.is_empty() || norm_query.is_empty() {
+        return 0;
+    }
+    if norm_line == norm_query || (!flat_query.is_empty() && flat_line == flat_query) {
+        return 100;
+    }
+    if norm_line.contains(&norm_query) {
+        return 92;
+    }
+    if flat_query.len() >= 4 && flat_line.contains(&flat_query) {
+        return 88;
+    }
+    if norm_line.len() >= 6
+        && (norm_query.contains(&norm_line)
+            || (flat_line.len() >= 6 && flat_query.contains(&flat_line)))
+    {
+        return 82;
+    }
+
+    let query_tokens: Vec<&str> = norm_query
+        .split_whitespace()
+        .filter(|t| t.len() >= 2)
+        .collect();
+    if query_tokens.is_empty() {
+        return 0;
+    }
+    let line_tokens: Vec<&str> = norm_line.split_whitespace().collect();
+    let mut matched = 0usize;
+    for qt in &query_tokens {
+        let hit = norm_line.contains(qt)
+            || (qt.len() >= 4
+                && line_tokens
+                    .iter()
+                    .any(|lt| lt.starts_with(qt) || qt.starts_with(lt)));
+        if hit {
+            matched += 1;
+        }
+    }
+    let ratio = matched as f64 / query_tokens.len() as f64;
+    if ratio >= 0.5 {
+        (50.0 + ratio * 30.0).round() as u32
+    } else {
+        0
+    }
+}
+
+/// Captures the primary monitor at full native physical resolution alongside its virtual-desktop origin `(mon_x, mon_y)`.
+pub fn capture_primary_rgb() -> Result<(image::RgbImage, i32, i32, u32, u32), String> {
+    let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
+    let mon = monitors
+        .iter()
+        .find(|m| m.is_primary())
+        .or_else(|| monitors.first())
+        .ok_or_else(|| "No monitor found".to_string())?;
+    let mon_x = mon.x();
+    let mon_y = mon.y();
+    let rgba = mon.capture_image().map_err(|e| e.to_string())?;
+    let w = rgba.width();
+    let h = rgba.height();
+    let rgb = image::DynamicImage::ImageRgba8(rgba).to_rgb8();
+    Ok((rgb, mon_x, mon_y, w, h))
+}
+
+fn downsampled_luma_thumb(img: &image::RgbImage) -> Vec<u8> {
+    let resized = image::imageops::resize(img, 128, 85, image::imageops::FilterType::Nearest);
+    resized
+        .pixels()
+        .map(|p| {
+            let r = p[0] as u32;
+            let g = p[1] as u32;
+            let b = p[2] as u32;
+            ((r * 77 + g * 150 + b * 29) >> 8) as u8
+        })
+        .collect()
+}
+
+/// Computes the percentage (`0.0..=100.0`) of thumbnail luma samples that changed by more than a threshold.
+pub fn frame_diff_percent(before: &[u8], after: &[u8]) -> f32 {
+    let n = before.len().min(after.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let changed = before
+        .iter()
+        .zip(after.iter())
+        .filter(|(&a, &b)| a.abs_diff(b) > 18)
+        .count();
+    (changed as f32 * 100.0) / (n as f32)
+}
+
+fn draw_debug_crosshair(img: &mut image::RgbImage, cx: i32, cy: i32) {
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    let red = image::Rgb([235, 55, 55]);
+    for d in -22..=22 {
+        let px = cx + d;
+        if px >= 0 && px < w {
+            for dy in -1..=1 {
+                let py = cy + dy;
+                if py >= 0 && py < h {
+                    img.put_pixel(px as u32, py as u32, red);
+                }
+            }
+        }
+        let py = cy + d;
+        if py >= 0 && py < h {
+            for dx in -1..=1 {
+                let px = cx + dx;
+                if px >= 0 && px < w {
+                    img.put_pixel(px as u32, py as u32, red);
+                }
+            }
+        }
+    }
+    for d in -14..=14 {
+        for &(px, py) in &[
+            (cx + d, cy - 14),
+            (cx + d, cy + 14),
+            (cx - 14, cy + d),
+            (cx + 14, cy + d),
+        ] {
+            if px >= 0 && px < w && py >= 0 && py < h {
+                img.put_pixel(px as u32, py as u32, red);
+            }
+        }
+    }
+}
+
+fn save_click_debug_snapshot(img: &image::RgbImage, x: i32, y: i32, mon_x: i32, mon_y: i32) {
+    let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(home).join(".miko-rust");
+    let _ = fs::create_dir_all(&dir);
+    let out_path = dir.join("last_click_debug.jpg");
+
+    let orig_w = img.width().max(1);
+    let orig_h = img.height().max(1);
+    let rx = (x - mon_x).clamp(0, orig_w as i32 - 1);
+    let ry = (y - mon_y).clamp(0, orig_h as i32 - 1);
+
+    let (mut canvas, scale) = if orig_w > 1280 {
+        let ratio = 1280.0 / orig_w as f32;
+        let new_h = (orig_h as f32 * ratio).round().max(1.0) as u32;
+        (
+            image::imageops::resize(img, 1280, new_h, image::imageops::FilterType::Triangle),
+            ratio,
+        )
+    } else {
+        (img.clone(), 1.0f32)
+    };
+    let dx = (rx as f32 * scale).round() as i32;
+    let dy = (ry as f32 * scale).round() as i32;
+    draw_debug_crosshair(&mut canvas, dx, dy);
+    let _ = image::DynamicImage::ImageRgb8(canvas).save_with_format(out_path, image::ImageFormat::Jpeg);
+}
+
+fn mouse_click_raw(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -> Result<(), String> {
     let (sw, sh) = unsafe {
         let w = if screen_w > 0 { screen_w } else { GetSystemMetrics(SM_CXSCREEN) };
         let h = if screen_h > 0 { screen_h } else { GetSystemMetrics(SM_CYSCREEN) };
@@ -255,26 +463,150 @@ pub fn mouse_click(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -
         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
     };
 
+    // Move cursor first and let Electron/Chromium/native UI hover hit-testing settle before clicking.
+    send_inputs(&[mouse_input(nx, ny, 0, move_flags)])?;
+    std::thread::sleep(Duration::from_millis(30));
+
     let btn = button.trim().to_ascii_lowercase();
-    let mut seq = vec![mouse_input(nx, ny, 0, move_flags)];
     match btn.as_str() {
         "right" => {
-            seq.push(mouse_input(nx, ny, 0, MOUSEEVENTF_RIGHTDOWN));
-            seq.push(mouse_input(nx, ny, 0, MOUSEEVENTF_RIGHTUP));
+            send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_RIGHTDOWN)])?;
+            std::thread::sleep(Duration::from_millis(20));
+            send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_RIGHTUP)])?;
         }
         "double" => {
-            seq.push(mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTDOWN));
-            seq.push(mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP));
-            seq.push(mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTDOWN));
-            seq.push(mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP));
+            send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTDOWN)])?;
+            std::thread::sleep(Duration::from_millis(20));
+            send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP)])?;
+            std::thread::sleep(Duration::from_millis(45));
+            send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTDOWN)])?;
+            std::thread::sleep(Duration::from_millis(20));
+            send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP)])?;
         }
         _ => {
-            seq.push(mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTDOWN));
-            seq.push(mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP));
+            send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTDOWN)])?;
+            std::thread::sleep(Duration::from_millis(20));
+            send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP)])?;
         }
     }
-    send_inputs(&seq)?;
-    Ok(format!("Clicked ({}, {}) [{}].", x, y, if btn.is_empty() { "left" } else { &btn }))
+    Ok(())
+}
+
+/// Inspects the UI Automation element located at physical screen point `(x, y)`.
+pub fn hit_test_point(x: i32, y: i32) -> Option<(String, String, String)> {
+    let raw = run_warm_uia(json!({
+        "op": "hit_test",
+        "x": x,
+        "y": y
+    }))
+    .ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let win = val["window"].as_str().unwrap_or("").trim().to_string();
+    let tp = val["type"].as_str().unwrap_or("").trim().to_string();
+    let name = val["name"].as_str().unwrap_or("").trim().to_string();
+    Some((win, tp, name))
+}
+
+fn mouse_click_with_context(
+    x: i32,
+    y: i32,
+    button: &str,
+    screen_w: i32,
+    screen_h: i32,
+    pre_captured: Option<&(image::RgbImage, i32, i32, u32, u32)>,
+    label_hint: Option<&str>,
+) -> Result<String, String> {
+    let owned_before = if pre_captured.is_none() {
+        capture_primary_rgb().ok()
+    } else {
+        None
+    };
+    let before_ref = pre_captured.or(owned_before.as_ref());
+
+    let (phys_x, phys_y) = if let Some((_rgb, mx, my, mw, mh)) = before_ref {
+        if screen_w > 0 && screen_h > 0 && mw > &0 && mh > &0 {
+            let px = mx + ((x as f64 / screen_w as f64) * (*mw as f64)).round() as i32;
+            let py = my + ((y as f64 / screen_h as f64) * (*mh as f64)).round() as i32;
+            (px, py)
+        } else {
+            (x, y)
+        }
+    } else {
+        (x, y)
+    };
+
+    if let Some((rgb, mx, my, _, _)) = before_ref {
+        save_click_debug_snapshot(rgb, phys_x, phys_y, *mx, *my);
+    }
+    let before_thumb = before_ref.map(|(rgb, _, _, _, _)| downsampled_luma_thumb(rgb));
+    let hit = hit_test_point(phys_x, phys_y);
+
+    mouse_click_raw(x, y, button, screen_w, screen_h)?;
+
+    std::thread::sleep(Duration::from_millis(250));
+    let diff_pct = if let Some(ref b_thumb) = before_thumb {
+        capture_primary_rgb()
+            .ok()
+            .map(|(after_rgb, _, _, _, _)| {
+                let a_thumb = downsampled_luma_thumb(&after_rgb);
+                frame_diff_percent(b_thumb, &a_thumb)
+            })
+    } else {
+        None
+    };
+
+    let (_, fg_title) = foreground_pid_and_title();
+    let btn_label = if button.trim().is_empty() {
+        "left"
+    } else {
+        button.trim()
+    };
+    let mut parts = vec![format!("Clicked ({}, {}) [{}]", phys_x, phys_y, btn_label)];
+
+    if let Some((win, tp, name)) = hit {
+        let mut desc = String::new();
+        if !tp.is_empty() {
+            desc.push_str(&tp);
+        }
+        if !name.is_empty() {
+            if !desc.is_empty() {
+                desc.push(' ');
+            }
+            desc.push_str(&format!("\"{}\"", name));
+        } else if let Some(hint) = label_hint {
+            if !desc.is_empty() {
+                desc.push(' ');
+            }
+            desc.push_str(&format!("(OCR: \"{}\")", hint));
+        }
+        if !win.is_empty() {
+            desc.push_str(&format!(" in \"{}\"", win));
+        }
+        if !desc.is_empty() {
+            parts.push(format!("[under cursor: {}]", desc));
+        }
+    } else if let Some(hint) = label_hint {
+        parts.push(format!("[OCR target: \"{}\"]", hint));
+    }
+
+    if !fg_title.is_empty() {
+        parts.push(format!("Foreground: \"{}\"", fg_title));
+    }
+    if let Some(pct) = diff_pct {
+        parts.push(format!("Screen changed: {:.1}%", pct));
+        if pct < 0.3 {
+            parts.push(format!(
+                "WARNING: Screen barely changed ({:.1}%) — click may not have activated the target; verify before claiming success",
+                pct
+            ));
+        }
+    }
+    Ok(format!("{}.", parts.join(" | ")))
+}
+
+/// Moves mouse to `(x, y)` (on `screen_w x screen_h`, or primary/virtual screen metrics if `<= 0`) and clicks with pre/post verification.
+pub fn mouse_click(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -> Result<String, String> {
+    mouse_click_with_context(x, y, button, screen_w, screen_h, None, None)
 }
 
 /// Scrolls the mouse wheel vertically (`delta` > 0 scrolls up, < 0 scrolls down).
@@ -430,22 +762,64 @@ impl WarmUiaWorker {
         let loop_script = r#"
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+try {
+  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class MikoDpi { [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value); }'
+  [void][MikoDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
+} catch {}
+Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
 $tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
 
-function Mkp-ResolveWin($target, $fgStr) {
+$script:asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Mkp-Await($WinRtTask, $ResultType) {
+  $asTask = $script:asTaskGeneric.MakeGenericMethod($ResultType)
+  $netTask = $asTask.Invoke($null, @($WinRtTask))
+  $netTask.Wait(-1) | Out-Null
+  $netTask.Result
+}
+
+$script:ocrEngine = $null
+function Mkp-GetOcrEngine {
+  if ($null -eq $script:ocrEngine) {
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
+    $null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime]
+    $script:ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  }
+  return $script:ocrEngine
+}
+
+function Mkp-ResolveWin($target, $fgStr, $skipPid) {
+  $skipVal = [int]0
+  [void][int]::TryParse("$skipPid", [ref]$skipVal)
   if ($target) {
+    $allowMiko = $target.Contains('miko')
     foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+      if ($skipVal -gt 0 -and -not $allowMiko -and $w.Current.ProcessId -eq $skipVal) { continue }
       if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($target)) { return $w }
     }
     return $null
   }
   $fgVal = [int64]0
   [void][int64]::TryParse("$fgStr", [ref]$fgVal)
-  if ($fgVal -ne 0) { return [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgVal) }
+  if ($fgVal -ne 0) {
+    try {
+      $cand = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgVal)
+      if ($null -ne $cand -and $cand.Current.Name -and ($skipVal -le 0 -or $cand.Current.ProcessId -ne $skipVal)) {
+        return $cand
+      }
+    } catch {}
+  }
+  foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+    $wn = $w.Current.Name
+    if (-not $wn -or $wn -eq 'Program Manager') { continue }
+    if ($skipVal -gt 0 -and $w.Current.ProcessId -eq $skipVal) { continue }
+    return $w
+  }
   return $null
 }
 
@@ -530,19 +904,19 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     } elseif ($op -eq 'ui_inspect') {
       $target = "$($req.target)".ToLower()
       $query = "$($req.query)".ToLower()
-      $el = Mkp-ResolveWin $target "$($req.fg_hwnd)"
+      $el = Mkp-ResolveWin $target "$($req.fg_hwnd)" "$($req.skip_pid)"
       $resp.ok = $true
       if ($null -eq $el) {
         $resp.out = 'Target window not found.'
       } else {
         $out = @("Window [PID $($el.Current.ProcessId)]: $($el.Current.Name)")
         $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','Slider')
+        $allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','Slider','TreeItem','DataItem','Document')
         $cnt = 0
         foreach ($c in $all) {
           $name = $c.Current.Name
           $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
-          $typeOk = ($tp -in $allowedTypes) -or ($query -and ($tp -in @('Text','Group')))
+          $typeOk = ($tp -in $allowedTypes) -or ($query -and ($tp -in @('Text','Group','Custom')))
           if ($name -and $typeOk) {
             if ($query -and (-not $name.ToLower().Contains($query)) -and (-not $tp.ToLower().Contains($query))) { continue }
             $r = $c.Current.BoundingRectangle
@@ -561,32 +935,49 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     } elseif ($op -eq 'ui_click') {
       $target = "$($req.target)".ToLower()
       $ctrl = "$($req.ctrl)".ToLower()
-      $el = Mkp-ResolveWin $target "$($req.fg_hwnd)"
+      $el = Mkp-ResolveWin $target "$($req.fg_hwnd)" "$($req.skip_pid)"
       $resp.ok = $true
       if ($null -eq $el) {
         $resp.out = 'NO_WIN'
       } else {
         $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $allowedTypes = @('Button','TabItem','MenuItem','Edit','Hyperlink','ListItem','CheckBox','ComboBox')
+        $primaryTypes = @('Button','TabItem','MenuItem','Edit','Hyperlink','ListItem','CheckBox','ComboBox','TreeItem','DataItem')
+        $fallbackTypes = @('Text','Group','Custom')
         $escaped = [regex]::Escape($ctrl)
         $best = $null
         $bestScore = 99
+        $bestFb = $null
+        $bestFbScore = 99
         foreach ($c in $all) {
           $n = $c.Current.Name
           if (-not $n) { continue }
           $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
-          if ($tp -notin $allowedTypes) { continue }
+          $isPrimary = ($tp -in $primaryTypes)
+          $isFb = (-not $isPrimary) -and ($tp -in $fallbackTypes)
+          if (-not $isPrimary -and -not $isFb) { continue }
           $nLow = $n.ToLower().Trim()
           $score = 99
           if ($nLow -eq $ctrl) { $score = 0 }
           elseif ($nLow -match "(^|\b)$escaped(\b|$)") { $score = 1 }
           elseif ($nLow.Contains($ctrl)) { $score = 2 }
-          if ($score -lt $bestScore) {
-            $best = $c
-            $bestScore = $score
-            if ($score -eq 0) { break }
+          if ($score -ge 99) { continue }
+          if ($isPrimary) {
+            if ($score -lt $bestScore) {
+              $best = $c
+              $bestScore = $score
+              if ($score -eq 0) { break }
+            }
+          } else {
+            $r = $c.Current.BoundingRectangle
+            if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
+              if ($score -lt $bestFbScore) {
+                $bestFb = $c
+                $bestFbScore = $score
+              }
+            }
           }
         }
+        if ($null -eq $best) { $best = $bestFb }
         $done = $false
         if ($null -ne $best) {
           $n = $best.Current.Name
@@ -615,6 +1006,73 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           }
         }
         if (-not $done) { $resp.out = 'NOT_FOUND' }
+      }
+    } elseif ($op -eq 'hit_test') {
+      $pt = New-Object System.Windows.Point([double]$req.x, [double]$req.y)
+      $hit = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+      $name = ''; $tp = ''; $pid = 0; $winTitle = ''
+      if ($null -ne $hit) {
+        $name = "$($hit.Current.Name)".Trim()
+        $tp = "$($hit.Current.ControlType.ProgrammaticName)" -replace 'ControlType\.', ''
+        $pid = [int]$hit.Current.ProcessId
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $cur = $hit
+        for ($step = 0; $step -lt 16; $step++) {
+          if ($null -eq $cur) { break }
+          $cn = "$($cur.Current.Name)".Trim()
+          if (-not $name -and $step -le 4 -and $cn) { $name = $cn }
+          $ctp = "$($cur.Current.ControlType.ProgrammaticName)"
+          if ($ctp -eq 'ControlType.Window' -and $cn) { $winTitle = $cn; break }
+          try { $cur = $walker.GetParent($cur) } catch { break }
+        }
+      }
+      $resp.ok = $true
+      $resp.out = (@{ name = $name; type = $tp; pid = $pid; window = $winTitle } | ConvertTo-Json -Compress)
+    } elseif ($op -eq 'ocr_file') {
+      $engine = Mkp-GetOcrEngine
+      if ($null -eq $engine) { throw 'Windows OCR engine is unavailable for user profile languages.' }
+      $imgPath = "$($req.path)"
+      $stream = $null
+      $bitmap = $null
+      try {
+        $file = Mkp-Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($imgPath)) ([Windows.Storage.StorageFile])
+        $stream = Mkp-Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        $decoder = Mkp-Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $bitmap = Mkp-Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $ocrRes = Mkp-Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+        $linesOut = @()
+        foreach ($ln in @($ocrRes.Lines)) {
+          $ws = @($ln.Words)
+          if ($ws.Count -eq 0) { continue }
+          $minX = 999999.0; $minY = 999999.0; $maxX = 0.0; $maxY = 0.0
+          foreach ($w in $ws) {
+            $r = $w.BoundingRect
+            if ($r.X -lt $minX) { $minX = $r.X }
+            if ($r.Y -lt $minY) { $minY = $r.Y }
+            if (($r.X + $r.Width) -gt $maxX) { $maxX = $r.X + $r.Width }
+            if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
+          }
+          $linesOut += [PSCustomObject]@{
+            text = "$($ln.Text)"
+            x1 = [int]$minX
+            y1 = [int]$minY
+            x2 = [int]$maxX
+            y2 = [int]$maxY
+            cx = [int](($minX + $maxX) / 2)
+            cy = [int](($minY + $maxY) / 2)
+          }
+        }
+        $resp.ok = $true
+        if ($linesOut.Count -eq 0) {
+          $resp.out = '[]'
+        } elseif ($linesOut.Count -eq 1) {
+          $resp.out = '[' + ($linesOut[0] | ConvertTo-Json -Compress) + ']'
+        } else {
+          $resp.out = ($linesOut | ConvertTo-Json -Compress)
+        }
+      } finally {
+        if ($null -ne $bitmap) { try { $bitmap.Dispose() } catch {} }
+        if ($null -ne $stream) { try { $stream.Dispose() } catch {} }
       }
     }
   } catch {
@@ -915,42 +1373,60 @@ fn is_youtube_music_app_open() -> Option<WindowInfo> {
     find_window_by_title("youtube music")
 }
 
-fn foreground_hwnd_val() -> isize {
-    unsafe { GetForegroundWindow() as isize }
-}
-
-/// Inspects interactive UI controls in a window (defaults to foreground if `window_title` is empty).
+/// Inspects interactive UI controls in a window (defaults to last active non-MIKO window if `window_title` is empty).
 /// When `query` is provided, filters controls whose name or type matches `query` before applying the result limit.
 pub fn ui_inspect(window_title: Option<&str>, query: Option<&str>) -> String {
     let target = window_title.unwrap_or("").trim();
     let q = query.unwrap_or("").trim();
-    let fg_hwnd = foreground_hwnd_val().to_string();
+    let fg_hwnd = non_miko_foreground_hwnd().to_string();
+    let skip_pid = std::process::id().to_string();
     let script = r#"
+try {
+  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class MikoDpi { [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value); }'
+  [void][MikoDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
+} catch {}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $target = "$env:MIKO_TARGET".ToLower()
 $query = "$env:MIKO_QUERY".ToLower()
+$skipVal = [int]0
+[void][int]::TryParse("$env:MIKO_SKIP_PID", [ref]$skipVal)
 $el = $null
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
 if ($target) {
-  $root = [System.Windows.Automation.AutomationElement]::RootElement
-  $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+  $allowMiko = $target.Contains('miko')
   foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+    if ($skipVal -gt 0 -and -not $allowMiko -and $w.Current.ProcessId -eq $skipVal) { continue }
     if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($target)) { $el = $w; break }
   }
 } else {
   $fgVal = [int64]0
   [void][int64]::TryParse("$env:MIKO_FG_HWND", [ref]$fgVal)
-  if ($fgVal -ne 0) { $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgVal) }
+  if ($fgVal -ne 0) {
+    try {
+      $cand = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgVal)
+      if ($null -ne $cand -and $cand.Current.Name -and ($skipVal -le 0 -or $cand.Current.ProcessId -ne $skipVal)) { $el = $cand }
+    } catch {}
+  }
+  if ($null -eq $el) {
+    foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+      $wn = $w.Current.Name
+      if (-not $wn -or $wn -eq 'Program Manager') { continue }
+      if ($skipVal -gt 0 -and $w.Current.ProcessId -eq $skipVal) { continue }
+      $el = $w; break
+    }
+  }
 }
 if ($null -eq $el) { 'Target window not found.'; exit 0 }
 $out = @("Window [PID $($el.Current.ProcessId)]: $($el.Current.Name)")
 $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-$allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','Slider')
+$allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','Slider','TreeItem','DataItem','Document')
 $cnt = 0
 foreach ($c in $all) {
   $name = $c.Current.Name
   $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
-  $typeOk = ($tp -in $allowedTypes) -or ($query -and ($tp -in @('Text','Group')))
+  $typeOk = ($tp -in $allowedTypes) -or ($query -and ($tp -in @('Text','Group','Custom')))
   if ($name -and $typeOk) {
     if ($query -and (-not $name.ToLower().Contains($query)) -and (-not $tp.ToLower().Contains($query))) { continue }
     $r = $c.Current.BoundingRectangle
@@ -970,18 +1446,24 @@ $out -join "`n"
         "op": "ui_inspect",
         "target": target,
         "query": q,
-        "fg_hwnd": fg_hwnd
+        "fg_hwnd": fg_hwnd,
+        "skip_pid": skip_pid
     })) {
         return out;
     }
     run_ps_hidden_with_env(
         script,
-        &[("MIKO_TARGET", target), ("MIKO_QUERY", q), ("MIKO_FG_HWND", &fg_hwnd)],
+        &[
+            ("MIKO_TARGET", target),
+            ("MIKO_QUERY", q),
+            ("MIKO_FG_HWND", &fg_hwnd),
+            ("MIKO_SKIP_PID", &skip_pid),
+        ],
     )
     .unwrap_or_else(|e| format!("UI inspection failed: {}", e))
 }
 
-/// Clicks or invokes a named control inside the specified (or foreground) window via Windows UI Automation.
+/// Clicks or invokes a named control inside the specified (or last active non-MIKO) window via Windows UI Automation.
 pub fn ui_click(window_title: Option<&str>, control_name: &str) -> Result<String, String> {
     if let Some(wt) = window_title.filter(|s| !s.trim().is_empty()) {
         let _ = focus_window(wt);
@@ -992,46 +1474,85 @@ pub fn ui_click(window_title: Option<&str>, control_name: &str) -> Result<String
     if ctrl.is_empty() {
         return Err("Provide a non-empty control_name.".to_string());
     }
-    let fg_hwnd = foreground_hwnd_val().to_string();
+    let fg_hwnd = non_miko_foreground_hwnd().to_string();
+    let skip_pid = std::process::id().to_string();
     let script = r#"
+try {
+  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class MikoDpi { [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value); }'
+  [void][MikoDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
+} catch {}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $target = "$env:MIKO_TARGET".ToLower()
 $ctrl = "$env:MIKO_CTRL".ToLower()
+$skipVal = [int]0
+[void][int]::TryParse("$env:MIKO_SKIP_PID", [ref]$skipVal)
 $el = $null
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
 if ($target) {
-  $root = [System.Windows.Automation.AutomationElement]::RootElement
-  $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+  $allowMiko = $target.Contains('miko')
   foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+    if ($skipVal -gt 0 -and -not $allowMiko -and $w.Current.ProcessId -eq $skipVal) { continue }
     if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($target)) { $el = $w; break }
   }
 } else {
   $fgVal = [int64]0
   [void][int64]::TryParse("$env:MIKO_FG_HWND", [ref]$fgVal)
-  if ($fgVal -ne 0) { $el = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgVal) }
+  if ($fgVal -ne 0) {
+    try {
+      $cand = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgVal)
+      if ($null -ne $cand -and $cand.Current.Name -and ($skipVal -le 0 -or $cand.Current.ProcessId -ne $skipVal)) { $el = $cand }
+    } catch {}
+  }
+  if ($null -eq $el) {
+    foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+      $wn = $w.Current.Name
+      if (-not $wn -or $wn -eq 'Program Manager') { continue }
+      if ($skipVal -gt 0 -and $w.Current.ProcessId -eq $skipVal) { continue }
+      $el = $w; break
+    }
+  }
 }
 if ($null -eq $el) { Write-Output 'NO_WIN'; exit 0 }
 $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-$allowedTypes = @('Button','TabItem','MenuItem','Edit','Hyperlink','ListItem','CheckBox','ComboBox')
+$primaryTypes = @('Button','TabItem','MenuItem','Edit','Hyperlink','ListItem','CheckBox','ComboBox','TreeItem','DataItem')
+$fallbackTypes = @('Text','Group','Custom')
 $escaped = [regex]::Escape($ctrl)
 $best = $null
 $bestScore = 99
+$bestFb = $null
+$bestFbScore = 99
 foreach ($c in $all) {
   $n = $c.Current.Name
   if (-not $n) { continue }
   $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
-  if ($tp -notin $allowedTypes) { continue }
+  $isPrimary = ($tp -in $primaryTypes)
+  $isFb = (-not $isPrimary) -and ($tp -in $fallbackTypes)
+  if (-not $isPrimary -and -not $isFb) { continue }
   $nLow = $n.ToLower().Trim()
   $score = 99
   if ($nLow -eq $ctrl) { $score = 0 }
   elseif ($nLow -match "(^|\b)$escaped(\b|$)") { $score = 1 }
   elseif ($nLow.Contains($ctrl)) { $score = 2 }
-  if ($score -lt $bestScore) {
-    $best = $c
-    $bestScore = $score
-    if ($score -eq 0) { break }
+  if ($score -ge 99) { continue }
+  if ($isPrimary) {
+    if ($score -lt $bestScore) {
+      $best = $c
+      $bestScore = $score
+      if ($score -eq 0) { break }
+    }
+  } else {
+    $r = $c.Current.BoundingRectangle
+    if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
+      if ($score -lt $bestFbScore) {
+        $bestFb = $c
+        $bestFbScore = $score
+      }
+    }
   }
 }
+if ($null -eq $best) { $best = $bestFb }
 if ($null -ne $best) {
   $n = $best.Current.Name
   try {
@@ -1060,12 +1581,18 @@ Write-Output 'NOT_FOUND'
         "op": "ui_click",
         "target": target,
         "ctrl": ctrl,
-        "fg_hwnd": fg_hwnd
+        "fg_hwnd": fg_hwnd,
+        "skip_pid": skip_pid
     })) {
         Ok(out) => out,
         Err(_) => run_ps_hidden_with_env(
             script,
-            &[("MIKO_TARGET", target), ("MIKO_CTRL", ctrl), ("MIKO_FG_HWND", &fg_hwnd)],
+            &[
+                ("MIKO_TARGET", target),
+                ("MIKO_CTRL", ctrl),
+                ("MIKO_FG_HWND", &fg_hwnd),
+                ("MIKO_SKIP_PID", &skip_pid),
+            ],
         )?,
     };
     if let Some(name) = res.strip_prefix("INVOKED|") {
@@ -1076,14 +1603,245 @@ Write-Output 'NOT_FOUND'
         if parts.len() == 3 {
             let cx = parts[0].parse::<i32>().unwrap_or(0);
             let cy = parts[1].parse::<i32>().unwrap_or(0);
-            mouse_click(cx, cy, "left", 0, 0)?;
-            return Ok(format!("Clicked UI control '{}' at ({}, {}).", parts[2], cx, cy));
+            let click_msg = mouse_click_with_context(cx, cy, "left", 0, 0, None, Some(parts[2]))?;
+            return Ok(format!("Clicked UI control '{}' -> {}", parts[2], click_msg));
         }
     }
     if res == "NO_WIN" {
         return Err("Target window was not found.".to_string());
     }
     Err(format!("Control matching '{}' was not found.", control_name))
+}
+
+/// Runs Windows WinRT OCR on a captured RGB image and returns screen-space `OcrLine` entries.
+pub fn ocr_screen_lines_from_image(
+    img: &image::RgbImage,
+    mon_x: i32,
+    mon_y: i32,
+) -> Result<Vec<OcrLine>, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("miko_ocr_{}.png", stamp));
+    img.save_with_format(&tmp, image::ImageFormat::Png)
+        .map_err(|e| format!("Failed to save OCR temp image: {}", e))?;
+    let tmp_str = tmp.to_string_lossy().to_string();
+    let res = run_warm_uia(json!({
+        "op": "ocr_file",
+        "path": tmp_str
+    }));
+    let _ = fs::remove_file(&tmp);
+    let raw = res?;
+    let val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid OCR JSON output: {}", e))?;
+    let items: Vec<Value> = match val {
+        Value::Array(arr) => arr,
+        obj @ Value::Object(_) => vec![obj],
+        _ => Vec::new(),
+    };
+    let mut lines = Vec::with_capacity(items.len());
+    for item in items {
+        let text = item["text"].as_str().unwrap_or("").trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let x1 = item["x1"].as_i64().unwrap_or(0) as i32 + mon_x;
+        let y1 = item["y1"].as_i64().unwrap_or(0) as i32 + mon_y;
+        let x2 = item["x2"].as_i64().unwrap_or(0) as i32 + mon_x;
+        let y2 = item["y2"].as_i64().unwrap_or(0) as i32 + mon_y;
+        let cx = item["cx"].as_i64().unwrap_or(0) as i32 + mon_x;
+        let cy = item["cy"].as_i64().unwrap_or(0) as i32 + mon_y;
+        lines.push(OcrLine {
+            text,
+            x1,
+            y1,
+            x2,
+            y2,
+            cx,
+            cy,
+        });
+    }
+    Ok(lines)
+}
+
+fn matches_ocr_region(
+    line: &OcrLine,
+    region: Option<&str>,
+    mon_x: i32,
+    mon_y: i32,
+    w: u32,
+    h: u32,
+) -> bool {
+    let reg = region.unwrap_or("").trim().to_ascii_lowercase();
+    if reg.is_empty() || reg == "all" || reg == "full" {
+        return true;
+    }
+    let rx = line.cx - mon_x;
+    let ry = line.cy - mon_y;
+    let wi = w as i32;
+    let hi = h as i32;
+    match reg.as_str() {
+        "left" => rx <= (wi * 45) / 100,
+        "right" => rx >= (wi * 55) / 100,
+        "top" => ry <= (hi * 45) / 100,
+        "bottom" => ry >= (hi * 55) / 100,
+        "center" => {
+            rx >= wi / 4 && rx <= (wi * 3) / 4 && ry >= hi / 4 && ry <= (hi * 3) / 4
+        }
+        _ => true,
+    }
+}
+
+/// Finds exact or fuzzy-matching text lines on screen via offline Windows WinRT OCR with bounding boxes and center coordinates.
+pub fn find_text_on_screen(query: &str, region: Option<&str>) -> Result<String, String> {
+    let (rgb, mon_x, mon_y, w, h) = capture_primary_rgb()?;
+    let lines = ocr_screen_lines_from_image(&rgb, mon_x, mon_y)?;
+    let in_region: Vec<OcrLine> = lines
+        .into_iter()
+        .filter(|l| matches_ocr_region(l, region, mon_x, mon_y, w, h))
+        .collect();
+    let q = query.trim();
+    if q.is_empty() {
+        let mut sorted = in_region;
+        sorted.sort_by_key(|l| (l.y1, l.x1));
+        if sorted.is_empty() {
+            return Ok(format!("No OCR text detected in region. [Screen size: {}x{}]", w, h));
+        }
+        let preview: Vec<String> = sorted
+            .iter()
+            .take(30)
+            .map(|l| format!("\"{}\" @ ({}, {}) box=({},{})-({},{})", l.text, l.cx, l.cy, l.x1, l.y1, l.x2, l.y2))
+            .collect();
+        return Ok(format!("{}\n\n[Screen size: {}x{}]", preview.join("\n"), w, h));
+    }
+
+    let mut scored: Vec<(u32, OcrLine)> = in_region
+        .into_iter()
+        .filter_map(|l| {
+            let s = score_ocr_match(&l.text, q);
+            if s >= 55 { Some((s, l)) } else { None }
+        })
+        .collect();
+    scored.sort_by(|(sa, la), (sb, lb)| {
+        sb.cmp(sa)
+            .then_with(|| la.y1.cmp(&lb.y1))
+            .then_with(|| la.x1.cmp(&lb.x1))
+    });
+    if scored.is_empty() {
+        return Ok(format!(
+            "No OCR text matched '{}'. Try a shorter keyword or check region='{}'. [Screen size: {}x{}]",
+            q,
+            region.unwrap_or("all"),
+            w,
+            h
+        ));
+    }
+    let out: Vec<String> = scored
+        .iter()
+        .take(8)
+        .enumerate()
+        .map(|(idx, (s, l))| {
+            format!(
+                "[{}] score={} \"{}\" @ center=({}, {}) box=({},{})-({},{})",
+                idx + 1,
+                s,
+                l.text,
+                l.cx,
+                l.cy,
+                l.x1,
+                l.y1,
+                l.x2,
+                l.y2
+            )
+        })
+        .collect();
+    Ok(format!("{}\n\n[Screen size: {}x{}]", out.join("\n"), w, h))
+}
+
+/// Locates visible text on screen using offline Windows WinRT OCR and clicks its exact center with pre/post verification.
+pub fn click_text(
+    text: &str,
+    button: &str,
+    occurrence: usize,
+    region: Option<&str>,
+    window_title: Option<&str>,
+) -> Result<String, String> {
+    let q = text.trim();
+    if q.is_empty() {
+        return Err("Provide non-empty text to click.".to_string());
+    }
+    if let Some(wt) = window_title.filter(|s| !s.trim().is_empty()) {
+        let _ = focus_window(wt);
+        wait_ms(180);
+    }
+    let cap = capture_primary_rgb()?;
+    let (ref rgb, mon_x, mon_y, w, h) = cap;
+    let all_lines = ocr_screen_lines_from_image(rgb, mon_x, mon_y)?;
+    let in_region: Vec<OcrLine> = all_lines
+        .into_iter()
+        .filter(|l| matches_ocr_region(l, region, mon_x, mon_y, w, h))
+        .collect();
+
+    let mut matches: Vec<(u32, OcrLine)> = in_region
+        .iter()
+        .filter_map(|l| {
+            let s = score_ocr_match(&l.text, q);
+            if s >= 55 {
+                Some((s, l.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    matches.sort_by(|(sa, la), (sb, lb)| {
+        sb.cmp(sa)
+            .then_with(|| la.y1.cmp(&lb.y1))
+            .then_with(|| la.x1.cmp(&lb.x1))
+    });
+
+    if matches.is_empty() {
+        let mut samples = in_region;
+        samples.sort_by_key(|l| (l.y1, l.x1));
+        let preview: Vec<String> = samples
+            .iter()
+            .take(12)
+            .map(|l| format!("\"{}\" ({}, {})", l.text, l.cx, l.cy))
+            .collect();
+        return Err(format!(
+            "Error: No visible text matched '{}' via Windows OCR{}. Visible lines sample: [{}]",
+            q,
+            region
+                .filter(|r| !r.trim().is_empty())
+                .map(|r| format!(" in region '{}'", r))
+                .unwrap_or_default(),
+            if preview.is_empty() {
+                "none".to_string()
+            } else {
+                preview.join("; ")
+            }
+        ));
+    }
+
+    let idx = occurrence.saturating_sub(1).min(matches.len() - 1);
+    let (score, chosen) = &matches[idx];
+    let click_res = mouse_click_with_context(
+        chosen.cx,
+        chosen.cy,
+        button,
+        0,
+        0,
+        Some(&cap),
+        Some(&chosen.text),
+    )?;
+    Ok(format!(
+        "Matched OCR text \"{}\" (score {}, match {} of {}) -> {}",
+        chosen.text,
+        score,
+        idx + 1,
+        matches.len(),
+        click_res
+    ))
 }
 
 /// Drafts or appends a formatted document in Microsoft Word and leaves it open for user review/save unless `save_path` is specified.

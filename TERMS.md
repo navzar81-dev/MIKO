@@ -1,7 +1,7 @@
 # Terms and Conditions of Use — MIKO
 
-**Effective Date:** December 6, 2026  
-**Latest Software Version:** v1.3.0  
+**Effective Date:** December 7, 2026  
+**Latest Software Version:** v1.3.1  
 **Project:** MIKO (Rust / Tauri v2 Desktop Companion)  
 **Repository:** https://github.com/navzar81-dev/MIKO  
 
@@ -10,7 +10,7 @@ By downloading, installing, compiling, or using **MIKO** ("the Software"), you (
 ---
 
 ## 1. Relationship to the Apache License 2.0
-The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.3.0** — `MIKO_1.3.0_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
+The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.3.1** — `MIKO_1.3.1_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
 
 ---
 
@@ -71,7 +71,8 @@ You agree to indemnify and hold harmless the developers and contributors of MIKO
 
 | Version | Release Date | Installer / Tag | Highlights |
 |---|---|---|---|
-| **v1.3.0 (Current)** | December 6, 2026 | `MIKO_1.3.0_x64-setup.exe` | Warm UIA Worker, in-process `fetch_webpage`, SSE streaming bubble, parallel read-only tools, 5-layer permission guardrails, 111-connector MCP Hub (76 SVG brand logos, Gmail split, Streamable HTTP/SSE + Gemini schema sanitization) |
+| **v1.3.1 (Current)** | December 7, 2026 | `MIKO_1.3.1_x64-setup.exe` | Offline Windows WinRT OCR clicking (`click_text`, `find_text_on_screen`), calibrated 2-stage `0..1000` vision grounding (`locate_on_screen`), pre-click `FromPoint` hit-testing + 250ms post-click verification & debug crosshair, Per-Monitor-V2 DPI-aware Electron UIA, and hover-settle mouse clicks |
+| **v1.3.0** | December 6, 2026 | `MIKO_1.3.0_x64-setup.exe` | Warm UIA Worker, in-process `fetch_webpage`, SSE streaming bubble, parallel read-only tools, 5-layer permission guardrails, 111-connector MCP Hub (76 SVG brand logos, Gmail split, Streamable HTTP/SSE + Gemini schema sanitization) |
 | **v1.2.0** | December 5, 2026 | `MIKO_1.2.0_x64-setup.exe` | Self-Learning Reflection Engine, 4-layer Guardrails, Live Thinking Panel, Verified Focus Safety, Instant Task Stop |
 | **v1.1.0** | December 4, 2026 | `MIKO_1.1.0_x64-setup.exe` | Signed Minisign auto-updater (`latest.json`) and Bento Companion Drawer UI |
 | **v1.0.0** | December 3, 2026 | `MIKO_1.0.0_x64-setup.exe` | Initial native Rust + Tauri v2 release |

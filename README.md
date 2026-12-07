@@ -2,12 +2,12 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.3.0%20NSIS-34d399.svg)](https://miko-assistant.netlify.app)
+[![Installer](https://img.shields.io/badge/Installer-v1.3.1%20NSIS-34d399.svg)](https://miko-assistant.netlify.app)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.netlify.app-10b981.svg)](https://miko-assistant.netlify.app)
 
 **Website & Windows Installer:** https://miko-assistant.netlify.app
 
-**MIKO** is an ultra-lightweight (**~3.40 MB** Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, hands-free neural voice, persistent SQLite memory, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Custom Markdown Skills** — all inside a calm **Nordic Slate & Sage** interface.
+**MIKO** is an ultra-lightweight (**~3.45 MB** Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, hands-free neural voice, persistent SQLite memory, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Custom Markdown Skills** — all inside a calm **Nordic Slate & Sage** interface.
 
 <p align="center">
   <img src="docs/screenshots/website-hero.png" alt="MIKO Floating Pill Companion Showcase" width="820" />
@@ -19,7 +19,7 @@
 
 | Metric | Legacy Electron Build | Native Rust + Tauri v2 |
 |---|---|---|
-| **Installer Size** | ~353 MB | **3.40 MB** (~104× smaller) |
+| **Installer Size** | ~353 MB | **3.45 MB** (~102× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
 | **Startup & RAM** | Heavy multi-process | Instant launch, minimal memory |
 | **Security & Control** | Direct tool execution | 3-tier Permissions Gate + SQLite Audit Log |
@@ -151,7 +151,7 @@ npm run build
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.3.0_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.3.1_x64-setup.exe`
 
 ---
 
@@ -173,9 +173,10 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.3.0`)
+## Versioning & Signed Auto-Updates (`v1.3.1`)
 
-- **What's New in `v1.3.0`**: Warm Persistent UIA Worker, in-process `fetch_webpage`, parallel read-only tool execution (`tokio::task::JoinSet`), SSE token streaming + live Bento Drawer bubble, 5-layer cross-tool permission guardrails & live Dashboard sync, and 111-connector MCP Hub (all 99 Hermes connectors + 11 Local/Desktop essentials + dedicated Gmail, 76 offline SVG brand logos, Streamable HTTP/SSE + custom headers, Paste JSON import, and Gemini schema sanitization).
+- **What's New in `v1.3.1`**: Native offline Windows WinRT OCR clicking (`click_text`, `find_text_on_screen`) with exact/substring/spaceless/truncated matching, calibrated 2-stage `0..1000` vision grounding (`locate_on_screen` with 1:1 high-res zoom crop), pre-click UIA `FromPoint` hit-testing + 250ms post-click frame-diff verification & crosshair debug snapshot, Per-Monitor-V2 DPI-aware Electron UIA (`TreeItem`, `DataItem`, `Document`, `Text`, `Custom`), and hover-settle mouse clicks.
+- **Previously in `v1.3.0`**: Warm Persistent UIA Worker, in-process `fetch_webpage`, parallel read-only tool execution (`tokio::task::JoinSet`), SSE token streaming + live Bento Drawer bubble, 5-layer cross-tool permission guardrails & live Dashboard sync, and 111-connector MCP Hub (all 99 Hermes connectors + 11 Local/Desktop essentials + dedicated Gmail, 76 offline SVG brand logos, Streamable HTTP/SSE + custom headers, Paste JSON import, and Gemini schema sanitization).
 - **Previously in `v1.2.0`**: Self-Learning Reflection Engine, 4-Layer Conversational Guardrails (`Balanced` / `Strict` / `Minimal`), Right-Side Live Thinking Panel (`Ctrl+Shift+T`), Verified Window Focus Safety, and Instant Task Stop (`stop_task`, mid-task voice/text `"stop"`, 25s PowerShell timeout, and `LoopBreaker`).
 
 - **Bento Companion Drawer & Custom Permission Popups**: Polished rounded drawer with SVG icon controls, plain-English action names, and risk color-coded permission popups.

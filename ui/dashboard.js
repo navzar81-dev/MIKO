@@ -17,6 +17,8 @@ const BUILTIN_TOOLS = [
   { name: "save_memory", label: "Remember a Fact", desc: "Save a note or preference in MIKO's memory", risk: "safe" },
   { name: "search_memory", label: "Recall Past Notes", desc: "Search saved facts and previous chats (read-only)", risk: "safe" },
   { name: "see_screen", label: "Look at Your Screen", desc: "Take a screenshot so MIKO can see what is open (read-only)", risk: "safe" },
+  { name: "find_text_on_screen", label: "Find Text on Screen", desc: "Scan visible text on screen using offline Windows OCR to get exact positions (read-only)", risk: "safe" },
+  { name: "locate_on_screen", label: "Locate Element on Screen", desc: "Pinpoint exact screen coordinates for an icon or graphic UI control (read-only)", risk: "safe" },
   { name: "media_control", label: "Control Music & Volume", desc: "Play, pause, skip track, or change volume", risk: "safe" },
   { name: "list_windows", label: "See Open Apps", desc: "List visible windows on your desktop (read-only)", risk: "safe" },
   { name: "wait_ms", label: "Wait Briefly", desc: "Pause briefly while an app loads", risk: "safe" },
@@ -31,6 +33,7 @@ const BUILTIN_TOOLS = [
   { name: "navigate_browser_tab", label: "Open Link in Existing Tab", desc: "Reuse an already-open browser tab for a new link instead of opening a duplicate", risk: "moderate" },
   { name: "close_browser_tab", label: "Close a Browser Tab", desc: "Close a specific open browser tab", risk: "moderate" },
   { name: "ui_click", label: "Click a Button in an App", desc: "Press a named button or menu inside an open app", risk: "moderate" },
+  { name: "click_text", label: "Click Text on Screen", desc: "Find visible text on screen via offline OCR and click its exact center", risk: "moderate" },
   { name: "mouse_click", label: "Click on Screen", desc: "Move the mouse cursor and click at a screen location", risk: "moderate" },
   { name: "mouse_scroll", label: "Scroll on Screen", desc: "Scroll the mouse wheel up or down", risk: "moderate" },
   { name: "type_text", label: "Type on Your Keyboard", desc: "Type text into whichever app is currently active", risk: "moderate" },
@@ -258,7 +261,7 @@ async function loadPermissions() {
 
   const DEFAULT_ALLOW_TOOLS = new Set([
     "read_file", "list_dir", "get_system_info", "search_web", "fetch_webpage", "clipboard_read", "clipboard_write",
-    "load_skill", "save_memory", "search_memory", "see_screen", "play_music",
+    "load_skill", "save_memory", "search_memory", "see_screen", "find_text_on_screen", "locate_on_screen", "play_music",
     "media_control", "list_windows", "focus_window", "wait_ms", "list_browser_tabs",
     "switch_browser_tab", "navigate_browser_tab", "ui_inspect"
   ]);

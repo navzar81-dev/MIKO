@@ -94,6 +94,8 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "switch_browser_tab",
         "navigate_browser_tab",
         "ui_inspect",
+        "find_text_on_screen",
+        "locate_on_screen",
     ] {
         m.insert(t.to_string(), "allow".to_string());
     }
@@ -103,6 +105,7 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "open_app_or_url",
         "close_browser_tab",
         "ui_click",
+        "click_text",
         "mouse_click",
         "mouse_scroll",
         "type_text",

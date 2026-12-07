@@ -93,8 +93,23 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "see_screen",
-            "description": "Capture and analyze the current screen (returns primary monitor dimensions).",
+            "description": "Capture and describe what is currently on screen (returns visual description; do NOT guess pixel coordinates from its prose — use click_text for text or locate_on_screen for icons).",
             "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}
+        }),
+        json!({
+            "name": "find_text_on_screen",
+            "description": "Search visible screen text via offline Windows OCR and return exact pixel bounding boxes and center (x, y) coordinates. Pass empty query to list visible text in a region.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "region": {"type": "string", "description": "Optional screen region filter: left, right, top, bottom, center"}}, "required": ["query"]}
+        }),
+        json!({
+            "name": "click_text",
+            "description": "Find visible text on screen using offline Windows OCR and click its exact center with pre/post verification. Best tool for sidebar items, links, menus, Electron apps (Antigravity, VS Code, Slack, Teams), or any labeled UI item.",
+            "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "button": {"type": "string", "description": "left, right, or double"}, "occurrence": {"type": "integer", "description": "1-based match index if multiple lines match (default 1)"}, "region": {"type": "string", "description": "Optional region filter: left, right, top, bottom, center"}, "window_title": {"type": "string", "description": "Optional window title to focus first"}}, "required": ["text"]}
+        }),
+        json!({
+            "name": "locate_on_screen",
+            "description": "Locate a visual icon, unlabeled button, or graphic element on screen using calibrated 2-stage vision grounding and return exact physical (x, y) pixel coordinates ready for mouse_click.",
+            "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": "Clear visual description of the element to locate"}}, "required": ["target"]}
         }),
         json!({
             "name": "play_music",
@@ -466,6 +481,40 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
                 args["window_title"].as_str().filter(|s| !s.is_empty()).unwrap_or("foreground app")
             ),
         },
+        "find_text_on_screen" => ToolActionPromptInfo {
+            title: "Find Text on Screen".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to scan visible text on your screen with offline Windows OCR.".to_string(),
+            details: format!(
+                "Query: {} (region: {})",
+                clip_detail(args["query"].as_str().unwrap_or(""), 140),
+                args["region"].as_str().filter(|s| !s.is_empty()).unwrap_or("all")
+            ),
+        },
+        "locate_on_screen" => ToolActionPromptInfo {
+            title: "Locate Element on Screen".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to pinpoint exact coordinates for a visual UI element on your screen.".to_string(),
+            details: format!("Target: {}", clip_detail(args["target"].as_str().unwrap_or(""), 160)),
+        },
+        "click_text" => {
+            let txt = args["text"].as_str().unwrap_or("");
+            let btn = args["button"].as_str().unwrap_or("left");
+            let reg = args["region"].as_str().unwrap_or("");
+            let win = args["window_title"].as_str().unwrap_or("");
+            ToolActionPromptInfo {
+                title: "Click Text on Screen".to_string(),
+                risk: "moderate".to_string(),
+                message: "MIKO wants to locate visible text on your screen and click it.".to_string(),
+                details: format!(
+                    "Text: \"{}\"\nButton: {}{}{}",
+                    clip_detail(txt, 140),
+                    btn,
+                    if reg.is_empty() { String::new() } else { format!(" · Region: {}", reg) },
+                    if win.is_empty() { String::new() } else { format!(" · App: {}", win) }
+                ),
+            }
+        },
         "fetch_webpage" => ToolActionPromptInfo {
             title: "Read a Webpage".to_string(),
             risk: "safe".to_string(),
@@ -498,6 +547,8 @@ pub fn is_parallel_safe_read_tool(name: &str, perms: &PermissionsConfig) -> bool
             | "list_windows"
             | "list_browser_tabs"
             | "ui_inspect"
+            | "find_text_on_screen"
+            | "locate_on_screen"
     )
 }
 
@@ -522,6 +573,15 @@ pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
         .unwrap_or(false)
         || perms.approval_mode.trim().eq_ignore_ascii_case("block_all");
     if open_blocked && matches!(name, "play_music" | "navigate_browser_tab") {
+        return "block".to_string();
+    }
+    let click_blocked = perms
+        .tool_policies
+        .get("mouse_click")
+        .map(|v| v == "block")
+        .unwrap_or(false)
+        || perms.approval_mode.trim().eq_ignore_ascii_case("block_all");
+    if click_blocked && name == "click_text" {
         return "block".to_string();
     }
     match perms.approval_mode.trim().to_ascii_lowercase().as_str() {
@@ -887,7 +947,7 @@ fn record_session_context(session: &Option<Arc<Mutex<AppSessionContext>>>, name:
                 s.last_app_title = t.to_string();
             }
         }
-        "ui_click" => {
+        "ui_click" | "click_text" => {
             let wt = args["window_title"].as_str().unwrap_or("").trim();
             if !wt.is_empty() {
                 s.last_app_title = wt.to_string();
@@ -1122,9 +1182,37 @@ async fn execute_tool_inner(
                 Err(e) => return format!("Screen capture join error: {}", e),
             };
             match analyze_image(&llm_cfg, &q, &b64).await {
-                Ok(desc) => format!("{}\n\n[Screen size: {}x{}]", desc, w, h),
+                Ok(desc) => format!(
+                    "{}\n\n[Screen size: {}x{} — Do NOT guess mouse_click pixels from prose. Use click_text for labeled items, ui_click for native buttons, or locate_on_screen for icons.]",
+                    desc, w, h
+                ),
                 Err(e) => format!("Vision error: {}", e),
             }
+        }
+        "find_text_on_screen" => {
+            let q = args["query"].as_str().unwrap_or("").to_string();
+            let reg = args["region"].as_str().map(|s| s.to_string());
+            tokio::task::spawn_blocking(move || hands::find_text_on_screen(&q, reg.as_deref()))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+                .unwrap_or_else(|e| e)
+        }
+        "click_text" => {
+            let txt = args["text"].as_str().unwrap_or("").to_string();
+            let btn = args["button"].as_str().unwrap_or("left").to_string();
+            let occ = args["occurrence"].as_u64().unwrap_or(1).max(1) as usize;
+            let reg = args["region"].as_str().map(|s| s.to_string());
+            let wt = args["window_title"].as_str().map(|s| s.to_string());
+            tokio::task::spawn_blocking(move || {
+                hands::click_text(&txt, &btn, occ, reg.as_deref(), wt.as_deref())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            .unwrap_or_else(|e| e)
+        }
+        "locate_on_screen" => {
+            let target = args["target"].as_str().unwrap_or("").to_string();
+            locate_on_screen_async(&llm_cfg, &target).await
         }
         "play_music" => {
             let query = args["query"].as_str().unwrap_or("").to_string();
@@ -1597,24 +1685,236 @@ async fn fetch_webpage_async(url: &str) -> String {
     }
 }
 
-fn capture_screen_b64() -> Result<(String, u32, u32), String> {
-    let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
-    let mon = monitors
-        .into_iter()
-        .next()
-        .ok_or_else(|| "No monitor found".to_string())?;
-    let rgba = mon.capture_image().map_err(|e| e.to_string())?;
-    let orig_w = rgba.width();
-    let orig_h = rgba.height();
-    let mut img = image::DynamicImage::ImageRgba8(rgba).to_rgb8();
-    if img.width() > 1280 {
-        let ratio = 1280.0 / img.width() as f32;
-        let new_h = (img.height() as f32 * ratio) as u32;
-        img = image::imageops::resize(&img, 1280, new_h, image::imageops::FilterType::Triangle);
+#[derive(Debug, Clone, PartialEq)]
+pub struct NormBox {
+    pub ymin: f64,
+    pub xmin: f64,
+    pub ymax: f64,
+    pub xmax: f64,
+    pub label: String,
+}
+
+fn strip_markdown_json_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(after_open) = trimmed.strip_prefix("```") {
+        let body = after_open
+            .strip_prefix("json")
+            .or_else(|| after_open.strip_prefix("JSON"))
+            .unwrap_or(after_open)
+            .trim_start_matches(['\r', '\n']);
+        if let Some(idx) = body.rfind("```") {
+            return body[..idx].trim();
+        }
+        return body.trim();
     }
+    trimmed
+}
+
+fn extract_json_candidate(raw: &str) -> Option<Value> {
+    let unfenced = strip_markdown_json_fence(raw);
+    if let Ok(v) = serde_json::from_str::<Value>(unfenced) {
+        return Some(v);
+    }
+    for (open, close) in [('{', '}'), ('[', ']')] {
+        if let Some(s) = unfenced.find(open) {
+            if let Some(e) = unfenced.rfind(close) {
+                if e > s {
+                    if let Ok(v) = serde_json::from_str::<Value>(&unfenced[s..=e]) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parses Gemini/vision `0..1000` normalized `box_2d: [ymin, xmin, ymax, xmax]` or `point: [y, x]` JSON responses.
+pub fn parse_normalized_grounding(raw: &str) -> Result<NormBox, String> {
+    let parsed = extract_json_candidate(raw)
+        .ok_or_else(|| format!("Vision grounding did not return valid JSON: {}", clip_detail(raw, 180)))?;
+    let obj = match parsed {
+        Value::Array(arr) => arr
+            .into_iter()
+            .next()
+            .ok_or_else(|| "Vision grounding returned an empty JSON array.".to_string())?,
+        v @ Value::Object(_) => v,
+        _ => return Err("Vision grounding returned an unexpected JSON type.".to_string()),
+    };
+    if obj.get("found").and_then(|v| v.as_bool()) == Some(false) {
+        let reason = obj
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("element not visible on screen");
+        return Err(format!("Element not found on screen: {}", reason));
+    }
+    let label = obj
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or("target")
+        .trim()
+        .to_string();
+
+    if let Some(arr) = obj.get("box_2d").and_then(|v| v.as_array()) {
+        if arr.len() >= 4 {
+            let vals: Vec<f64> = arr.iter().take(4).filter_map(|v| v.as_f64()).collect();
+            if vals.len() == 4 {
+                let ymin = vals[0].min(vals[2]);
+                let ymax = vals[0].max(vals[2]);
+                let xmin = vals[1].min(vals[3]);
+                let xmax = vals[1].max(vals[3]);
+                return Ok(NormBox { ymin, xmin, ymax, xmax, label });
+            }
+        }
+    }
+
+    if let Some(arr) = obj.get("point").and_then(|v| v.as_array()) {
+        if arr.len() >= 2 {
+            if let (Some(y), Some(x)) = (arr[0].as_f64(), arr[1].as_f64()) {
+                return Ok(NormBox {
+                    ymin: y,
+                    xmin: x,
+                    ymax: y,
+                    xmax: x,
+                    label,
+                });
+            }
+        }
+    }
+
+    Err(format!(
+        "Vision grounding JSON missing 'box_2d' or 'point': {}",
+        clip_detail(raw, 180)
+    ))
+}
+
+/// Maps a `0..1000` `NormBox` into physical `(x1, y1, x2, y2, cx, cy)` coordinates on a rectangle starting at `(origin_x, origin_y)`.
+pub fn map_norm1000_to_rect(
+    b: &NormBox,
+    origin_x: i32,
+    origin_y: i32,
+    width: u32,
+    height: u32,
+) -> (i32, i32, i32, i32, i32, i32) {
+    let max_x = width.saturating_sub(1) as f64;
+    let max_y = height.saturating_sub(1) as f64;
+    let to_px = |norm: f64, span: f64| -> i32 {
+        ((norm.clamp(0.0, 1000.0) / 1000.0) * span).round() as i32
+    };
+    let x1 = origin_x + to_px(b.xmin, max_x);
+    let x2 = origin_x + to_px(b.xmax, max_x);
+    let y1 = origin_y + to_px(b.ymin, max_y);
+    let y2 = origin_y + to_px(b.ymax, max_y);
+    let cx = (x1 + x2) / 2;
+    let cy = (y1 + y2) / 2;
+    (x1, y1, x2, y2, cx, cy)
+}
+
+fn encode_rgb_jpeg_b64(img: &image::RgbImage, max_width: u32) -> Result<String, String> {
+    let resized = if max_width > 0 && img.width() > max_width {
+        let ratio = max_width as f32 / img.width() as f32;
+        let new_h = (img.height() as f32 * ratio).round().max(1.0) as u32;
+        std::borrow::Cow::Owned(image::imageops::resize(
+            img,
+            max_width,
+            new_h,
+            image::imageops::FilterType::Triangle,
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(img)
+    };
     let mut buf = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgb8(img)
+    image::DynamicImage::ImageRgb8(resized.into_owned())
         .write_to(&mut buf, image::ImageFormat::Jpeg)
         .map_err(|e| e.to_string())?;
-    Ok((base64::engine::general_purpose::STANDARD.encode(buf.into_inner()), orig_w, orig_h))
+    Ok(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
+}
+
+fn capture_screen_b64() -> Result<(String, u32, u32), String> {
+    let (rgb, _, _, orig_w, orig_h) = hands::capture_primary_rgb()?;
+    let b64 = encode_rgb_jpeg_b64(&rgb, 1280)?;
+    Ok((b64, orig_w, orig_h))
+}
+
+async fn locate_on_screen_async(llm_cfg: &LLMConfig, target: &str) -> String {
+    let t = target.trim();
+    if t.is_empty() {
+        return "Provide a non-empty target description to locate.".to_string();
+    }
+    let (rgb, mon_x, mon_y, orig_w, orig_h) = match tokio::task::spawn_blocking(hands::capture_primary_rgb).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => return format!("Screen capture failed: {}", e),
+        Err(e) => return format!("Screen capture join error: {}", e),
+    };
+
+    let stage1_b64 = match encode_rgb_jpeg_b64(&rgb, 1280) {
+        Ok(b) => b,
+        Err(e) => return format!("Image encode failed: {}", e),
+    };
+    let prompt1 = format!(
+        "Locate the UI element: \"{}\". Return ONLY valid JSON using 0-1000 normalized coordinates (0=top/left, 1000=bottom/right): {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax], \"label\": \"<short label>\"}} or {{\"found\": false, \"reason\": \"<why>\"}}. Do NOT return pixel coordinates.",
+        t
+    );
+    let raw1 = match analyze_image(llm_cfg, &prompt1, &stage1_b64).await {
+        Ok(r) => r,
+        Err(e) => return format!("Vision grounding error: {}", e),
+    };
+    let box1 = match parse_normalized_grounding(&raw1) {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+
+    let (s1_x1, s1_y1, s1_x2, s1_y2, s1_cx, s1_cy) =
+        map_norm1000_to_rect(&box1, 0, 0, orig_w, orig_h);
+
+    let mut final_coords = (
+        mon_x + s1_x1,
+        mon_y + s1_y1,
+        mon_x + s1_x2,
+        mon_y + s1_y2,
+        mon_x + s1_cx,
+        mon_y + s1_cy,
+    );
+    let mut final_label = box1.label.clone();
+    let mut stage_note = "1-stage";
+
+    if orig_w > 1280 && orig_h > 400 {
+        let box_w = (s1_x2 - s1_x1).max(0) as u32;
+        let box_h = (s1_y2 - s1_y1).max(0) as u32;
+        let crop_w = (box_w + 240).clamp(560, 960).min(orig_w);
+        let crop_h = (box_h + 240).clamp(560, 960).min(orig_h);
+        let max_cx = orig_w.saturating_sub(crop_w) as i32;
+        let max_cy = orig_h.saturating_sub(crop_h) as i32;
+        let crop_x = (s1_cx - (crop_w as i32 / 2)).clamp(0, max_cx) as u32;
+        let crop_y = (s1_cy - (crop_h as i32 / 2)).clamp(0, max_cy) as u32;
+
+        let cropped = image::imageops::crop_imm(&rgb, crop_x, crop_y, crop_w, crop_h).to_image();
+        if let Ok(stage2_b64) = encode_rgb_jpeg_b64(&cropped, 0) {
+            let prompt2 = format!(
+                "This is a 1:1 zoomed region around your previous match. Precisely locate the exact clickable element: \"{}\". Return ONLY valid JSON in 0-1000 normalized coordinates of THIS cropped image: {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax], \"label\": \"<short label>\"}} or {{\"found\": false, \"reason\": \"<why>\"}}.",
+                t
+            );
+            if let Ok(raw2) = analyze_image(llm_cfg, &prompt2, &stage2_b64).await {
+                if let Ok(box2) = parse_normalized_grounding(&raw2) {
+                    final_coords = map_norm1000_to_rect(
+                        &box2,
+                        mon_x + crop_x as i32,
+                        mon_y + crop_y as i32,
+                        crop_w,
+                        crop_h,
+                    );
+                    if !box2.label.is_empty() {
+                        final_label = box2.label;
+                    }
+                    stage_note = "2-stage 1:1 zoom";
+                }
+            }
+        }
+    }
+
+    let (x1, y1, x2, y2, cx, cy) = final_coords;
+    format!(
+        "Located \"{}\" ({}) at center ({}, {}), box ({}, {})-({}, {}) [Screen size: {}x{}]. Call mouse_click(x={}, y={}) to click it.",
+        final_label, stage_note, cx, cy, x1, y1, x2, y2, orig_w, orig_h, cx, cy
+    )
 }
