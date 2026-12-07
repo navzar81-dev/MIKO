@@ -3,18 +3,18 @@
 **Version:** `1.3.1` (Pure Rust + Tauri v2 Edition)  
 **Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
 **Website & Legacy Prototype Repository:** `C:\Users\User\Software Projects\miko-assistant`  
-**Status:** `v1.3.1` production-built (`~3.45 MiB` installer), tested (`30 passed; 0 failed`), signed, and publishing to GitHub & Netlify.
+**Status:** `v1.3.1` production-built (`~3.45 MiB` installer), tested (`30 passed; 0 failed`), signed, pushed to GitHub (`v1.3.1`), and hosted on Cloudflare Pages (`https://miko-assistant.pages.dev`).
 
 ---
 
 ## 1. Project Overview & Live Links
 
-**MIKO** is a lightweight (`~3.45 MiB` / `3,616,265` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static marketing, auto-updater manifest, and download website.
+**MIKO** is a lightweight (`~3.45 MiB` / `3,618,769` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static marketing, auto-updater manifest, and download website.
 
 - **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.3.1`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
-- **Live Website (Netlify):** https://miko-assistant.netlify.app
-  - **Netlify Site ID:** `aecac1c0-9a66-435f-bbef-03a6ab8d8ccc`
-  - **Netlify Account:** `navzar81@gmail.com` (via `netlify_netlify` MCP)
+- **Live Website (Cloudflare Pages):** https://miko-assistant.pages.dev
+  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, deploy ID `18a422f5-cd93-447f-8f0a-cd847d51a733`)
+  - **Cloudflare Account:** `navzar81@gmail.com` (`16ce5291fa2973025e9e59f160030258`, via `cloudflare_cloudflare` MCP)
 - **License:** Apache License, Version 2.0 (`LICENSE`)
 - **Legal & Version Control:** `TERMS.md`, `website/terms.html` (`Latest Software Version: v1.3.1` + Section `5. Version Control & Release History`), and bundled NSIS `EULA.txt` (`bundle.licenseFile: "../EULA.txt"`)
 
@@ -53,7 +53,7 @@
 - `assets/` — Theme-synced `1080×1080` H.264 looping launch videos & posters:
   - Dark mode: `miko-launch.mp4`, `miko-launch-poster.jpg`
   - Light mode: `miko-launch-light.mp4`, `miko-launch-light-poster.jpg`
-- `downloads/MIKO_1.3.1_x64-setup.exe` — Current Rust/Tauri NSIS installer (`3.45 MiB` / `3,616,265` bytes; archived `1.0.0`, `1.1.0`, `1.2.0`, `1.3.0` installers also retained in `downloads/`)
+- `downloads/MIKO_1.3.1_x64-setup.exe` — Current Rust/Tauri NSIS installer (`3.45 MiB` / `3,618,769` bytes; archived `1.0.0`, `1.1.0`, `1.2.0`, `1.3.0` installers also retained in `downloads/`)
 - *(Note: `miko-assistant/` also contains the earlier Python/Electron prototype under `backend/` and `electron/`, which has been superseded by `miko-rust/`.)*
 
 ### C. Runtime User Data & Local Install (Outside Repo)
@@ -116,7 +116,7 @@ Stored outside the `miko-rust` git repository at **`C:\Users\User\Videos\MIKO-De
    - Live 200ms ambient `noise_floor` VAD warmup (`noise_floor * 2.0 + 20.0`), phonetic + Devanagari Hindi wake matching, Google Web Speech API v2 primary STT (Gemini fallback), and multilingual Edge Neural TTS (`en`, `hi-IN`, `ar-AE`, `ja-JP`, `es-ES`, `fr-FR`, `de-DE`) with Windows SAPI fallback.
 
 8. **Branding, Legal, Website & Showcase Videos**
-   - `BRANDING.md` tokens, Apache-2.0 `LICENSE`, `TERMS.md`, `website/terms.html` version history, `3.40 MiB` NSIS download on https://miko-assistant.netlify.app, and verified `16:9` + `9:16` v1.3.0 showcase videos in `C:\Users\User\Videos\MIKO-Demo\`.
+   - `BRANDING.md` tokens, Apache-2.0 `LICENSE`, `TERMS.md`, `website/terms.html` version history, `3.45 MiB` NSIS download on https://miko-assistant.pages.dev, and verified `16:9` + `9:16` v1.3.0 showcase videos in `C:\Users\User\Videos\MIKO-Demo\`.
 
 ---
 
@@ -199,9 +199,9 @@ Run these commands from inside `C:\Users\User\Software Projects\miko-rust`:
    ```powershell
    git -c http.sslBackend=openssl push origin master:main
    ```
-6. **Deploy Website Updates to Netlify:**
-   - Copy the freshly built installer to `miko-assistant\website\downloads\MIKO_<version>_x64-setup.exe` and update `website\updates\latest.json`, `website\index.html`, and `website\terms.html`.
-   - Note: Local `netlify-cli` may be signed into a different account; deploy via the **`netlify_netlify` MCP** (`netlify-deploy-services-updater`, `operation: "deploy-site"`, `siteId: "aecac1c0-9a66-435f-bbef-03a6ab8d8ccc"`, account `navzar81@gmail.com`) and run its generated `npx -y @netlify/mcp@latest --site-id ... --proxy-path "..."` command from inside `website/`.
+6. **Deploy Website Updates to Cloudflare Pages:**
+   - Copy the freshly built installer to `miko-assistant\website\downloads\MIKO_<version>_x64-setup.exe` and update `website\updates\latest.json`, `website\index.html`, and `website\terms.html` (or run `.\scripts\publish-update-manifest.ps1 -Version <X.Y.Z>`).
+   - Deploy `miko-assistant\website\` to Cloudflare Pages project `miko-assistant` (`production_branch: main`) via Direct Upload (`upload-token` → `/pages/assets/check-missing` + `/pages/assets/upload` + `/pages/assets/upsert-hashes` → `POST /pages/projects/miko-assistant/deployments` via `cloudflare_cloudflare` MCP, excluding `.netlify/`).
 
 ---
 

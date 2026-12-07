@@ -389,7 +389,7 @@ pub async fn complete_json_prompt(
             }
             if cfg.provider == "openrouter" {
                 req = req
-                    .header("HTTP-Referer", "https://miko-assistant.netlify.app")
+                    .header("HTTP-Referer", "https://miko-assistant.pages.dev")
                     .header("X-Title", "MIKO");
             }
             let resp = req.send().await.map_err(|e| e.to_string())?;
@@ -717,7 +717,7 @@ async fn run_openai_compat(
         }
         if cfg.provider == "openrouter" {
             req = req
-                .header("HTTP-Referer", "https://miko-assistant.netlify.app")
+                .header("HTTP-Referer", "https://miko-assistant.pages.dev")
                 .header("X-Title", "MIKO");
         }
 
@@ -888,7 +888,7 @@ async fn run_openai_compat(
             }
             if cfg.provider == "openrouter" {
                 req2 = req2
-                    .header("HTTP-Referer", "https://miko-assistant.netlify.app")
+                    .header("HTTP-Referer", "https://miko-assistant.pages.dev")
                     .header("X-Title", "MIKO");
             }
             let resp2 = req2.send().await.map_err(|e| e.to_string())?;
@@ -1891,7 +1891,7 @@ pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Re
     }
     if cfg.provider == "openrouter" {
         req = req
-            .header("HTTP-Referer", "https://miko-assistant.netlify.app")
+            .header("HTTP-Referer", "https://miko-assistant.pages.dev")
             .header("X-Title", "MIKO");
     }
     let resp = req.send().await.map_err(|e| e.to_string())?;

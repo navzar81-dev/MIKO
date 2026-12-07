@@ -2,10 +2,10 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.3.1%20NSIS-34d399.svg)](https://miko-assistant.netlify.app)
-[![Website](https://img.shields.io/badge/Website-miko--assistant.netlify.app-10b981.svg)](https://miko-assistant.netlify.app)
+[![Installer](https://img.shields.io/badge/Installer-v1.3.1%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
-**Website & Windows Installer:** https://miko-assistant.netlify.app
+**Website & Windows Installer:** https://miko-assistant.pages.dev
 
 **MIKO** is an ultra-lightweight (**~3.45 MB** Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, hands-free neural voice, persistent SQLite memory, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Custom Markdown Skills** — all inside a calm **Nordic Slate & Sage** interface.
 
@@ -180,7 +180,7 @@ The installer is generated at:
 - **Previously in `v1.2.0`**: Self-Learning Reflection Engine, 4-Layer Conversational Guardrails (`Balanced` / `Strict` / `Minimal`), Right-Side Live Thinking Panel (`Ctrl+Shift+T`), Verified Window Focus Safety, and Instant Task Stop (`stop_task`, mid-task voice/text `"stop"`, 25s PowerShell timeout, and `LoopBreaker`).
 
 - **Bento Companion Drawer & Custom Permission Popups**: Polished rounded drawer with SVG icon controls, plain-English action names, and risk color-coded permission popups.
-- **Signed Auto-Updater (`tauri-plugin-updater`)**: Checks `https://miko-assistant.netlify.app/updates/latest.json` on startup (and on demand in the Dashboard or Drawer) using Minisign signature verification before installing updates in passive mode.
+- **Signed Auto-Updater (`tauri-plugin-updater`)**: Checks `https://miko-assistant.pages.dev/updates/latest.json` on startup (and on demand in the Dashboard or Drawer) using Minisign signature verification before installing updates in passive mode.
 - **Release Scripts**:
   - `scripts\bump-version.ps1 -Version X.Y.Z` — bumps SemVer across `package.json`, `Cargo.toml`, `tauri.conf.json`, and `CHANGELOG.md`.
-  - `scripts\publish-update-manifest.ps1 -Version X.Y.Z` — copies the signed NSIS installer and writes `updates/latest.json` for Netlify deployment.
+  - `scripts\publish-update-manifest.ps1 -Version X.Y.Z` — copies the signed NSIS installer and writes `updates/latest.json` for Cloudflare Pages deployment.

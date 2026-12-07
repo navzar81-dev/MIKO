@@ -12,7 +12,7 @@ param(
 
     [string]$WebsiteDir = "",
 
-    [string]$BaseUrl = "https://miko-assistant.netlify.app"
+    [string]$BaseUrl = "https://miko-assistant.pages.dev"
 )
 
 Set-StrictMode -Version Latest
