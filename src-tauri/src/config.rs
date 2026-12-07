@@ -96,6 +96,7 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "ui_inspect",
         "find_text_on_screen",
         "locate_on_screen",
+        "list_schedules",
     ] {
         m.insert(t.to_string(), "allow".to_string());
     }
@@ -111,6 +112,8 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "type_text",
         "press_hotkey",
         "word_write_draft",
+        "create_schedule",
+        "delete_schedule",
     ] {
         m.insert(t.to_string(), "ask".to_string());
     }

@@ -32,7 +32,10 @@ const BUILTIN_TOOLS = [
   { name: "switch_browser_tab", label: "Switch Browser Tab", desc: "Move to another open tab in your browser", risk: "moderate" },
   { name: "navigate_browser_tab", label: "Open Link in Existing Tab", desc: "Reuse an already-open browser tab for a new link instead of opening a duplicate", risk: "moderate" },
   { name: "close_browser_tab", label: "Close a Browser Tab", desc: "Close a specific open browser tab", risk: "moderate" },
+  { name: "list_schedules", label: "View Scheduled Jobs", desc: "List MIKO's configured proactive schedules", risk: "safe" },
   { name: "ui_click", label: "Click a Button in an App", desc: "Press a named button or menu inside an open app", risk: "moderate" },
+  { name: "create_schedule", label: "Create a Proactive Schedule", desc: "Schedule recurring or one-shot background MIKO tasks", risk: "moderate" },
+  { name: "delete_schedule", label: "Delete a Scheduled Job", desc: "Remove an existing proactive schedule", risk: "moderate" },
   { name: "click_text", label: "Click Text on Screen", desc: "Find visible text on screen via offline OCR and click its exact center", risk: "moderate" },
   { name: "mouse_click", label: "Click on Screen", desc: "Move the mouse cursor and click at a screen location", risk: "moderate" },
   { name: "mouse_scroll", label: "Scroll on Screen", desc: "Scroll the mouse wheel up or down", risk: "moderate" },
@@ -159,33 +162,50 @@ listen("miko-event", (e) => {
     loadLearningTab();
     loadOverview();
   }
+  if (e.payload?.event === "skill_draft_created") {
+    updateDraftBadge();
+    loadSkillDrafts();
+    showToast("New workflow skill draft ready for review in Skills");
+  }
+  if (e.payload?.event === "scheduled_job_result") {
+    if (!document.getElementById("tab-schedules")?.classList.contains("hidden")) {
+      loadSchedules();
+    }
+  }
 });
 
+async function activateTab(tab) {
+  const target = document.getElementById(`tab-${tab}`);
+  if (!target) return;
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+  target.classList.remove("hidden");
+  if (tab === "overview") await loadOverview();
+  if (tab === "tokens") await loadTokenUsage();
+  if (tab === "schedules") await loadSchedules();
+  if (tab === "permissions") await loadPermissions();
+  if (tab === "connectors") await loadConnectors();
+  if (tab === "memory") { await loadMemory(); await loadHistory(); }
+  if (tab === "skills") await loadSkills();
+  if (tab === "learning") await loadLearningTab();
+  if (tab === "settings") await loadSettingsTab();
+}
+
 document.querySelectorAll(".nav-item").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    document.querySelectorAll(".nav-item").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    const tab = btn.dataset.tab;
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
-    document.getElementById(`tab-${tab}`).classList.remove("hidden");
-    if (tab === "overview") await loadOverview();
-    if (tab === "permissions") await loadPermissions();
-    if (tab === "connectors") await loadConnectors();
-    if (tab === "memory") { await loadMemory(); await loadHistory(); }
-    if (tab === "skills") await loadSkills();
-    if (tab === "learning") await loadLearningTab();
-    if (tab === "settings") await loadSettingsTab();
-  });
+  btn.addEventListener("click", () => activateTab(btn.dataset.tab));
 });
 
 // 1. Overview
 async function loadOverview() {
-  const [st, mcpList, audit, lessons] = await Promise.all([
+  const todayIso = formatLocalDate(new Date());
+  const [st, mcpList, audit, lessons, todayUsage] = await Promise.all([
     invoke("get_status"),
     invoke("get_mcp_status"),
     invoke("get_audit_log", { modeFilter: "all" }),
     invoke("get_lessons"),
+    invoke("get_token_usage", { startDate: todayIso, endDate: todayIso, groupBy: "day", provider: "all", model: "all" }).catch(() => null),
   ]);
+  updateDraftBadge();
   const policies = currentConfig?.permissions?.tool_policies || {};
   const allowCount = Object.values(policies).filter((v) => v === "allow").length;
   const askCount = Object.values(policies).filter((v) => v === "ask").length;
@@ -201,18 +221,30 @@ async function loadOverview() {
     block_all: "Lockdown",
   };
   const modeKey = currentConfig?.permissions?.approval_mode || "smart";
+  const todayTokText = todayUsage
+    ? `${formatCompactNum(todayUsage.summary?.total_tokens || 0)} ($${Number(todayUsage.summary?.est_cost_usd || 0).toFixed(4)})`
+    : "0";
 
   const cards = [
-    { label: "App Version", value: `v${st.version || "1.3.0"}` },
-    { label: "AI Brain", value: `${st.provider} · ${st.model}` },
+    { label: "App Version", value: `v${st.version || "1.4.0"}` },
+    { label: "AI Brain", value: `${st.provider} · ${st.model}`, jump: "settings" },
+    { label: "Tokens Today", value: todayTokText, jump: "tokens" },
     { label: "Security Mode", value: `${modeLabels[modeKey] || modeKey} (${allowCount} allow / ${askCount} ask / ${blockCount} block)` },
     { label: "Guardrails & Learning", value: `${gProfile} · ${activeLessons} active rule(s)` },
     { label: "MCP Connectors", value: `${connCount} / ${mcpList.length} connected` },
     { label: "Skills Indexed", value: `${st.skills_count}` },
   ];
-  document.getElementById("overview-cards").innerHTML = cards
-    .map((c) => `<div class="card"><div class="card-label">${escapeHtml(c.label)}</div><div class="card-value">${escapeHtml(c.value)}</div></div>`)
+  const ovCardsEl = document.getElementById("overview-cards");
+  ovCardsEl.innerHTML = cards
+    .map((c) => {
+      const cls = c.jump ? "card clickable" : "card";
+      const attr = c.jump ? ` data-jump="${escapeHtml(c.jump)}" title="Open tab"` : "";
+      return `<div class="${cls}"${attr}><div class="card-label">${escapeHtml(c.label)}</div><div class="card-value">${escapeHtml(c.value)}</div></div>`;
+    })
     .join("");
+  ovCardsEl.querySelectorAll(".card.clickable[data-jump]").forEach((el) => {
+    el.addEventListener("click", () => activateTab(el.dataset.jump));
+  });
 
   const ovAudit = document.getElementById("overview-audit");
   if (!audit.length) {
@@ -263,7 +295,7 @@ async function loadPermissions() {
     "read_file", "list_dir", "get_system_info", "search_web", "fetch_webpage", "clipboard_read", "clipboard_write",
     "load_skill", "save_memory", "search_memory", "see_screen", "find_text_on_screen", "locate_on_screen", "play_music",
     "media_control", "list_windows", "focus_window", "wait_ms", "list_browser_tabs",
-    "switch_browser_tab", "navigate_browser_tab", "ui_inspect"
+    "switch_browser_tab", "navigate_browser_tab", "ui_inspect", "list_schedules"
   ]);
   const defaultPol = (name) => DEFAULT_ALLOW_TOOLS.has(name) ? "allow" : "ask";
   const normPol = (raw, name) => {
@@ -794,7 +826,83 @@ document.getElementById("btn-save-skill").addEventListener("click", async () => 
 async function loadSkills() {
   currentConfig = await invoke("get_config");
   allSkills = await invoke("get_skills");
+  await loadSkillDrafts();
   renderSkills(document.getElementById("skills-search").value || "");
+}
+
+async function updateDraftBadge() {
+  try {
+    const drafts = await invoke("list_skill_drafts");
+    const pendingCount = (drafts || []).filter((d) => d.status === "pending").length;
+    const badge = document.getElementById("skills-draft-badge");
+    if (!badge) return;
+    badge.textContent = String(pendingCount);
+    badge.classList.toggle("hidden", pendingCount === 0);
+  } catch (_) {}
+}
+
+async function loadSkillDrafts() {
+  const section = document.getElementById("skill-drafts-section");
+  const listEl = document.getElementById("skill-drafts-list");
+  if (!section || !listEl) return;
+  try {
+    const drafts = await invoke("list_skill_drafts");
+    const pending = (drafts || []).filter((d) => d.status === "pending");
+    const badge = document.getElementById("skills-draft-badge");
+    if (badge) {
+      badge.textContent = String(pending.length);
+      badge.classList.toggle("hidden", pending.length === 0);
+    }
+    if (!pending.length) {
+      section.classList.add("hidden");
+      listEl.innerHTML = "";
+      return;
+    }
+    section.classList.remove("hidden");
+    listEl.innerHTML = pending.map((d) => `
+      <div class="draft-card">
+        <div class="panel-head" style="margin-bottom:0;">
+          <div>
+            <strong>${escapeHtml(d.name)}</strong>
+            <span class="pill-badge pill-ask">${escapeHtml(String(d.step_count))} steps</span>
+          </div>
+          <div class="row">
+            <button class="primary draft-approve" data-id="${d.id}">Approve &amp; Save Skill</button>
+            <button class="danger draft-dismiss" data-id="${d.id}">Dismiss</button>
+          </div>
+        </div>
+        <div class="item-body">${escapeHtml(d.description)}</div>
+        <div class="item-meta">Trigger: ${escapeHtml(d.trigger_summary)} · Created ${escapeHtml(d.created_at)}</div>
+        <pre class="draft-preview">${escapeHtml(d.markdown_body)}</pre>
+      </div>
+    `).join("");
+
+    listEl.querySelectorAll(".draft-approve").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const savedName = await invoke("approve_skill_draft", { id: Number(btn.dataset.id) });
+          showToast(`Skill "${savedName}" approved & activated`);
+          await loadSkills();
+        } catch (err) {
+          showToast(String(err), true);
+        }
+      });
+    });
+
+    listEl.querySelectorAll(".draft-dismiss").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await invoke("dismiss_skill_draft", { id: Number(btn.dataset.id) });
+          showToast("Skill draft dismissed");
+          await loadSkillDrafts();
+        } catch (err) {
+          showToast(String(err), true);
+        }
+      });
+    });
+  } catch (err) {
+    showToast(String(err), true);
+  }
 }
 
 function renderSkills(filter) {
@@ -998,6 +1106,352 @@ document.getElementById("btn-dash-save-cfg").addEventListener("click", async () 
   await invoke("update_config", { payload: currentConfig });
   document.getElementById("d-save-status").textContent = "Settings saved.";
   showToast("Settings saved");
+});
+
+// Token Usage Analytics
+function formatLocalDate(dt) {
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, "0");
+  const d = String(dt.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function formatCompactNum(n) {
+  const val = Number(n || 0);
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2)}M`;
+  if (val >= 1_000) return `${(val / 1_000).toFixed(1)}k`;
+  return val.toLocaleString();
+}
+
+let tokFiltersInitialized = false;
+function ensureTokDefaultDates() {
+  if (tokFiltersInitialized) return;
+  tokFiltersInitialized = true;
+  applyTokQuickRange("daily", false);
+}
+
+function applyTokQuickRange(range, reload = true) {
+  const now = new Date();
+  const fromEl = document.getElementById("tok-from");
+  const toEl = document.getElementById("tok-to");
+  const groupEl = document.getElementById("tok-group");
+  document.querySelectorAll("#tok-range-pills .cat-pill").forEach((p) => {
+    p.classList.toggle("active", p.dataset.range === range);
+  });
+
+  if (range === "daily") {
+    const iso = formatLocalDate(now);
+    fromEl.value = iso;
+    toEl.value = iso;
+    groupEl.value = "hour";
+  } else if (range === "weekly") {
+    const start = new Date(now);
+    start.setDate(start.getDate() - 6);
+    fromEl.value = formatLocalDate(start);
+    toEl.value = formatLocalDate(now);
+    groupEl.value = "day";
+  } else if (range === "monthly") {
+    const start = new Date(now);
+    start.setDate(start.getDate() - 29);
+    fromEl.value = formatLocalDate(start);
+    toEl.value = formatLocalDate(now);
+    groupEl.value = "day";
+  } else {
+    fromEl.value = "";
+    toEl.value = "";
+    groupEl.value = "month";
+  }
+  if (reload) loadTokenUsage();
+}
+
+function currentTokQuery() {
+  ensureTokDefaultDates();
+  return {
+    startDate: document.getElementById("tok-from").value || null,
+    endDate: document.getElementById("tok-to").value || null,
+    groupBy: document.getElementById("tok-group").value || "day",
+    provider: document.getElementById("tok-provider").value || "all",
+    model: document.getElementById("tok-model").value || "all",
+  };
+}
+
+async function loadTokenUsage() {
+  const q = currentTokQuery();
+  try {
+    const rep = await invoke("get_token_usage", q);
+    const provSel = document.getElementById("tok-provider");
+    const modSel = document.getElementById("tok-model");
+    const prevProv = provSel.value;
+    const prevMod = modSel.value;
+
+    provSel.innerHTML = `<option value="all">All Providers</option>` +
+      (rep.providers || []).map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("");
+    if (prevProv && Array.from(provSel.options).some((o) => o.value === prevProv)) provSel.value = prevProv;
+
+    modSel.innerHTML = `<option value="all">All Models</option>` +
+      (rep.models || []).map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
+    if (prevMod && Array.from(modSel.options).some((o) => o.value === prevMod)) modSel.value = prevMod;
+
+    const s = rep.summary || {};
+    const avgPerCall = s.total_calls ? Math.round((s.total_tokens || 0) / s.total_calls) : 0;
+    const cards = [
+      { label: "Total Tokens", value: formatCompactNum(s.total_tokens) },
+      { label: "Prompt / Input", value: formatCompactNum(s.total_prompt) },
+      { label: "Output Tokens", value: formatCompactNum(s.total_output) },
+      { label: "Reasoning Tokens", value: formatCompactNum(s.total_thoughts) },
+      { label: "Est. API Cost", value: `$${Number(s.est_cost_usd || 0).toFixed(4)}` },
+      { label: "LLM Calls (Avg)", value: `${s.total_calls || 0} (${formatCompactNum(avgPerCall)}/call)` },
+    ];
+    document.getElementById("tok-summary-cards").innerHTML = cards
+      .map((c) => `<div class="card"><div class="card-label">${escapeHtml(c.label)}</div><div class="card-value">${escapeHtml(c.value)}</div></div>`)
+      .join("");
+
+    renderTokenChartSvg(rep.series || []);
+    renderTokenBreakdowns(rep.by_model || [], rep.by_source || [], s.total_tokens || 0);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+function renderTokenChartSvg(series) {
+  const wrap = document.getElementById("tok-chart-wrap");
+  if (!wrap) return;
+  if (!series.length) {
+    wrap.innerHTML = `<div class="item-meta" style="padding:36px 12px; text-align:center;">No token usage recorded for this filter range yet.</div>`;
+    return;
+  }
+  const maxTotal = Math.max(1, ...series.map((b) => Number(b.total_tokens || 0)));
+  const padL = 48;
+  const padR = 16;
+  const padT = 16;
+  const padB = 34;
+  const plotW = Math.max(540, series.length * 36) - padL - padR;
+  const svgW = plotW + padL + padR;
+  const svgH = 230;
+  const plotH = svgH - padT - padB;
+  const slotW = plotW / series.length;
+  const barW = Math.max(10, Math.min(34, slotW * 0.62));
+
+  const gridSteps = [0, 0.25, 0.5, 0.75, 1];
+  const gridSvg = gridSteps.map((f) => {
+    const y = (padT + plotH * (1 - f)).toFixed(1);
+    const val = Math.round(maxTotal * f);
+    return `<line x1="${padL}" y1="${y}" x2="${svgW - padR}" y2="${y}" class="tok-grid-line" />
+      <text x="${padL - 6}" y="${Number(y) + 3}" text-anchor="end" class="tok-axis-label">${escapeHtml(formatCompactNum(val))}</text>`;
+  }).join("");
+
+  const labelStep = Math.max(1, Math.ceil(series.length / 10));
+  const barsSvg = series.map((b, idx) => {
+    const x = padL + idx * slotW + (slotW - barW) / 2;
+    const pTok = Number(b.prompt_tokens || 0);
+    const oTok = Number(b.output_tokens || 0);
+    const tTok = Number(b.thoughts_tokens || 0);
+
+    const pH = (pTok / maxTotal) * plotH;
+    const oH = (oTok / maxTotal) * plotH;
+    const tH = (tTok / maxTotal) * plotH;
+
+    const pY = padT + plotH - pH;
+    const oY = pY - oH;
+    const tY = oY - tH;
+
+    const lbl = idx % labelStep === 0
+      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${svgH - 10}" text-anchor="middle" class="tok-axis-label">${escapeHtml(b.bucket.length > 11 ? b.bucket.slice(5) : b.bucket)}</text>`
+      : "";
+
+    return `<g class="tok-bar-group" data-idx="${idx}">
+      <rect x="${x.toFixed(1)}" y="${pY.toFixed(1)}" width="${barW.toFixed(1)}" height="${pH.toFixed(1)}" fill="#10b981" rx="2" />
+      <rect x="${x.toFixed(1)}" y="${oY.toFixed(1)}" width="${barW.toFixed(1)}" height="${oH.toFixed(1)}" fill="#38bdf8" rx="2" />
+      <rect x="${x.toFixed(1)}" y="${tY.toFixed(1)}" width="${barW.toFixed(1)}" height="${tH.toFixed(1)}" fill="#a78bfa" rx="2" />
+      ${lbl}
+    </g>`;
+  }).join("");
+
+  wrap.innerHTML = `<svg class="tok-svg" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="none">${gridSvg}${barsSvg}</svg><div id="tok-tooltip" class="tok-tooltip hidden"></div>`;
+  const tip = document.getElementById("tok-tooltip");
+  wrap.querySelectorAll(".tok-bar-group").forEach((g) => {
+    g.addEventListener("mousemove", (ev) => {
+      const b = series[Number(g.dataset.idx)];
+      if (!b || !tip) return;
+      tip.innerHTML = `<strong>${escapeHtml(b.bucket)}</strong><br/>Total: ${Number(b.total_tokens).toLocaleString()} (${b.calls} calls)<br/>Prompt: ${Number(b.prompt_tokens).toLocaleString()} · Output: ${Number(b.output_tokens).toLocaleString()} · Reasoning: ${Number(b.thoughts_tokens).toLocaleString()}<br/>Est. Cost: $${Number(b.est_cost_usd || 0).toFixed(4)}`;
+      const rect = wrap.getBoundingClientRect();
+      tip.style.left = `${Math.min(rect.width - 210, Math.max(8, ev.clientX - rect.left + 12))}px`;
+      tip.style.top = `${Math.max(4, ev.clientY - rect.top - 48)}px`;
+      tip.classList.remove("hidden");
+    });
+    g.addEventListener("mouseleave", () => tip?.classList.add("hidden"));
+  });
+}
+
+function renderTokenBreakdowns(byModel, bySource, grandTotal) {
+  const denom = Math.max(1, Number(grandTotal || 0));
+  const modelEl = document.getElementById("tok-by-model");
+  modelEl.innerHTML = byModel.length
+    ? byModel.map((m) => {
+        const pct = Math.min(100, Math.round((Number(m.total_tokens) / denom) * 100));
+        return `<div class="bar-row">
+          <div class="bar-row-head">
+            <span><strong>${escapeHtml(m.provider)}</strong> · ${escapeHtml(m.model)}</span>
+            <span>${formatCompactNum(m.total_tokens)} (${pct}%) · $${Number(m.est_cost_usd || 0).toFixed(4)}</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+        </div>`;
+      }).join("")
+    : `<div class="item-meta">No model data yet.</div>`;
+
+  const sourceEl = document.getElementById("tok-by-source");
+  sourceEl.innerHTML = bySource.length
+    ? bySource.map((src) => {
+        const pct = Math.min(100, Math.round((Number(src.total_tokens) / denom) * 100));
+        return `<div class="bar-row">
+          <div class="bar-row-head">
+            <span><strong>${escapeHtml(src.source)}</strong> (${src.calls} calls)</span>
+            <span>${formatCompactNum(src.total_tokens)} (${pct}%) · $${Number(src.est_cost_usd || 0).toFixed(4)}</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+        </div>`;
+      }).join("")
+    : `<div class="item-meta">No source data yet.</div>`;
+}
+
+document.querySelectorAll("#tok-range-pills .cat-pill").forEach((btn) => {
+  btn.addEventListener("click", () => applyTokQuickRange(btn.dataset.range, true));
+});
+["tok-from", "tok-to"].forEach((id) => {
+  document.getElementById(id)?.addEventListener("change", () => {
+    document.querySelectorAll("#tok-range-pills .cat-pill").forEach((p) => p.classList.remove("active"));
+    loadTokenUsage();
+  });
+});
+["tok-group", "tok-provider", "tok-model"].forEach((id) => {
+  document.getElementById(id)?.addEventListener("change", () => loadTokenUsage());
+});
+
+document.getElementById("btn-export-tokens-csv")?.addEventListener("click", async () => {
+  try {
+    const q = currentTokQuery();
+    const csv = await invoke("export_token_usage_csv", {
+      startDate: q.startDate,
+      endDate: q.endDate,
+      provider: q.provider,
+      model: q.model,
+    });
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `miko-tokens-${q.startDate || "all"}-to-${q.endDate || "now"}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast("Token usage CSV downloaded");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+document.getElementById("btn-clear-tokens")?.addEventListener("click", async () => {
+  if (!confirm("Clear all recorded token usage analytics?")) return;
+  try {
+    await invoke("clear_token_usage");
+    showToast("Token usage stats cleared");
+    await loadTokenUsage();
+    await loadOverview();
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+// Proactive Local Scheduler
+async function loadSchedules() {
+  const el = document.getElementById("schedules-list");
+  if (!el) return;
+  try {
+    const jobs = await invoke("list_scheduled_jobs");
+    if (!jobs.length) {
+      el.innerHTML = `<div class="card">No proactive schedules yet. Create one above or ask MIKO in chat to schedule a recurring check.</div>`;
+      return;
+    }
+    el.innerHTML = jobs.map((j) => `
+      <div class="list-item sched-card">
+        <div style="flex:1;">
+          <div class="item-meta">
+            <strong>${escapeHtml(j.name)}</strong>
+            · <span class="pill-badge ${j.enabled ? "pill-allow" : "pill-block"}">${j.enabled ? "Enabled" : "Paused"}</span>
+            · <span class="pill-badge pill-ask">${escapeHtml(j.schedule_kind)}: ${escapeHtml(j.schedule_expr)}</span>
+            · Delivery: ${escapeHtml(j.delivery)} · Catch-up: ${j.catch_up_window_mins}m
+          </div>
+          <div class="item-body" style="margin-top:4px;">${escapeHtml(j.prompt)}</div>
+          <div class="item-meta" style="margin-top:4px;">
+            Next: ${escapeHtml(j.next_run_at || "n/a")} · Last: ${escapeHtml(j.last_run_at || "never")} (${escapeHtml(j.last_status)})
+            ${j.last_result ? `<br/>Last output: ${escapeHtml(j.last_result)}` : ""}
+          </div>
+        </div>
+        <div class="row">
+          <button class="sched-run" data-id="${j.id}">Run Now</button>
+          <button class="sched-toggle" data-id="${j.id}" data-enabled="${j.enabled ? "1" : "0"}">${j.enabled ? "Pause" : "Resume"}</button>
+          <button class="sched-del danger" data-id="${j.id}">Delete</button>
+        </div>
+      </div>
+    `).join("");
+
+    el.querySelectorAll(".sched-run").forEach((b) => {
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        b.textContent = "Running...";
+        try {
+          await invoke("run_scheduled_job_now", { id: Number(b.dataset.id) });
+          showToast("Scheduled job executed");
+          await loadSchedules();
+        } catch (err) {
+          showToast(String(err), true);
+        } finally {
+          b.disabled = false;
+        }
+      });
+    });
+
+    el.querySelectorAll(".sched-toggle").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const nextEnabled = b.dataset.enabled !== "1";
+        await invoke("toggle_scheduled_job", { id: Number(b.dataset.id), enabled: nextEnabled });
+        await loadSchedules();
+      });
+    });
+
+    el.querySelectorAll(".sched-del").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await invoke("delete_scheduled_job", { id: Number(b.dataset.id) });
+        showToast("Schedule deleted");
+        await loadSchedules();
+      });
+    });
+  } catch (err) {
+    showToast(String(err), true);
+  }
+}
+
+document.getElementById("btn-create-sched")?.addEventListener("click", async () => {
+  const name = document.getElementById("sched-name").value.trim();
+  const scheduleKind = document.getElementById("sched-kind").value;
+  const scheduleExpr = document.getElementById("sched-expr").value.trim();
+  const delivery = document.getElementById("sched-delivery").value;
+  const catchUpWindowMins = Number(document.getElementById("sched-catchup").value) || 0;
+  const prompt = document.getElementById("sched-prompt").value.trim();
+  if (!name || !scheduleExpr || !prompt) {
+    showToast("Please fill job name, schedule expression, and prompt", true);
+    return;
+  }
+  try {
+    await invoke("create_scheduled_job", { name, prompt, scheduleKind, scheduleExpr, delivery, catchUpWindowMins });
+    document.getElementById("sched-name").value = "";
+    document.getElementById("sched-prompt").value = "";
+    showToast(`Schedule "${name}" created`);
+    await loadSchedules();
+  } catch (err) {
+    showToast(String(err), true);
+  }
 });
 
 function escapeHtml(s) {

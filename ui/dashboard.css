@@ -52,7 +52,7 @@ body {
 }
 
 .sidebar {
-  width: 224px;
+  width: 244px;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
@@ -80,8 +80,22 @@ body {
 .sb-nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   flex: 1;
+}
+
+.nav-group {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  opacity: 0.72;
+  padding: 10px 10px 3px;
+}
+
+.nav-group.first {
+  padding-top: 2px;
 }
 
 .nav-item {
@@ -89,11 +103,28 @@ body {
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-muted);
-  padding: 9px 12px;
+  padding: 7.5px 10px;
   border-radius: 9px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
+}
+
+.nav-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.nav-ico {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.nav-item.active .nav-ico {
+  opacity: 1;
 }
 
 .nav-item:hover {
@@ -646,3 +677,190 @@ body.theme-light .connector-logo.mono {
   font-weight: 700;
   letter-spacing: 0.02em;
 }
+
+/* v1.4.0 Token Usage, Schedules & Auto-Skill Drafts */
+.nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nav-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid var(--accent);
+}
+
+.tok-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.range-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tok-filter-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+
+.tok-filter-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.tok-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.leg-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.leg-prompt { background: #10b981; }
+.leg-output { background: #38bdf8; }
+.leg-thoughts { background: #a78bfa; }
+
+.tok-chart-wrap {
+  position: relative;
+  width: 100%;
+  min-height: 220px;
+  overflow-x: auto;
+}
+
+.tok-svg {
+  width: 100%;
+  height: 230px;
+  display: block;
+}
+
+.tok-grid-line {
+  stroke: var(--border);
+  stroke-dasharray: 3 3;
+}
+
+.tok-axis-label {
+  fill: var(--text-muted);
+  font-size: 10px;
+}
+
+.tok-bar-group rect {
+  transition: opacity 0.15s ease;
+}
+
+.tok-bar-group:hover rect {
+  opacity: 0.85;
+}
+
+.tok-tooltip {
+  position: absolute;
+  pointer-events: none;
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  z-index: 20;
+  white-space: nowrap;
+}
+
+.tok-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 0;
+}
+
+.bar-row-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #10b981, #38bdf8);
+}
+
+.draft-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+}
+
+.draft-preview {
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  color: var(--text-primary);
+}
+
+.sched-card {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.card.clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.card.clickable:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+

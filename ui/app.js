@@ -318,6 +318,11 @@ listen("miko-event", (e) => {
       drawerUpdateBtn.disabled = true;
       drawerUpdateBtn.textContent = "Updating...";
     }
+  } else if (event === "scheduled_job_result" && data?.reply) {
+    const tag = data.missed_mins > 0 ? ` (catch-up +${data.missed_mins}m)` : "";
+    appendMessage("assistant", `[Schedule: ${data.name}${tag}]\n${data.reply}`);
+  } else if (event === "skill_draft_created" && data?.name) {
+    appendMessage("assistant", `Workflow completed cleanly. Drafted reusable skill "${data.name}" (${data.step_count} steps) — review & approve it in Dashboard → Skills & Playbooks.`);
   }
 });
 

@@ -5,6 +5,15 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-07
+
+### Added
+- **Token Usage & Cost Analytics Dashboard (`memory.rs`, `llm.rs`, `dashboard.html`, `dashboard.js`)**: Tracks prompt, output, reasoning, and estimated API cost across every multi-step chat, vision, reflection, skill-draft, and scheduled run (`token_usage` SQLite table). Includes **Daily / Weekly / Monthly / All Time** presets, custom `From` / `To` date range + Provider/Model filters, an interactive pure-SVG stacked bar chart, By-Model / By-Source breakdowns, an Overview **Tokens Today** card, and one-click RFC-4180 CSV download.
+- **Prompt-Cache Prefix Split, SQLite FTS5 Search & Auto-Compaction (`memory.rs`, `llm.rs`, `lib.rs`)**: Splits MIKO's static cacheable system prefix from turn-dynamic context (`dynamic_context`, with Anthropic `cache_control: {"type": "ephemeral"}`), indexes `messages` and `facts` in SQLite FTS5 (`messages_fts` / `facts_fts`) with BM25 ranking and sanitized query fallback, adds rolling `session_summaries` auto-compaction (`>= 14` turns or `> 14,000` chars), and trims older in-loop tool outputs (`> 16,000` chars).
+- **Proactive Local Scheduler with Wake Catch-Up (`scheduler.rs`, `tools.rs`, `lib.rs`, `dashboard.html`)**: Pure-Rust scheduler supporting `interval`, `daily`, `weekdays`, `weekly`, `once`, and 5-field `cron` expressions, configurable wake catch-up windows (`catch_up_window_mins`), a 20-second background tick loop with MCP tool execution (`ask_permission: None` safety gate), voice readout + drawer delivery, `create_schedule` / `list_schedules` / `delete_schedule` tools, and a new **Schedules** Dashboard tab.
+- **Approval-Gated Auto-Skill Drafting (`learning.rs`, `memory.rs`, `dashboard.js`)**: Automatically drafts a reusable `SKILL.md` playbook after clean `>= 4`-step workflows (no errors, user denials, or step-limit hits), filters out secrets and guardrail bypasses, stores drafts as `status = 'pending'`, and surfaces them in **Dashboard -> Skills & Playbooks** for explicit user **Approve & Save** or **Dismiss**.
+- **Reorganized 4-Group Dashboard Sidebar (`dashboard.html`, `dashboard.css`, `dashboard.js`)**: Organized navigation into **Home**, **Automation & Tools**, **Trust & Control**, and **System** with 15px monochrome SVG icons and clickable **AI Brain** / **Tokens Today** shortcuts on Overview.
+
 ## [1.3.1] - 2026-12-06
 
 ### Added

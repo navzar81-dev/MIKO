@@ -71,6 +71,13 @@ impl LoopBreaker {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct LlmUsage {
+    pub prompt_tokens: u64,
+    pub output_tokens: u64,
+    pub thoughts_tokens: u64,
+}
+
 fn aborted_result(
     reply: &str,
     had_tool_error: bool,
@@ -82,6 +89,7 @@ fn aborted_result(
     prompt_tokens: Option<u64>,
     output_tokens: Option<u64>,
     thoughts_tokens: Option<u64>,
+    tool_steps: usize,
 ) -> AgentTurnResult {
     AgentTurnResult {
         reply: reply.to_string(),
@@ -95,6 +103,7 @@ fn aborted_result(
         prompt_tokens,
         output_tokens,
         thoughts_tokens,
+        tool_steps,
     }
 }
 
@@ -111,6 +120,123 @@ pub struct AgentTurnResult {
     pub prompt_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub thoughts_tokens: Option<u64>,
+    pub tool_steps: usize,
+}
+
+pub fn compact_tool_result_text(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        return raw.to_string();
+    }
+    let clipped: String = raw.chars().take(max_chars).collect();
+    format!("{}\n...[compacted older tool output]...", clipped)
+}
+
+fn attach_dynamic_context_to_history(
+    history: &[(String, String)],
+    dynamic_context: &str,
+) -> Vec<(String, String)> {
+    let mut out = history.to_vec();
+    let dyn_trimmed = dynamic_context.trim();
+    if dyn_trimmed.is_empty() {
+        return out;
+    }
+    if let Some((_role, last_msg)) = out.iter_mut().rev().find(|(r, _)| r == "user") {
+        *last_msg = format!(
+            "[Live Turn Context]\n{}\n\n[User Request]\n{}",
+            dyn_trimmed, last_msg
+        );
+    } else {
+        out.push(("user".to_string(), format!("[Live Turn Context]\n{}", dyn_trimmed)));
+    }
+    out
+}
+
+fn compact_openai_tool_history(messages: &mut [Value], budget_chars: usize) {
+    let tool_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m["role"] == "tool")
+        .map(|(i, _)| i)
+        .collect();
+    if tool_indices.len() <= 2 {
+        return;
+    }
+    let total_chars: usize = tool_indices
+        .iter()
+        .map(|&i| messages[i]["content"].as_str().map(|s| s.len()).unwrap_or(0))
+        .sum();
+    if total_chars <= budget_chars {
+        return;
+    }
+    let compact_until = tool_indices.len() - 2;
+    for &idx in &tool_indices[..compact_until] {
+        if let Some(txt) = messages[idx]["content"].as_str() {
+            let compacted = compact_tool_result_text(txt, 480);
+            messages[idx]["content"] = Value::String(compacted);
+        }
+    }
+}
+
+fn compact_gemini_tool_history(contents: &mut [Value], budget_chars: usize) {
+    let mut total_chars = 0usize;
+    let mut fr_positions: Vec<(usize, usize)> = Vec::new();
+    for (ci, c) in contents.iter().enumerate() {
+        if let Some(parts) = c["parts"].as_array() {
+            for (pi, p) in parts.iter().enumerate() {
+                if let Some(s) = p.pointer("/functionResponse/response/result").and_then(|v| v.as_str()) {
+                    total_chars += s.len();
+                    fr_positions.push((ci, pi));
+                }
+            }
+        }
+    }
+    if fr_positions.len() <= 2 || total_chars <= budget_chars {
+        return;
+    }
+    let compact_until = fr_positions.len() - 2;
+    for &(ci, pi) in &fr_positions[..compact_until] {
+        if let Some(s) = contents[ci]["parts"][pi]
+            .pointer("/functionResponse/response/result")
+            .and_then(|v| v.as_str())
+            .map(|x| x.to_string())
+        {
+            let compacted = compact_tool_result_text(&s, 480);
+            contents[ci]["parts"][pi]["functionResponse"]["response"]["result"] =
+                Value::String(compacted);
+        }
+    }
+}
+
+fn compact_anthropic_tool_history(messages: &mut [Value], budget_chars: usize) {
+    let mut total_chars = 0usize;
+    let mut tr_positions: Vec<(usize, usize)> = Vec::new();
+    for (mi, m) in messages.iter().enumerate() {
+        if m["role"] == "user" {
+            if let Some(blocks) = m["content"].as_array() {
+                for (bi, b) in blocks.iter().enumerate() {
+                    if b["type"] == "tool_result" {
+                        if let Some(s) = b["content"].as_str() {
+                            total_chars += s.len();
+                            tr_positions.push((mi, bi));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if tr_positions.len() <= 2 || total_chars <= budget_chars {
+        return;
+    }
+    let compact_until = tr_positions.len() - 2;
+    for &(mi, bi) in &tr_positions[..compact_until] {
+        if let Some(s) = messages[mi]["content"][bi]["content"]
+            .as_str()
+            .map(|x| x.to_string())
+        {
+            let compacted = compact_tool_result_text(&s, 480);
+            messages[mi]["content"][bi]["content"] = Value::String(compacted);
+        }
+    }
 }
 
 pub fn split_think_tags(raw: &str) -> (Option<String>, String) {
@@ -307,11 +433,11 @@ async fn emit_thought(
     .await;
 }
 
-pub async fn complete_json_prompt(
+pub async fn complete_json_prompt_with_usage(
     cfg: &LLMConfig,
     system_prompt: &str,
     user_prompt: &str,
-) -> Result<String, String> {
+) -> Result<(String, LlmUsage), String> {
     let base = resolve_base_url(cfg);
     let key = resolve_key(cfg);
     let client = http_client();
@@ -332,6 +458,11 @@ pub async fn complete_json_prompt(
                 return Err(format!("Gemini HTTP {}", resp.status()));
             }
             let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let usage = LlmUsage {
+                prompt_tokens: data.pointer("/usageMetadata/promptTokenCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                output_tokens: data.pointer("/usageMetadata/candidatesTokenCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                thoughts_tokens: data.pointer("/usageMetadata/thoughtsTokenCount").and_then(|v| v.as_u64()).unwrap_or(0),
+            };
             let parts = data["candidates"][0]["content"]["parts"]
                 .as_array()
                 .cloned()
@@ -341,7 +472,7 @@ pub async fn complete_json_prompt(
                 .filter(|p| !p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false))
                 .filter_map(|p| p.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()))
                 .collect();
-            Ok(text.join("\n").trim().to_string())
+            Ok((text.join("\n").trim().to_string(), usage))
         }
         "anthropic" => {
             if key.is_empty() {
@@ -366,13 +497,18 @@ pub async fn complete_json_prompt(
                 return Err(format!("Anthropic HTTP {}", resp.status()));
             }
             let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let usage = LlmUsage {
+                prompt_tokens: data.pointer("/usage/input_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                output_tokens: data.pointer("/usage/output_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                thoughts_tokens: 0,
+            };
             let blocks = data["content"].as_array().cloned().unwrap_or_default();
             let text: Vec<String> = blocks
                 .iter()
                 .filter(|b| b["type"] == "text")
                 .filter_map(|b| b["text"].as_str().map(|s| s.to_string()))
                 .collect();
-            Ok(text.join("\n").trim().to_string())
+            Ok((text.join("\n").trim().to_string(), usage))
         }
         _ => {
             let payload = json!({
@@ -397,11 +533,26 @@ pub async fn complete_json_prompt(
                 return Err(format!("HTTP {}", resp.status()));
             }
             let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let usage = LlmUsage {
+                prompt_tokens: data.pointer("/usage/prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                output_tokens: data.pointer("/usage/completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                thoughts_tokens: data.pointer("/usage/completion_tokens_details/reasoning_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+            };
             let raw = data["choices"][0]["message"]["content"].as_str().unwrap_or("");
             let (_, clean) = split_think_tags(raw);
-            Ok(clean)
+            Ok((clean, usage))
         }
     }
+}
+
+pub async fn complete_json_prompt(
+    cfg: &LLMConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String, String> {
+    complete_json_prompt_with_usage(cfg, system_prompt, user_prompt)
+        .await
+        .map(|(txt, _)| txt)
 }
 
 async fn emit_reply_chunk(
@@ -428,6 +579,7 @@ async fn execute_tool_batch(
     prompt_tokens: Option<u64>,
     output_tokens: Option<u64>,
     thoughts_tokens: Option<u64>,
+    tool_steps: usize,
     on_status: &mut StatusCb<'_>,
 ) -> Result<Vec<(String, String, String)>, AgentTurnResult> {
     if breaker.has_permission_block() && !calls.is_empty() {
@@ -442,6 +594,7 @@ async fn execute_tool_batch(
             prompt_tokens,
             output_tokens,
             thoughts_tokens,
+            tool_steps,
         ));
     }
 
@@ -463,6 +616,7 @@ async fn execute_tool_batch(
                 prompt_tokens,
                 output_tokens,
                 thoughts_tokens,
+                tool_steps,
             ));
         }
         for (_, name, _) in &calls {
@@ -503,6 +657,7 @@ async fn execute_tool_batch(
                     prompt_tokens,
                     output_tokens,
                     thoughts_tokens,
+                    tool_steps,
                 ));
             }
             let args_str = args.to_string();
@@ -542,6 +697,7 @@ async fn execute_tool_batch(
                 prompt_tokens,
                 output_tokens,
                 thoughts_tokens,
+                tool_steps,
             ));
         }
         if result.contains("[PERMISSION_BLOCKED]") {
@@ -557,6 +713,7 @@ async fn execute_tool_batch(
                     prompt_tokens,
                     output_tokens,
                     thoughts_tokens,
+                    tool_steps,
                 ));
             }
         }
@@ -572,6 +729,7 @@ async fn execute_tool_batch(
                 prompt_tokens,
                 output_tokens,
                 thoughts_tokens,
+                tool_steps,
             ));
         }
         let wrapped = guardrails::wrap_untrusted_tool_output(
@@ -590,6 +748,7 @@ pub async fn run_agent_turn(
     guardrails_cfg: &GuardrailsConfig,
     perms: &PermissionsConfig,
     system_prompt: &str,
+    dynamic_context: &str,
     history: &[(String, String)],
     tools_schema: &[Value],
     thinking_open: bool,
@@ -598,6 +757,7 @@ pub async fn run_agent_turn(
     mut on_status: StatusCb<'_>,
 ) -> Result<AgentTurnResult, String> {
     let started = std::time::Instant::now();
+    let effective_history = attach_dynamic_context_to_history(history, dynamic_context);
     let mut res = match cfg.provider.as_str() {
         "gemini" => {
             run_gemini(
@@ -605,7 +765,7 @@ pub async fn run_agent_turn(
                 guardrails_cfg,
                 perms,
                 system_prompt,
-                history,
+                &effective_history,
                 tools_schema,
                 thinking_open,
                 abort_actions,
@@ -620,7 +780,7 @@ pub async fn run_agent_turn(
                 guardrails_cfg,
                 perms,
                 system_prompt,
-                history,
+                &effective_history,
                 tools_schema,
                 abort_actions,
                 &exec_tool,
@@ -634,7 +794,7 @@ pub async fn run_agent_turn(
                 guardrails_cfg,
                 perms,
                 system_prompt,
-                history,
+                &effective_history,
                 tools_schema,
                 thinking_open,
                 abort_actions,
@@ -678,12 +838,18 @@ async fn run_openai_compat(
     let mut tool_events = Vec::new();
     let mut failed_tools = Vec::new();
     let mut had_native_thinking = false;
-    let mut prompt_tokens = None;
-    let mut output_tokens = None;
-    let mut thoughts_tokens = None;
+    let mut total_prompt: u64 = 0;
+    let mut total_output: u64 = 0;
+    let mut total_thoughts: u64 = 0;
+    let mut saw_usage = false;
+    let mut total_tool_steps: usize = 0;
     let mut breaker = LoopBreaker::new();
 
     for _ in 0..cfg.max_tool_steps {
+        let cur_p = if saw_usage { Some(total_prompt) } else { None };
+        let cur_o = if saw_usage { Some(total_output) } else { None };
+        let cur_t = if saw_usage && total_thoughts > 0 { Some(total_thoughts) } else { None };
+
         if abort_actions.load(Ordering::SeqCst) {
             return Ok(aborted_result(
                 "Stopped the current task.",
@@ -693,9 +859,10 @@ async fn run_openai_compat(
                 tool_events,
                 failed_tools,
                 had_native_thinking,
-                prompt_tokens,
-                output_tokens,
-                thoughts_tokens,
+                cur_p,
+                cur_o,
+                cur_t,
+                total_tool_steps,
             ));
         }
 
@@ -705,6 +872,9 @@ async fn run_openai_compat(
             "temperature": cfg.temperature,
             "stream": true
         });
+        if matches!(cfg.provider.as_str(), "openai" | "openrouter") {
+            payload["stream_options"] = json!({"include_usage": true});
+        }
         if cfg.provider == "openrouter" && thinking_open {
             payload["include_reasoning"] = json!(true);
         }
@@ -725,6 +895,10 @@ async fn run_openai_compat(
         let mut msg_content = String::new();
         let mut msg_thought = String::new();
         let mut tc_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+        let mut step_prompt: u64 = 0;
+        let mut step_output: u64 = 0;
+        let mut step_thoughts: u64 = 0;
+        let mut step_saw_usage = false;
 
         if let Ok(mut resp) = req.send().await {
             if resp.status().is_success() {
@@ -751,9 +925,10 @@ async fn run_openai_compat(
                                 tool_events,
                                 failed_tools,
                                 had_native_thinking,
-                                prompt_tokens,
-                                output_tokens,
-                                thoughts_tokens,
+                                cur_p,
+                                cur_o,
+                                cur_t,
+                                total_tool_steps,
                             ));
                         }
                         for line in consume_sse_lines(&mut byte_buf, &chunk) {
@@ -769,12 +944,19 @@ async fn run_openai_compat(
                             };
                             saw_sse_event = true;
                             if let Some(u) = ev.get("usage") {
-                                prompt_tokens = u.get("prompt_tokens").and_then(|v| v.as_u64()).or(prompt_tokens);
-                                output_tokens = u.get("completion_tokens").and_then(|v| v.as_u64()).or(output_tokens);
-                                thoughts_tokens = u
-                                    .pointer("/completion_tokens_details/reasoning_tokens")
-                                    .and_then(|v| v.as_u64())
-                                    .or(thoughts_tokens);
+                                if !u.is_null() {
+                                    if let Some(v) = u.get("prompt_tokens").and_then(|v| v.as_u64()) {
+                                        step_prompt = v;
+                                        step_saw_usage = true;
+                                    }
+                                    if let Some(v) = u.get("completion_tokens").and_then(|v| v.as_u64()) {
+                                        step_output = v;
+                                        step_saw_usage = true;
+                                    }
+                                    if let Some(v) = u.pointer("/completion_tokens_details/reasoning_tokens").and_then(|v| v.as_u64()) {
+                                        step_thoughts = v;
+                                    }
+                                }
                             }
                             let delta = &ev["choices"][0]["delta"];
                             if let Some(r) = delta
@@ -848,9 +1030,10 @@ async fn run_openai_compat(
                 tool_events,
                 failed_tools,
                 had_native_thinking,
-                prompt_tokens,
-                output_tokens,
-                thoughts_tokens,
+                cur_p,
+                cur_o,
+                cur_t,
+                total_tool_steps,
             ));
         }
 
@@ -882,6 +1065,9 @@ async fn run_openai_compat(
             (m, parsed_calls)
         } else {
             payload["stream"] = json!(false);
+            if let Some(obj) = payload.as_object_mut() {
+                obj.remove("stream_options");
+            }
             let mut req2 = client.post(format!("{}/chat/completions", base)).json(&payload);
             if !key.is_empty() {
                 req2 = req2.bearer_auth(&key);
@@ -897,12 +1083,17 @@ async fn run_openai_compat(
             }
             let data: Value = resp2.json().await.map_err(|e| e.to_string())?;
             if let Some(u) = data.get("usage") {
-                prompt_tokens = u.get("prompt_tokens").and_then(|v| v.as_u64()).or(prompt_tokens);
-                output_tokens = u.get("completion_tokens").and_then(|v| v.as_u64()).or(output_tokens);
-                thoughts_tokens = u
-                    .pointer("/completion_tokens_details/reasoning_tokens")
-                    .and_then(|v| v.as_u64())
-                    .or(thoughts_tokens);
+                if let Some(v) = u.get("prompt_tokens").and_then(|v| v.as_u64()) {
+                    step_prompt = v;
+                    step_saw_usage = true;
+                }
+                if let Some(v) = u.get("completion_tokens").and_then(|v| v.as_u64()) {
+                    step_output = v;
+                    step_saw_usage = true;
+                }
+                if let Some(v) = u.pointer("/completion_tokens_details/reasoning_tokens").and_then(|v| v.as_u64()) {
+                    step_thoughts = v;
+                }
             }
             let m = data["choices"][0]["message"].clone();
             if let Some(reason) = m
@@ -944,6 +1135,16 @@ async fn run_openai_compat(
             (m, parsed_calls)
         };
 
+        if step_saw_usage {
+            saw_usage = true;
+            total_prompt += step_prompt;
+            total_output += step_output;
+            total_thoughts += step_thoughts;
+        }
+        let ret_p = if saw_usage { Some(total_prompt) } else { None };
+        let ret_o = if saw_usage { Some(total_output) } else { None };
+        let ret_t = if saw_usage && total_thoughts > 0 { Some(total_thoughts) } else { None };
+
         messages.push(assistant_msg);
         if calls.is_empty() {
             return Ok(AgentTurnResult {
@@ -955,9 +1156,10 @@ async fn run_openai_compat(
                 failed_tools,
                 had_native_thinking,
                 elapsed_ms: 0,
-                prompt_tokens,
-                output_tokens,
-                thoughts_tokens,
+                prompt_tokens: ret_p,
+                output_tokens: ret_o,
+                thoughts_tokens: ret_t,
+                tool_steps: total_tool_steps,
             });
         }
 
@@ -973,9 +1175,10 @@ async fn run_openai_compat(
             &mut tool_events,
             &mut failed_tools,
             had_native_thinking,
-            prompt_tokens,
-            output_tokens,
-            thoughts_tokens,
+            ret_p,
+            ret_o,
+            ret_t,
+            total_tool_steps,
             on_status,
         )
         .await
@@ -984,6 +1187,7 @@ async fn run_openai_compat(
             Err(early) => return Ok(early),
         };
 
+        total_tool_steps += results.len();
         for (id, _name, wrapped) in results {
             messages.push(json!({
                 "role": "tool",
@@ -991,6 +1195,7 @@ async fn run_openai_compat(
                 "content": wrapped
             }));
         }
+        compact_openai_tool_history(&mut messages, 16000);
     }
     Ok(aborted_result(
         "Reached maximum tool steps.",
@@ -1000,9 +1205,10 @@ async fn run_openai_compat(
         tool_events,
         failed_tools,
         had_native_thinking,
-        prompt_tokens,
-        output_tokens,
-        thoughts_tokens,
+        if saw_usage { Some(total_prompt) } else { None },
+        if saw_usage { Some(total_output) } else { None },
+        if saw_usage && total_thoughts > 0 { Some(total_thoughts) } else { None },
+        total_tool_steps,
     ))
 }
 
@@ -1217,14 +1423,20 @@ async fn run_gemini(
     let mut tool_events = Vec::new();
     let mut failed_tools = Vec::new();
     let mut had_native_thinking = false;
-    let mut prompt_tokens = None;
-    let mut output_tokens = None;
-    let mut thoughts_tokens = None;
+    let mut total_prompt: u64 = 0;
+    let mut total_output: u64 = 0;
+    let mut total_thoughts: u64 = 0;
+    let mut saw_usage = false;
+    let mut total_tool_steps: usize = 0;
     let mut breaker = LoopBreaker::new();
     let lower_model = cfg.model.to_ascii_lowercase();
     let wants_thoughts = lower_model.contains("2.5") || lower_model.contains("thinking");
 
     for _ in 0..cfg.max_tool_steps {
+        let cur_p = if saw_usage { Some(total_prompt) } else { None };
+        let cur_o = if saw_usage { Some(total_output) } else { None };
+        let cur_t = if saw_usage && total_thoughts > 0 { Some(total_thoughts) } else { None };
+
         if abort_actions.load(Ordering::SeqCst) {
             return Ok(aborted_result(
                 "Stopped the current task.",
@@ -1234,9 +1446,10 @@ async fn run_gemini(
                 tool_events,
                 failed_tools,
                 had_native_thinking,
-                prompt_tokens,
-                output_tokens,
-                thoughts_tokens,
+                cur_p,
+                cur_o,
+                cur_t,
+                total_tool_steps,
             ));
         }
 
@@ -1273,6 +1486,10 @@ async fn run_gemini(
         let mut collected_parts: Vec<Value> = Vec::new();
         let mut visible_acc = String::new();
         let mut thought_acc = String::new();
+        let mut step_prompt: u64 = 0;
+        let mut step_output: u64 = 0;
+        let mut step_thoughts: u64 = 0;
+        let mut step_saw_usage = false;
 
         if let Ok(mut resp) = client.post(&stream_url).json(&payload).send().await {
             if resp.status().is_success() {
@@ -1290,9 +1507,10 @@ async fn run_gemini(
                             tool_events,
                             failed_tools,
                             had_native_thinking,
-                            prompt_tokens,
-                            output_tokens,
-                            thoughts_tokens,
+                            cur_p,
+                            cur_o,
+                            cur_t,
+                            total_tool_steps,
                         ));
                     }
                     for line in consume_sse_lines(&mut byte_buf, &chunk) {
@@ -1304,9 +1522,17 @@ async fn run_gemini(
                         };
                         saw_sse_event = true;
                         if let Some(u) = ev.get("usageMetadata") {
-                            prompt_tokens = u.get("promptTokenCount").and_then(|v| v.as_u64()).or(prompt_tokens);
-                            output_tokens = u.get("candidatesTokenCount").and_then(|v| v.as_u64()).or(output_tokens);
-                            thoughts_tokens = u.get("thoughtsTokenCount").and_then(|v| v.as_u64()).or(thoughts_tokens);
+                            if let Some(v) = u.get("promptTokenCount").and_then(|v| v.as_u64()) {
+                                step_prompt = v;
+                                step_saw_usage = true;
+                            }
+                            if let Some(v) = u.get("candidatesTokenCount").and_then(|v| v.as_u64()) {
+                                step_output = v;
+                                step_saw_usage = true;
+                            }
+                            if let Some(v) = u.get("thoughtsTokenCount").and_then(|v| v.as_u64()) {
+                                step_thoughts = v;
+                            }
                         }
                         if let Some(parts) = ev["candidates"][0]["content"]["parts"].as_array() {
                             for p in parts {
@@ -1352,9 +1578,10 @@ async fn run_gemini(
                 tool_events,
                 failed_tools,
                 had_native_thinking,
-                prompt_tokens,
-                output_tokens,
-                thoughts_tokens,
+                cur_p,
+                cur_o,
+                cur_t,
+                total_tool_steps,
             ));
         }
 
@@ -1370,9 +1597,17 @@ async fn run_gemini(
             }
             let data: Value = resp.json().await.map_err(|e| e.to_string())?;
             if let Some(u) = data.get("usageMetadata") {
-                prompt_tokens = u.get("promptTokenCount").and_then(|v| v.as_u64()).or(prompt_tokens);
-                output_tokens = u.get("candidatesTokenCount").and_then(|v| v.as_u64()).or(output_tokens);
-                thoughts_tokens = u.get("thoughtsTokenCount").and_then(|v| v.as_u64()).or(thoughts_tokens);
+                if let Some(v) = u.get("promptTokenCount").and_then(|v| v.as_u64()) {
+                    step_prompt = v;
+                    step_saw_usage = true;
+                }
+                if let Some(v) = u.get("candidatesTokenCount").and_then(|v| v.as_u64()) {
+                    step_output = v;
+                    step_saw_usage = true;
+                }
+                if let Some(v) = u.get("thoughtsTokenCount").and_then(|v| v.as_u64()) {
+                    step_thoughts = v;
+                }
             }
             let cand = data["candidates"][0]["content"].clone();
             let pts = cand["parts"].as_array().cloned().unwrap_or_default();
@@ -1396,6 +1631,16 @@ async fn run_gemini(
             (cand, pts, clean)
         };
 
+        if step_saw_usage {
+            saw_usage = true;
+            total_prompt += step_prompt;
+            total_output += step_output;
+            total_thoughts += step_thoughts;
+        }
+        let ret_p = if saw_usage { Some(total_prompt) } else { None };
+        let ret_o = if saw_usage { Some(total_output) } else { None };
+        let ret_t = if saw_usage && total_thoughts > 0 { Some(total_thoughts) } else { None };
+
         contents.push(candidate);
 
         let fn_calls: Vec<(String, String, Value)> = parts
@@ -1418,9 +1663,10 @@ async fn run_gemini(
                 failed_tools,
                 had_native_thinking,
                 elapsed_ms: 0,
-                prompt_tokens,
-                output_tokens,
-                thoughts_tokens,
+                prompt_tokens: ret_p,
+                output_tokens: ret_o,
+                thoughts_tokens: ret_t,
+                tool_steps: total_tool_steps,
             });
         }
 
@@ -1436,9 +1682,10 @@ async fn run_gemini(
             &mut tool_events,
             &mut failed_tools,
             had_native_thinking,
-            prompt_tokens,
-            output_tokens,
-            thoughts_tokens,
+            ret_p,
+            ret_o,
+            ret_t,
+            total_tool_steps,
             on_status,
         )
         .await
@@ -1447,6 +1694,7 @@ async fn run_gemini(
             Err(early) => return Ok(early),
         };
 
+        total_tool_steps += results.len();
         let resp_parts: Vec<Value> = results
             .into_iter()
             .map(|(_id, name, wrapped)| {
@@ -1459,6 +1707,7 @@ async fn run_gemini(
             })
             .collect();
         contents.push(json!({"role": "user", "parts": resp_parts}));
+        compact_gemini_tool_history(&mut contents, 16000);
     }
     Ok(aborted_result(
         "Reached maximum tool steps.",
@@ -1468,9 +1717,10 @@ async fn run_gemini(
         tool_events,
         failed_tools,
         had_native_thinking,
-        prompt_tokens,
-        output_tokens,
-        thoughts_tokens,
+        if saw_usage { Some(total_prompt) } else { None },
+        if saw_usage { Some(total_output) } else { None },
+        if saw_usage && total_thoughts > 0 { Some(total_thoughts) } else { None },
+        total_tool_steps,
     ))
 }
 
@@ -1512,11 +1762,16 @@ async fn run_anthropic(
     let mut tool_events = Vec::new();
     let mut failed_tools = Vec::new();
     let mut had_native_thinking = false;
-    let mut prompt_tokens = None;
-    let mut output_tokens = None;
+    let mut total_prompt: u64 = 0;
+    let mut total_output: u64 = 0;
+    let mut saw_usage = false;
+    let mut total_tool_steps: usize = 0;
     let mut breaker = LoopBreaker::new();
 
     for _ in 0..cfg.max_tool_steps {
+        let cur_p = if saw_usage { Some(total_prompt) } else { None };
+        let cur_o = if saw_usage { Some(total_output) } else { None };
+
         if abort_actions.load(Ordering::SeqCst) {
             return Ok(aborted_result(
                 "Stopped the current task.",
@@ -1526,16 +1781,21 @@ async fn run_anthropic(
                 tool_events,
                 failed_tools,
                 had_native_thinking,
-                prompt_tokens,
-                output_tokens,
+                cur_p,
+                cur_o,
                 None,
+                total_tool_steps,
             ));
         }
 
         let mut payload = json!({
             "model": cfg.model,
             "max_tokens": 2048,
-            "system": system_prompt,
+            "system": [{
+                "type": "text",
+                "text": system_prompt,
+                "cache_control": {"type": "ephemeral"}
+            }],
             "messages": messages,
             "temperature": cfg.temperature,
             "stream": true
@@ -1548,6 +1808,9 @@ async fn run_anthropic(
         let mut block_acc: BTreeMap<usize, (String, String, String, String)> = BTreeMap::new();
         let mut visible_acc = String::new();
         let mut thought_acc = String::new();
+        let mut step_prompt: u64 = 0;
+        let mut step_output: u64 = 0;
+        let mut step_saw_usage = false;
 
         if let Ok(mut resp) = client
             .post(format!("{}/messages", base))
@@ -1580,9 +1843,10 @@ async fn run_anthropic(
                                 tool_events,
                                 failed_tools,
                                 had_native_thinking,
-                                prompt_tokens,
-                                output_tokens,
+                                cur_p,
+                                cur_o,
                                 None,
+                                total_tool_steps,
                             ));
                         }
                         for line in consume_sse_lines(&mut byte_buf, &chunk) {
@@ -1595,10 +1859,16 @@ async fn run_anthropic(
                             saw_sse_event = true;
                             match ev["type"].as_str().unwrap_or("") {
                                 "message_start" => {
-                                    prompt_tokens = ev.pointer("/message/usage/input_tokens").and_then(|v| v.as_u64()).or(prompt_tokens);
+                                    if let Some(v) = ev.pointer("/message/usage/input_tokens").and_then(|v| v.as_u64()) {
+                                        step_prompt = v;
+                                        step_saw_usage = true;
+                                    }
                                 }
                                 "message_delta" => {
-                                    output_tokens = ev.pointer("/usage/output_tokens").and_then(|v| v.as_u64()).or(output_tokens);
+                                    if let Some(v) = ev.pointer("/usage/output_tokens").and_then(|v| v.as_u64()) {
+                                        step_output = v;
+                                        step_saw_usage = true;
+                                    }
                                 }
                                 "message_stop" => {
                                     streamed_ok = true;
@@ -1668,9 +1938,10 @@ async fn run_anthropic(
                 tool_events,
                 failed_tools,
                 had_native_thinking,
-                prompt_tokens,
-                output_tokens,
+                cur_p,
+                cur_o,
                 None,
+                total_tool_steps,
             ));
         }
 
@@ -1705,8 +1976,14 @@ async fn run_anthropic(
             }
             let data: Value = resp.json().await.map_err(|e| e.to_string())?;
             if let Some(u) = data.get("usage") {
-                prompt_tokens = u.get("input_tokens").and_then(|v| v.as_u64()).or(prompt_tokens);
-                output_tokens = u.get("output_tokens").and_then(|v| v.as_u64()).or(output_tokens);
+                if let Some(v) = u.get("input_tokens").and_then(|v| v.as_u64()) {
+                    step_prompt = v;
+                    step_saw_usage = true;
+                }
+                if let Some(v) = u.get("output_tokens").and_then(|v| v.as_u64()) {
+                    step_output = v;
+                    step_saw_usage = true;
+                }
             }
             let blks = data["content"].as_array().cloned().unwrap_or_default();
             for b in &blks {
@@ -1728,6 +2005,14 @@ async fn run_anthropic(
             }
             (blks, clean)
         };
+
+        if step_saw_usage {
+            saw_usage = true;
+            total_prompt += step_prompt;
+            total_output += step_output;
+        }
+        let ret_p = if saw_usage { Some(total_prompt) } else { None };
+        let ret_o = if saw_usage { Some(total_output) } else { None };
 
         messages.push(json!({"role": "assistant", "content": blocks}));
 
@@ -1752,9 +2037,10 @@ async fn run_anthropic(
                 failed_tools,
                 had_native_thinking,
                 elapsed_ms: 0,
-                prompt_tokens,
-                output_tokens,
+                prompt_tokens: ret_p,
+                output_tokens: ret_o,
                 thoughts_tokens: None,
+                tool_steps: total_tool_steps,
             });
         }
 
@@ -1770,9 +2056,10 @@ async fn run_anthropic(
             &mut tool_events,
             &mut failed_tools,
             had_native_thinking,
-            prompt_tokens,
-            output_tokens,
+            ret_p,
+            ret_o,
             None,
+            total_tool_steps,
             on_status,
         )
         .await
@@ -1781,6 +2068,7 @@ async fn run_anthropic(
             Err(early) => return Ok(early),
         };
 
+        total_tool_steps += results.len();
         let ant_results: Vec<Value> = results
             .into_iter()
             .map(|(id, _name, wrapped)| {
@@ -1792,6 +2080,7 @@ async fn run_anthropic(
             })
             .collect();
         messages.push(json!({"role": "user", "content": ant_results}));
+        compact_anthropic_tool_history(&mut messages, 16000);
     }
     Ok(aborted_result(
         "Reached maximum tool steps.",
@@ -1801,13 +2090,18 @@ async fn run_anthropic(
         tool_events,
         failed_tools,
         had_native_thinking,
-        prompt_tokens,
-        output_tokens,
+        if saw_usage { Some(total_prompt) } else { None },
+        if saw_usage { Some(total_output) } else { None },
         None,
+        total_tool_steps,
     ))
 }
 
-pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Result<String, String> {
+pub async fn analyze_image_with_usage(
+    cfg: &LLMConfig,
+    prompt: &str,
+    image_b64: &str,
+) -> Result<(String, LlmUsage), String> {
     let key = resolve_key(cfg);
     let base = resolve_base_url(cfg);
     let client = http_client();
@@ -1831,12 +2125,17 @@ pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Re
             return Err(format!("Vision HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
         }
         let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let usage = LlmUsage {
+            prompt_tokens: data.pointer("/usageMetadata/promptTokenCount").and_then(|v| v.as_u64()).unwrap_or(0),
+            output_tokens: data.pointer("/usageMetadata/candidatesTokenCount").and_then(|v| v.as_u64()).unwrap_or(0),
+            thoughts_tokens: data.pointer("/usageMetadata/thoughtsTokenCount").and_then(|v| v.as_u64()).unwrap_or(0),
+        };
         let parts = data["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
         let text: Vec<String> = parts
             .iter()
             .filter_map(|p| p.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()))
             .collect();
-        return Ok(text.join("\n").trim().to_string());
+        return Ok((text.join("\n").trim().to_string(), usage));
     }
 
     if cfg.provider == "anthropic" {
@@ -1866,13 +2165,18 @@ pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Re
             return Err(format!("Vision HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
         }
         let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let usage = LlmUsage {
+            prompt_tokens: data.pointer("/usage/input_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+            output_tokens: data.pointer("/usage/output_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+            thoughts_tokens: 0,
+        };
         let blocks = data["content"].as_array().cloned().unwrap_or_default();
         let text: Vec<String> = blocks
             .iter()
             .filter(|b| b["type"] == "text")
             .filter_map(|b| b["text"].as_str().map(|s| s.to_string()))
             .collect();
-        return Ok(text.join("\n").trim().to_string());
+        return Ok((text.join("\n").trim().to_string(), usage));
     }
 
     let payload = json!({
@@ -1899,5 +2203,16 @@ pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Re
         return Err(format!("Vision HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
     }
     let data: Value = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(data["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string())
+    let usage = LlmUsage {
+        prompt_tokens: data.pointer("/usage/prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+        output_tokens: data.pointer("/usage/completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+        thoughts_tokens: data.pointer("/usage/completion_tokens_details/reasoning_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+    };
+    Ok((data["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string(), usage))
+}
+
+pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Result<String, String> {
+    analyze_image_with_usage(cfg, prompt, image_b64)
+        .await
+        .map(|(txt, _)| txt)
 }

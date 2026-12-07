@@ -1,6 +1,6 @@
 use crate::config::{default_tool_policies, LLMConfig, PermissionsConfig};
 use crate::hands;
-use crate::llm::analyze_image;
+use crate::llm::analyze_image_with_usage;
 use crate::mcp::McpManager;
 use crate::memory::MemoryStore;
 use crate::skills::SkillRegistry;
@@ -190,6 +190,28 @@ pub fn tool_schemas() -> Vec<Value> {
             "name": "word_write_draft",
             "description": "Write a formatted document/report in Microsoft Word (left open for review unless save_path is specified). Set append=true to continue writing inside the currently open Word document.",
             "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "content": {"type": "string"}, "save_path": {"type": "string"}, "append": {"type": "boolean"}}, "required": ["title", "content"]}
+        }),
+        json!({
+            "name": "create_schedule",
+            "description": "Create a proactive recurring or one-time background job/reminder that runs an agent prompt on schedule and notifies the user.",
+            "parameters": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "Short label for this schedule"},
+                "prompt": {"type": "string", "description": "What MIKO should do when triggered (may use allowed MCP connectors, web search, etc.)"},
+                "schedule_kind": {"type": "string", "description": "One of: interval, daily, weekdays, weekly, once, cron"},
+                "schedule_expr": {"type": "string", "description": "e.g. '30m' or '2h' (interval), '08:30' (daily/weekdays), 'Mon 09:00' (weekly), '2026-12-08 09:00' (once), or 5-field cron '30 8 * * 1-5'"},
+                "delivery": {"type": "string", "description": "voice_toast (default) or toast"},
+                "catch_up_window_mins": {"type": "integer", "description": "Minutes after missed wakeup to still catch up (default 60)"}
+            }, "required": ["name", "prompt", "schedule_kind", "schedule_expr"]}
+        }),
+        json!({
+            "name": "list_schedules",
+            "description": "List all scheduled background jobs/reminders with next run times and last outcomes.",
+            "parameters": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "delete_schedule",
+            "description": "Delete a scheduled job or reminder by ID or name.",
+            "parameters": {"type": "object", "properties": {"id_or_name": {"type": "string"}}, "required": ["id_or_name"]}
         }),
     ]
 }
@@ -521,6 +543,29 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
             message: "MIKO wants to fetch text from a webpage without opening a browser.".to_string(),
             details: format!("URL: {}", clip_detail(args["url"].as_str().unwrap_or(""), 160)),
         },
+        "list_schedules" => ToolActionPromptInfo {
+            title: "View Scheduled Jobs".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to list your proactive background schedules.".to_string(),
+            details: "Read-only schedule list".to_string(),
+        },
+        "create_schedule" => ToolActionPromptInfo {
+            title: "Create Proactive Schedule".to_string(),
+            risk: "moderate".to_string(),
+            message: "MIKO wants to schedule a recurring or one-time background task.".to_string(),
+            details: format!(
+                "Name: {}\nSchedule: {} ({})",
+                args["name"].as_str().unwrap_or(""),
+                args["schedule_expr"].as_str().unwrap_or(""),
+                args["schedule_kind"].as_str().unwrap_or("")
+            ),
+        },
+        "delete_schedule" => ToolActionPromptInfo {
+            title: "Delete Scheduled Job".to_string(),
+            risk: "moderate".to_string(),
+            message: "MIKO wants to remove a scheduled background task.".to_string(),
+            details: format!("Target: {}", args["id_or_name"].as_str().unwrap_or("")),
+        },
         _ => ToolActionPromptInfo {
             title: name.to_string(),
             risk: "moderate".to_string(),
@@ -549,6 +594,7 @@ pub fn is_parallel_safe_read_tool(name: &str, perms: &PermissionsConfig) -> bool
             | "ui_inspect"
             | "find_text_on_screen"
             | "locate_on_screen"
+            | "list_schedules"
     )
 }
 
@@ -1181,11 +1227,22 @@ async fn execute_tool_inner(
                 Ok(Err(e)) => return format!("Screen capture failed: {}", e),
                 Err(e) => return format!("Screen capture join error: {}", e),
             };
-            match analyze_image(&llm_cfg, &q, &b64).await {
-                Ok(desc) => format!(
-                    "{}\n\n[Screen size: {}x{} — Do NOT guess mouse_click pixels from prose. Use click_text for labeled items, ui_click for native buttons, or locate_on_screen for icons.]",
-                    desc, w, h
-                ),
+            match analyze_image_with_usage(&llm_cfg, &q, &b64).await {
+                Ok((desc, usage)) => {
+                    memory.log_token_usage(
+                        &llm_cfg.provider,
+                        &llm_cfg.model,
+                        "vision",
+                        usage.prompt_tokens,
+                        usage.output_tokens,
+                        usage.thoughts_tokens,
+                        0,
+                    );
+                    format!(
+                        "{}\n\n[Screen size: {}x{} — Do NOT guess mouse_click pixels from prose. Use click_text for labeled items, ui_click for native buttons, or locate_on_screen for icons.]",
+                        desc, w, h
+                    )
+                }
                 Err(e) => format!("Vision error: {}", e),
             }
         }
@@ -1212,7 +1269,7 @@ async fn execute_tool_inner(
         }
         "locate_on_screen" => {
             let target = args["target"].as_str().unwrap_or("").to_string();
-            locate_on_screen_async(&llm_cfg, &target).await
+            locate_on_screen_async(&llm_cfg, &target, &memory).await
         }
         "play_music" => {
             let query = args["query"].as_str().unwrap_or("").to_string();
@@ -1362,6 +1419,57 @@ async fn execute_tool_inner(
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
                 .unwrap_or_else(|e| e)
+        }
+        "create_schedule" => {
+            let name = args["name"].as_str().unwrap_or("").trim();
+            let prompt = args["prompt"].as_str().unwrap_or("").trim();
+            let kind = args["schedule_kind"].as_str().unwrap_or("").trim();
+            let expr = args["schedule_expr"].as_str().unwrap_or("").trim();
+            let delivery = args["delivery"].as_str().unwrap_or("voice_toast");
+            let catch = args["catch_up_window_mins"].as_i64().unwrap_or(60);
+            if name.is_empty() || prompt.is_empty() {
+                return "Error: Provide non-empty schedule name and prompt.".to_string();
+            }
+            match crate::scheduler::validate_schedule(kind, expr) {
+                Ok(next_run) => {
+                    let id = memory.add_scheduled_job(name, prompt, kind, expr, delivery, catch, &next_run);
+                    if id > 0 {
+                        format!("Scheduled '{}' (ID {}, {} '{}'). Next run: {}", name, id, kind, expr, next_run)
+                    } else {
+                        "Error: Failed to persist scheduled job.".to_string()
+                    }
+                }
+                Err(e) => format!("Error: {}", e),
+            }
+        }
+        "list_schedules" => {
+            let jobs = memory.list_scheduled_jobs();
+            if jobs.is_empty() {
+                "No scheduled jobs configured.".to_string()
+            } else {
+                jobs.into_iter()
+                    .map(|j| {
+                        format!(
+                            "[ID {}] {} ({}: {}) | enabled={} | next={} | last={} ({})",
+                            j.id,
+                            j.name,
+                            j.schedule_kind,
+                            j.schedule_expr,
+                            j.enabled,
+                            j.next_run_at,
+                            if j.last_run_at.is_empty() { "never" } else { &j.last_run_at },
+                            j.last_status
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        }
+        "delete_schedule" => {
+            let key = args["id_or_name"].as_str().unwrap_or("");
+            memory
+                .find_and_delete_scheduled_job(key)
+                .unwrap_or_else(|e| format!("Error: {}", e))
         }
         _ => format!("Unknown tool: {}", name),
     }
@@ -1836,7 +1944,7 @@ fn capture_screen_b64() -> Result<(String, u32, u32), String> {
     Ok((b64, orig_w, orig_h))
 }
 
-async fn locate_on_screen_async(llm_cfg: &LLMConfig, target: &str) -> String {
+async fn locate_on_screen_async(llm_cfg: &LLMConfig, target: &str, memory: &MemoryStore) -> String {
     let t = target.trim();
     if t.is_empty() {
         return "Provide a non-empty target description to locate.".to_string();
@@ -1855,10 +1963,19 @@ async fn locate_on_screen_async(llm_cfg: &LLMConfig, target: &str) -> String {
         "Locate the UI element: \"{}\". Return ONLY valid JSON using 0-1000 normalized coordinates (0=top/left, 1000=bottom/right): {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax], \"label\": \"<short label>\"}} or {{\"found\": false, \"reason\": \"<why>\"}}. Do NOT return pixel coordinates.",
         t
     );
-    let raw1 = match analyze_image(llm_cfg, &prompt1, &stage1_b64).await {
+    let (raw1, u1) = match analyze_image_with_usage(llm_cfg, &prompt1, &stage1_b64).await {
         Ok(r) => r,
         Err(e) => return format!("Vision grounding error: {}", e),
     };
+    memory.log_token_usage(
+        &llm_cfg.provider,
+        &llm_cfg.model,
+        "vision",
+        u1.prompt_tokens,
+        u1.output_tokens,
+        u1.thoughts_tokens,
+        0,
+    );
     let box1 = match parse_normalized_grounding(&raw1) {
         Ok(b) => b,
         Err(e) => return e,
@@ -1894,7 +2011,16 @@ async fn locate_on_screen_async(llm_cfg: &LLMConfig, target: &str) -> String {
                 "This is a 1:1 zoomed region around your previous match. Precisely locate the exact clickable element: \"{}\". Return ONLY valid JSON in 0-1000 normalized coordinates of THIS cropped image: {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax], \"label\": \"<short label>\"}} or {{\"found\": false, \"reason\": \"<why>\"}}.",
                 t
             );
-            if let Ok(raw2) = analyze_image(llm_cfg, &prompt2, &stage2_b64).await {
+            if let Ok((raw2, u2)) = analyze_image_with_usage(llm_cfg, &prompt2, &stage2_b64).await {
+                memory.log_token_usage(
+                    &llm_cfg.provider,
+                    &llm_cfg.model,
+                    "vision",
+                    u2.prompt_tokens,
+                    u2.output_tokens,
+                    u2.thoughts_tokens,
+                    0,
+                );
                 if let Ok(box2) = parse_normalized_grounding(&raw2) {
                     final_coords = map_norm1000_to_rect(
                         &box2,
