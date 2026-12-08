@@ -5,6 +5,12 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.2] - 2026-12-08
+
+### Added & Fixed
+- **Zero-Gap Persistent Microphone & Instant Wake Response (`voice.rs`, `lib.rs`)**: Replaced per-utterance mic open/close cycles with a dedicated continuous 16kHz WASAPI ring-buffer capture thread (`VoiceEngine::start_mic_capture`), `50ms` fast wake endpointing (`listen_wake_utterance`) immune to initial-speech floor distortion, expanded phonetic + Levenshtein fuzzy wake matching (`hemic`, `hey mico`, `hey neeko`, `ok myko`), an instant two-tone rising wake chime (`587 Hz -> 880 Hz`), and conversation idle auto-timeout (~18s).
+- **Startup Readiness Countdown Indicator (`index.html`, `styles.css`, `app.js`, `lib.rs`)**: Displays a compact non-intrusive badge beneath the notch pill (`Starting 3s` -> `Warming mic...` -> emerald `Ready`) while background mic capture warms up, plus immediate emerald `wake-flash` feedback on wake detection.
+
 ## [1.4.1] - 2026-12-08
 
 ### Added & Fixed

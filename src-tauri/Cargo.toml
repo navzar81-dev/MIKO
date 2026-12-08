@@ -1,6 +1,6 @@
 [package]
 name = "miko-rust"
-version = "1.4.1"
+version = "1.4.2"
 description = "MIKO - Pure Rust floating notch AI assistant"
 authors = ["MIKO Contributors"]
 license = "Apache-2.0"

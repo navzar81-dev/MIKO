@@ -794,6 +794,24 @@ fn get_status(state: tauri::State<'_, Arc<AppState>>) -> StatusPayload {
 }
 
 #[tauri::command]
+fn get_boot_status(state: tauri::State<'_, Arc<AppState>>) -> Value {
+    let ready = state.voice.mic_ready.load(Ordering::SeqCst);
+    let device = state
+        .voice
+        .mic_device_name
+        .lock()
+        .map(|d| d.clone())
+        .unwrap_or_default();
+    let wake_enabled = state.cfg.lock().unwrap().voice.wake_enabled;
+    json!({
+        "ready": ready,
+        "mic_device": device,
+        "wake_enabled": wake_enabled,
+        "label": if !wake_enabled { "Mic wake off" } else if ready { "Ready" } else { "Warming mic..." }
+    })
+}
+
+#[tauri::command]
 fn get_config(state: tauri::State<'_, Arc<AppState>>) -> MikoConfig {
     state.cfg.lock().unwrap().clone()
 }
@@ -1151,6 +1169,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
             let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": initial_remainder}}));
             run_prompt_cancellable(app.clone(), state.clone(), initial_remainder, true).await;
         }
+        let mut empty_cycles: u8 = 0;
         while state.voice.in_conversation.load(Ordering::SeqCst) {
             let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
             let (thresh, lang, llm_cfg, voice_cfg) = {
@@ -1158,7 +1177,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 (c.voice.mic_energy_threshold, c.voice.language.clone(), c.llm.clone(), c.voice.clone())
             };
             let v = state.voice.clone();
-            let pcm = tokio::task::spawn_blocking(move || v.listen_utterance(8, thresh))
+            let pcm = tokio::task::spawn_blocking(move || v.listen_utterance(6, thresh))
                 .await
                 .unwrap_or_default();
             if !state.voice.in_conversation.load(Ordering::SeqCst) {
@@ -1166,8 +1185,13 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
             }
             let cmd = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
             if cmd.is_empty() {
+                empty_cycles += 1;
+                if empty_cycles >= 3 {
+                    break;
+                }
                 continue;
             }
+            empty_cycles = 0;
             let norm = normalize_phrase(&cmd);
             if ["stop listening", "go to sleep", "bye miko", "sleep miko"]
                 .iter()
@@ -1925,39 +1949,78 @@ pub fn run() {
                 mcp_boot.reload(&initial_mcp_servers).await;
             });
 
-            // Background wake-word loop
+            // Start persistent zero-gap microphone capture + emit startup readiness indicator
+            let wake_on_boot = state.cfg.lock().unwrap().voice.wake_enabled;
+            let _ = app.emit(
+                "miko-event",
+                json!({
+                    "event": "boot_status",
+                    "data": {
+                        "ready": false,
+                        "label": if wake_on_boot { "Warming mic..." } else { "Ready" },
+                        "wake_enabled": wake_on_boot
+                    }
+                }),
+            );
+            let app_mic = app.handle().clone();
+            state.voice.start_mic_capture(move |ok, info| {
+                let _ = app_mic.emit(
+                    "miko-event",
+                    json!({
+                        "event": "boot_status",
+                        "data": {
+                            "ready": ok,
+                            "label": if ok { "Ready" } else { &info },
+                            "device": info,
+                            "wake_enabled": wake_on_boot
+                        }
+                    }),
+                );
+            });
+
+            // Background wake-word loop (zero-gap persistent buffer + instant chime)
             let app_wake = app.handle().clone();
             let st_wake = state.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    let (wake_on, in_conv, speaking, thresh, wake_phrases, llm_cfg) = {
+                    let (wake_on, in_conv, speaking, thresh, lang, wake_phrases, llm_cfg) = {
                         let c = st_wake.cfg.lock().unwrap();
                         (
                             c.voice.wake_enabled,
                             st_wake.voice.in_conversation.load(Ordering::SeqCst),
                             st_wake.voice.is_speaking.load(Ordering::SeqCst),
                             c.voice.mic_energy_threshold,
+                            if c.voice.language.trim().is_empty() {
+                                "en-US".to_string()
+                            } else {
+                                c.voice.language.clone()
+                            },
                             c.voice.wake_phrases.clone(),
                             c.llm.clone(),
                         )
                     };
                     if !wake_on || in_conv || speaking {
-                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
                         continue;
                     }
                     let v = st_wake.voice.clone();
-                    let pcm = tokio::task::spawn_blocking(move || v.listen_utterance(10, thresh))
+                    let pcm = tokio::task::spawn_blocking(move || v.listen_wake_utterance(6, thresh))
                         .await
                         .unwrap_or_default();
                     if pcm.is_empty() {
                         continue;
                     }
-                    let txt = voice::transcribe_pcm_16k(&pcm, "en-US", &llm_cfg).await;
+                    let txt = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
                     if !txt.is_empty() {
                         let (matched, rem) = match_wake_phrase(&txt, &wake_phrases);
                         if matched {
+                            st_wake.voice.log_diag(&format!("WAKE MATCH: '{}' -> rem='{}'", txt, rem));
+                            VoiceEngine::play_wake_chime();
+                            let _ = app_wake.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
                             let _ = app_wake.emit("miko-event", json!({"event": "wake", "data": {"remainder": rem}}));
                             start_conv_task(app_wake.clone(), st_wake.clone(), rem);
+                        } else {
+                            st_wake.voice.log_diag(&format!("Wake miss (pcm={} samples): '{}'", pcm.len(), txt));
                         }
                     }
                 }
@@ -2072,6 +2135,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_status,
+            get_boot_status,
             get_app_version,
             check_for_update,
             install_update,
@@ -2899,5 +2963,30 @@ mod tests {
     fn test_voice_clean_and_ssml_safety() {
         assert_eq!(voice::clean_for_sapi("  Hello\n\tMIKO\u{0007}!  "), "Hello MIKO !");
         assert_eq!(voice::escape_ssml("S26 & iPhone <18>"), "S26 &amp; iPhone &lt;18&gt;");
+    }
+
+    #[test]
+    fn test_wake_phrase_fuzzy_and_phonetic_matching() {
+        let phrases = vec![
+            "hey miko".to_string(),
+            "miko wake up".to_string(),
+            "wake up buddy".to_string(),
+        ];
+        assert_eq!(voice::match_wake_phrase("hemic why you there", &phrases), (true, "why you there".to_string()));
+        assert_eq!(voice::match_wake_phrase("hey mico check screen", &phrases), (true, "check screen".to_string()));
+        assert_eq!(voice::match_wake_phrase("hey neeko", &phrases), (true, "".to_string()));
+        assert_eq!(voice::match_wake_phrase("ok myko open youtube", &phrases), (true, "open youtube".to_string()));
+        assert_eq!(voice::match_wake_phrase("hello micko", &phrases), (true, "".to_string()));
+        // Negative non-wake sentences should not trigger
+        assert_eq!(voice::match_wake_phrase("hello mike how are you today", &phrases).0, false);
+        assert_eq!(voice::match_wake_phrase("comparing samsung galaxy s26 ultra", &phrases).0, false);
+    }
+
+    #[test]
+    fn test_wake_levenshtein_bounds() {
+        assert_eq!(voice::levenshtein_distance("miko", "miko"), 0);
+        assert_eq!(voice::levenshtein_distance("miko", "micko"), 1);
+        assert_eq!(voice::levenshtein_distance("miko", "mike"), 1);
+        assert_eq!(voice::levenshtein_distance("miko", "elephant"), 8);
     }
 }

@@ -190,7 +190,8 @@ html, body {
 .state-listening #notch-pill,
 .state-thinking #notch-pill,
 .state-acting #notch-pill,
-.state-speaking #notch-pill {
+.state-speaking #notch-pill,
+.state-booting #notch-pill {
   border-color: transparent;
   box-shadow:
     inset 0 2px 4px rgba(255, 255, 255, 0.28),
@@ -202,7 +203,8 @@ html, body {
 .state-listening #notch-pill::after,
 .state-thinking #notch-pill::after,
 .state-acting #notch-pill::after,
-.state-speaking #notch-pill::after {
+.state-speaking #notch-pill::after,
+.state-booting #notch-pill::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -271,6 +273,53 @@ html, body {
   background: #e0f2fe;
   box-shadow: 0 0 14px rgba(56, 189, 248, 0.85);
   animation: eye-speak 0.45s ease-in-out infinite alternate;
+}
+
+.state-booting {
+  --orbit-color: #f59e0b;
+  --orbit-tip: #fde68a;
+  --orbit-mid: rgba(245, 158, 11, 0.55);
+  --orbit-faint: rgba(245, 158, 11, 0.14);
+  --orbit-glow: rgba(245, 158, 11, 0.32);
+}
+.state-booting .eye {
+  background: #fef3c7;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.7);
+}
+
+#notch-pill.wake-flash {
+  transform: scale(1.06);
+  box-shadow:
+    inset 0 2px 4px rgba(255, 255, 255, 0.35),
+    0 0 24px rgba(52, 211, 153, 0.75) !important;
+}
+
+.boot-badge {
+  margin-top: -7px;
+  z-index: 5;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.boot-badge.ready {
+  color: #a7f3d0;
+  border-color: rgba(52, 211, 153, 0.75);
+}
+.boot-badge.warn {
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.7);
+}
+.boot-badge.hidden {
+  display: none;
 }
 
 @keyframes orbit-spin {

@@ -22,6 +22,7 @@ const setupView = document.getElementById("setup-view");
 const drawerUpdateBar = document.getElementById("drawer-update-bar");
 const drawerUpdateText = document.getElementById("drawer-update-text");
 const drawerUpdateBtn = document.getElementById("btn-drawer-update");
+const bootBadge = document.getElementById("boot-badge");
 
 let expanded = false;
 let currentConfig = null;
@@ -30,6 +31,49 @@ let themeMode = "dark";
 let lastPromptText = "";
 let isBusy = false;
 let streamingBubble = null;
+let bootCountdownTimer = null;
+let bootHideTimer = null;
+let bootIsReady = false;
+
+function showBootBadge(text, mode = "warming") {
+  if (!bootBadge) return;
+  bootBadge.textContent = text;
+  bootBadge.classList.remove("hidden", "ready", "warn");
+  if (mode === "ready") bootBadge.classList.add("ready");
+  if (mode === "warn") bootBadge.classList.add("warn");
+}
+
+function finishBootReady(wakeEnabled = true) {
+  bootIsReady = true;
+  clearInterval(bootCountdownTimer);
+  clearTimeout(bootHideTimer);
+  setEyeState("idle");
+  showBootBadge(wakeEnabled ? "Ready" : "Mic off", "ready");
+  bootHideTimer = setTimeout(() => {
+    bootBadge?.classList.add("hidden");
+  }, 1400);
+}
+
+function startBootCountdown() {
+  if (!bootBadge || bootIsReady) return;
+  let secs = 3;
+  setEyeState("booting");
+  showBootBadge(`Starting ${secs}s`, "warming");
+  clearInterval(bootCountdownTimer);
+  bootCountdownTimer = setInterval(() => {
+    if (bootIsReady) {
+      clearInterval(bootCountdownTimer);
+      return;
+    }
+    secs -= 1;
+    if (secs > 0) {
+      showBootBadge(`Starting ${secs}s`, "warming");
+    } else {
+      clearInterval(bootCountdownTimer);
+      showBootBadge("Warming mic...", "warming");
+    }
+  }, 1000);
+}
 
 function clearStreamingBubble() {
   if (streamingBubble) {
@@ -234,11 +278,18 @@ async function refreshStatus() {
 }
 
 async function init() {
+  startBootCountdown();
   await refreshStatus();
   currentConfig = await invoke("get_config");
   ttsReplyEnabled = Boolean(currentConfig.voice?.tts_enabled ?? true);
   applyTheme(currentConfig.ui?.theme_mode || "dark");
   syncTtsButton();
+  try {
+    const boot = await invoke("get_boot_status");
+    if (boot?.ready || boot?.wake_enabled === false) {
+      finishBootReady(boot?.wake_enabled !== false);
+    }
+  } catch (_) {}
   if (!currentConfig.setup_completed) {
     openSetupWizard();
   }
@@ -263,10 +314,28 @@ listen("miko-event", (e) => {
     toolStatusEl.classList.add("hidden");
     clearStreamingBubble();
     appendMessage("assistant", "Stopped the current task.");
+  } else if (event === "boot_status" && data) {
+    if (data.ready || data.wake_enabled === false) {
+      finishBootReady(data.wake_enabled !== false);
+    } else if (data.label && data.label !== "Warming mic...") {
+      clearInterval(bootCountdownTimer);
+      clearTimeout(bootHideTimer);
+      setEyeState("idle");
+      showBootBadge("Mic issue", "warn");
+      if (bootBadge) bootBadge.title = String(data.label);
+      bootHideTimer = setTimeout(() => bootBadge?.classList.add("hidden"), 4000);
+    }
   } else if (event === "conversation_mode") {
     micBtn.classList.toggle("active", Boolean(data.active));
   } else if (event === "wake") {
+    notchPill.classList.add("wake-flash");
+    setTimeout(() => notchPill.classList.remove("wake-flash"), 650);
+    setEyeState("listening");
     setExpanded(true);
+    if (!data?.remainder) {
+      toolStatusTextEl.textContent = "Listening — speak now...";
+      toolStatusEl.classList.remove("hidden");
+    }
   } else if (event === "user_transcript") {
     appendMessage("user", data.text);
   } else if (event === "tool_call") {

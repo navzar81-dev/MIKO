@@ -40,6 +40,29 @@ pub fn normalize_phrase(text: &str) -> String {
         .join(" ")
 }
 
+pub fn levenshtein_distance(a: &str, b: &str) -> usize {
+    let av: Vec<char> = a.chars().collect();
+    let bv: Vec<char> = b.chars().collect();
+    let (m, n) = (av.len(), bv.len());
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+    for (i, &ca) in av.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in bv.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n]
+}
+
 pub fn match_wake_phrase(transcript: &str, wake_phrases: &[String]) -> (bool, String) {
     let pre = transcript
         .replace("हिमिको", "hey miko")
@@ -47,10 +70,25 @@ pub fn match_wake_phrase(transcript: &str, wake_phrases: &[String]) -> (bool, St
         .replace("हे मीको", "hey miko")
         .replace("हे मिको", "hey miko");
     let norm = normalize_phrase(&pre);
+    if norm.is_empty() {
+        return (false, String::new());
+    }
     let phonetic = norm
         .replace("hemi ko", "hey miko")
         .replace("hemiko", "hey miko")
+        .replace("hemico", "hey miko")
         .replace("himiko", "hey miko")
+        .replace("heymiko", "hey miko")
+        .replace("hey micro", "hey miko")
+        .replace("hey miguel", "hey miko")
+        .replace("hey mico", "hey miko")
+        .replace("hey meco", "hey miko")
+        .replace("hey neeko", "hey miko")
+        .replace("hey niko", "hey miko")
+        .replace("hey myko", "hey miko")
+        .replace("hey amigo", "hey miko")
+        .replace("hey mika", "hey miko")
+        .replace("hemic", "hey miko")
         .replace("hi miko", "hey miko")
         .replace("high miko", "hey miko")
         .replace("i miko", "hey miko")
@@ -59,7 +97,10 @@ pub fn match_wake_phrase(transcript: &str, wake_phrases: &[String]) -> (bool, St
         .replace("meeko", "miko")
         .replace("mico", "miko")
         .replace("mikko", "miko")
-        .replace("mika", "miko");
+        .replace("mika", "miko")
+        .replace("neeko", "miko")
+        .replace("myko", "miko")
+        .replace("niko", "miko");
 
     for phrase in wake_phrases {
         let p = normalize_phrase(phrase);
@@ -71,6 +112,27 @@ pub fn match_wake_phrase(transcript: &str, wake_phrases: &[String]) -> (bool, St
             return (true, rem);
         }
     }
+
+    // Fuzzy token match: greeting word + token near "miko" (dist <= 1)
+    let words: Vec<&str> = norm.split_whitespace().collect();
+    for i in 0..words.len() {
+        let w = words[i];
+        let is_greet = matches!(w, "hey" | "hi" | "ok" | "okay" | "yo" | "hello" | "wake" | "hay");
+        if is_greet && i + 1 < words.len() {
+            let next = words[i + 1];
+            if !matches!(next, "mike" | "mikey" | "michael")
+                && (levenshtein_distance(next, "miko") <= 1 || next == "miko")
+            {
+                let rem = words[i + 2..].join(" ");
+                return (true, rem);
+            }
+        }
+        if w.len() >= 5 && (levenshtein_distance(w, "hemiko") <= 1 || levenshtein_distance(w, "heymiko") <= 1) {
+            let rem = words[i + 1..].join(" ");
+            return (true, rem);
+        }
+    }
+
     (false, String::new())
 }
 
@@ -136,6 +198,10 @@ fn cached_voices_list() -> Option<Vec<msedge_tts::voice::Voice>> {
 pub struct VoiceEngine {
     pub in_conversation: Arc<AtomicBool>,
     pub is_speaking: Arc<AtomicBool>,
+    pub mic_ready: Arc<AtomicBool>,
+    pub mic_device_name: Arc<Mutex<String>>,
+    mic_started: Arc<AtomicBool>,
+    mic_pcm: Arc<Mutex<Vec<i16>>>,
     stop_flag: Arc<AtomicBool>,
 }
 
@@ -144,8 +210,162 @@ impl VoiceEngine {
         Self {
             in_conversation: Arc::new(AtomicBool::new(false)),
             is_speaking: Arc::new(AtomicBool::new(false)),
+            mic_ready: Arc::new(AtomicBool::new(false)),
+            mic_device_name: Arc::new(Mutex::new(String::new())),
+            mic_started: Arc::new(AtomicBool::new(false)),
+            mic_pcm: Arc::new(Mutex::new(Vec::with_capacity(32_000))),
             stop_flag: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn log_diag(&self, msg: &str) {
+        log_voice_diag(msg);
+    }
+
+    pub fn play_wake_chime() {
+        std::thread::spawn(|| {
+            use rodio::source::{SineWave, Source};
+            let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
+                return;
+            };
+            let Ok(sink) = rodio::Sink::try_new(&handle) else {
+                return;
+            };
+            sink.append(
+                SineWave::new(587.33)
+                    .take_duration(Duration::from_millis(65))
+                    .amplify(0.14),
+            );
+            sink.append(
+                SineWave::new(880.0)
+                    .take_duration(Duration::from_millis(90))
+                    .amplify(0.14),
+            );
+            sink.sleep_until_end();
+        });
+    }
+
+    pub fn start_mic_capture<F>(&self, on_status: F)
+    where
+        F: Fn(bool, String) + Send + Sync + 'static,
+    {
+        if self.mic_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mic_pcm = self.mic_pcm.clone();
+        let mic_ready = self.mic_ready.clone();
+        let mic_dev = self.mic_device_name.clone();
+        let cb = Arc::new(on_status);
+
+        let _ = std::thread::Builder::new()
+            .name("miko-mic-capture".to_string())
+            .spawn(move || {
+                loop {
+                    let host = cpal::default_host();
+                    let Some(dev) = host.default_input_device() else {
+                        mic_ready.store(false, Ordering::SeqCst);
+                        cb(false, "No default microphone found".to_string());
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    };
+                    let dev_name = dev.name().unwrap_or_else(|_| "Microphone".to_string());
+                    let Ok(config) = dev.default_input_config() else {
+                        mic_ready.store(false, Ordering::SeqCst);
+                        cb(false, format!("Cannot read format for {}", dev_name));
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    };
+                    let in_rate = config.sample_rate().0;
+                    let channels = config.channels() as usize;
+                    let raw_buf: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(Vec::new()));
+                    let raw_c = raw_buf.clone();
+                    let err_flag = Arc::new(AtomicBool::new(false));
+                    let err_c = err_flag.clone();
+
+                    let stream = match config.sample_format() {
+                        cpal::SampleFormat::F32 => dev.build_input_stream(
+                            &config.into(),
+                            move |data: &[f32], _| {
+                                if let Ok(mut b) = raw_c.lock() {
+                                    for frame in data.chunks(channels) {
+                                        b.push((frame[0].clamp(-1.0, 1.0) * 32767.0) as i16);
+                                    }
+                                }
+                            },
+                            move |_| {
+                                err_c.store(true, Ordering::SeqCst);
+                            },
+                            None,
+                        ),
+                        cpal::SampleFormat::I16 => dev.build_input_stream(
+                            &config.into(),
+                            move |data: &[i16], _| {
+                                if let Ok(mut b) = raw_c.lock() {
+                                    for frame in data.chunks(channels) {
+                                        b.push(frame[0]);
+                                    }
+                                }
+                            },
+                            move |_| {
+                                err_c.store(true, Ordering::SeqCst);
+                            },
+                            None,
+                        ),
+                        _ => {
+                            mic_ready.store(false, Ordering::SeqCst);
+                            cb(false, "Unsupported microphone sample format".to_string());
+                            std::thread::sleep(Duration::from_secs(2));
+                            continue;
+                        }
+                    };
+
+                    let Ok(stream) = stream else {
+                        mic_ready.store(false, Ordering::SeqCst);
+                        cb(false, format!("Failed to open {}", dev_name));
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    };
+                    if stream.play().is_err() {
+                        mic_ready.store(false, Ordering::SeqCst);
+                        cb(false, format!("Failed to start {}", dev_name));
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    }
+
+                    if let Ok(mut d) = mic_dev.lock() {
+                        *d = dev_name.clone();
+                    }
+                    mic_ready.store(true, Ordering::SeqCst);
+                    log_voice_diag(&format!("Persistent mic stream ready: {} ({}Hz, {}ch)", dev_name, in_rate, channels));
+                    cb(true, dev_name.clone());
+
+                    while !err_flag.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(40));
+                        let chunk: Vec<i16> = {
+                            let Ok(mut b) = raw_buf.lock() else { continue };
+                            if b.is_empty() {
+                                continue;
+                            }
+                            std::mem::take(&mut *b)
+                        };
+                        let pcm_16k = resample_to_16k(&chunk, in_rate);
+                        if let Ok(mut ring) = mic_pcm.lock() {
+                            ring.extend_from_slice(&pcm_16k);
+                            // Keep at most 12 seconds buffered if no consumer is reading
+                            if ring.len() > 16_000 * 12 {
+                                let drop_n = ring.len() - 16_000 * 12;
+                                ring.drain(0..drop_n);
+                            }
+                        }
+                    }
+
+                    mic_ready.store(false, Ordering::SeqCst);
+                    log_voice_diag(&format!("Persistent mic stream disconnected ({}), retrying...", dev_name));
+                    cb(false, "Microphone disconnected, reconnecting...".to_string());
+                    drop(stream);
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            });
     }
 
     pub fn stop_speaking(&self) {
@@ -389,96 +609,106 @@ impl VoiceEngine {
         Ok((name, (rms * 10.0).round() / 10.0, rec))
     }
 
-    pub fn listen_utterance(&self, max_wait_secs: u64, threshold_cfg: i32) -> Vec<i16> {
-        let host = cpal::default_host();
-        let Some(dev) = host.default_input_device() else {
-            std::thread::sleep(Duration::from_secs(1));
-            return vec![];
-        };
-        let Ok(config) = dev.default_input_config() else {
-            return vec![];
-        };
-        let in_rate = config.sample_rate().0;
-        let channels = config.channels() as usize;
+    pub fn listen_wake_utterance(&self, max_wait_secs: u64, threshold_cfg: i32) -> Vec<i16> {
+        self.listen_from_ring(max_wait_secs, threshold_cfg, true)
+    }
 
-        let buffer: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(Vec::new()));
-        let buf_clone = buffer.clone();
-        let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => dev.build_input_stream(
-                &config.into(),
-                move |data: &[f32], _| {
-                    if let Ok(mut b) = buf_clone.lock() {
-                        for frame in data.chunks(channels) {
-                            b.push((frame[0].clamp(-1.0, 1.0) * 32767.0) as i16);
-                        }
-                    }
-                },
-                |_| {},
-                None,
-            ),
-            cpal::SampleFormat::I16 => dev.build_input_stream(
-                &config.into(),
-                move |data: &[i16], _| {
-                    if let Ok(mut b) = buf_clone.lock() {
-                        for frame in data.chunks(channels) {
-                            b.push(frame[0]);
-                        }
-                    }
-                },
-                |_| {},
-                None,
-            ),
-            _ => return vec![],
-        };
-        let Ok(stream) = stream else {
-            return vec![];
-        };
-        if stream.play().is_err() {
+    pub fn listen_utterance(&self, max_wait_secs: u64, threshold_cfg: i32) -> Vec<i16> {
+        self.listen_from_ring(max_wait_secs, threshold_cfg, false)
+    }
+
+    fn listen_from_ring(&self, max_wait_secs: u64, threshold_cfg: i32, wake_mode: bool) -> Vec<i16> {
+        if !self.mic_started.load(Ordering::SeqCst) {
+            self.start_mic_capture(|_, _| {});
+        }
+        // Wait briefly for mic stream readiness on startup
+        let ready_wait_start = Instant::now();
+        while !self.mic_ready.load(Ordering::SeqCst) && ready_wait_start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !self.mic_ready.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(250));
             return vec![];
         }
 
-        let mut pre_roll: VecDeque<Vec<i16>> = VecDeque::with_capacity(5);
+        // Drain stale buffered audio from before this listen window, keeping last 250ms pre-roll on wake mode
+        if let Ok(mut ring) = self.mic_pcm.lock() {
+            let keep = if wake_mode { 4000.min(ring.len()) } else { 0 };
+            let drain_n = ring.len().saturating_sub(keep);
+            if drain_n > 0 {
+                ring.drain(0..drain_n);
+            }
+        }
+
+        let mut pre_roll: VecDeque<Vec<i16>> = VecDeque::with_capacity(6);
         let mut voiced: Vec<i16> = Vec::new();
         let mut speech_started = false;
         let mut silent_blocks = 0;
-        let mut warmup_blocks = 0;
         let mut noise_floor = 0.0_f32;
-        let min_floor = if threshold_cfg > 0 {
-            (threshold_cfg as f32 * 0.5).clamp(45.0, 120.0)
+        let mut noise_samples = 0u32;
+
+        let min_floor = if wake_mode {
+            if threshold_cfg > 0 {
+                (threshold_cfg as f32 * 0.28).clamp(30.0, 80.0)
+            } else {
+                40.0
+            }
+        } else if threshold_cfg > 0 {
+            (threshold_cfg as f32 * 0.30).clamp(32.0, 85.0)
         } else {
-            55.0
+            42.0
         };
+        let max_voiced_samples = if wake_mode { 16_000 * 3 + 3200 } else { 16_000 * 8 };
+        let silent_limit = if wake_mode { 5 } else { 11 }; // 250ms for wake, 550ms for conversation
         let start = Instant::now();
 
         while start.elapsed() < Duration::from_secs(max_wait_secs) {
             if self.is_speaking.load(Ordering::SeqCst) {
-                return vec![];
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            let chunk: Vec<i16> = {
-                let Ok(mut b) = buffer.lock() else { continue };
-                std::mem::take(&mut *b)
-            };
-            if chunk.is_empty() {
+                if let Ok(mut ring) = self.mic_pcm.lock() {
+                    ring.clear();
+                }
+                if speech_started {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(60));
                 continue;
             }
-            let resampled = resample_to_16k(&chunk, in_rate);
-            let rms = compute_rms(&resampled);
+            std::thread::sleep(Duration::from_millis(50));
+            let chunk: Vec<i16> = {
+                let Ok(mut ring) = self.mic_pcm.lock() else { continue };
+                if ring.is_empty() {
+                    continue;
+                }
+                std::mem::take(&mut *ring)
+            };
+            let rms = compute_rms(&chunk);
             if !speech_started {
                 if pre_roll.len() == 5 {
                     pre_roll.pop_front();
                 }
-                pre_roll.push_back(resampled);
-                if warmup_blocks == 0 {
-                    noise_floor = rms;
+                pre_roll.push_back(chunk);
+
+                // Only adapt ambient floor from relatively quiet chunks so instant speech triggers right away
+                let quiet_cap = min_floor * 2.2;
+                if rms < quiet_cap {
+                    if noise_samples == 0 {
+                        noise_floor = rms;
+                    } else {
+                        noise_floor = 0.85 * noise_floor + 0.15 * rms;
+                    }
+                    noise_samples += 1;
+                } else if noise_samples == 0 {
+                    // First chunk already contains active speech — seed baseline conservatively
+                    noise_floor = min_floor * 0.6;
+                    noise_samples = 1;
+                }
+
+                let eff_floor = noise_floor.min(min_floor * 1.8);
+                let dyn_thresh = if wake_mode {
+                    (eff_floor * 1.65 + 14.0).max(min_floor)
                 } else {
-                    noise_floor = 0.8 * noise_floor + 0.2 * rms;
-                }
-                warmup_blocks += 1;
-                if warmup_blocks < 2 {
-                    continue;
-                }
-                let dyn_thresh = (noise_floor * 2.0 + 20.0).max(min_floor);
+                    (eff_floor * 1.75 + 16.0).max(min_floor)
+                };
                 if rms >= dyn_thresh {
                     speech_started = true;
                     for p in pre_roll.drain(..) {
@@ -486,19 +716,19 @@ impl VoiceEngine {
                     }
                 }
             } else {
-                voiced.extend_from_slice(&resampled);
-                let silence_thresh = (noise_floor * 1.45 + 12.0).max(40.0);
+                voiced.extend_from_slice(&chunk);
+                let eff_floor = noise_floor.min(min_floor * 1.8);
+                let silence_thresh = (eff_floor * 1.35 + 10.0).max(min_floor * 0.85);
                 if rms < silence_thresh {
                     silent_blocks += 1;
                 } else {
                     silent_blocks = 0;
                 }
-                if silent_blocks >= 6 || voiced.len() >= 16000 * 8 {
+                if silent_blocks >= silent_limit || voiced.len() >= max_voiced_samples {
                     break;
                 }
             }
         }
-        drop(stream);
         if speech_started { voiced } else { vec![] }
     }
 }
