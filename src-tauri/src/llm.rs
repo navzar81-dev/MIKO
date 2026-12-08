@@ -2,6 +2,7 @@ use crate::config::{GuardrailsConfig, LLMConfig, PermissionsConfig};
 use crate::guardrails;
 use crate::tools;
 use reqwest::Client;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -2215,4 +2216,264 @@ pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Re
     analyze_image_with_usage(cfg, prompt, image_b64)
         .await
         .map(|(txt, _)| txt)
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+}
+
+pub fn parse_gemini_chat_models(val: &Value) -> Vec<ModelOption> {
+    let mut out = Vec::new();
+    let Some(arr) = val["models"].as_array() else {
+        return out;
+    };
+    let excluded = [
+        "embedding",
+        "aqa",
+        "imagen",
+        "veo",
+        "tts",
+        "-image",
+        "nano-banana",
+        "live",
+        "learnlm",
+        "gemma-",
+        "robotics",
+        "computer-use",
+    ];
+    for m in arr {
+        let methods = m["supportedGenerationMethods"].as_array();
+        let can_chat = methods
+            .map(|list| list.iter().any(|x| x.as_str() == Some("generateContent")))
+            .unwrap_or(false);
+        if !can_chat {
+            continue;
+        }
+        let raw_name = m["name"].as_str().unwrap_or("");
+        let id = raw_name.strip_prefix("models/").unwrap_or(raw_name).trim();
+        if id.is_empty() || !id.contains("gemini") {
+            continue;
+        }
+        let lower = id.to_ascii_lowercase();
+        if excluded.iter().any(|ex| lower.contains(ex)) {
+            continue;
+        }
+        if out.iter().any(|x: &ModelOption| x.id == id) {
+            continue;
+        }
+        let disp = m["displayName"].as_str().unwrap_or("").trim();
+        let label = if disp.is_empty() || disp.eq_ignore_ascii_case(id) {
+            id.to_string()
+        } else {
+            format!("{} ({})", id, disp)
+        };
+        out.push(ModelOption {
+            id: id.to_string(),
+            label,
+        });
+    }
+    out.sort_by(|a, b| b.id.cmp(&a.id));
+    out
+}
+
+pub fn parse_openai_compat_models(val: &Value, is_openai: bool) -> Vec<ModelOption> {
+    let mut out = Vec::new();
+    let Some(arr) = val["data"].as_array() else {
+        return out;
+    };
+    let excluded = [
+        "realtime",
+        "audio",
+        "transcribe",
+        "tts",
+        "whisper",
+        "dall-e",
+        "embedding",
+        "moderation",
+        "instruct",
+        "search-",
+        "sora",
+        "codex",
+    ];
+    for m in arr {
+        let id = m["id"].as_str().unwrap_or("").trim();
+        if id.is_empty() {
+            continue;
+        }
+        let lower = id.to_ascii_lowercase();
+        if is_openai {
+            let allowed_prefix = lower.starts_with("gpt-")
+                || lower.starts_with("o1")
+                || lower.starts_with("o3")
+                || lower.starts_with("o4")
+                || lower.starts_with("chatgpt-");
+            if !allowed_prefix || excluded.iter().any(|ex| lower.contains(ex)) {
+                continue;
+            }
+        }
+        if out.iter().any(|x: &ModelOption| x.id == id) {
+            continue;
+        }
+        let name = m["name"].as_str().unwrap_or("").trim();
+        let label = if name.is_empty() || name.eq_ignore_ascii_case(id) {
+            id.to_string()
+        } else {
+            format!("{} ({})", id, name)
+        };
+        out.push(ModelOption {
+            id: id.to_string(),
+            label,
+        });
+        if out.len() >= 150 {
+            break;
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+pub fn parse_anthropic_models(val: &Value) -> Vec<ModelOption> {
+    let mut out = Vec::new();
+    let Some(arr) = val["data"].as_array() else {
+        return out;
+    };
+    for m in arr {
+        let id = m["id"].as_str().unwrap_or("").trim();
+        if id.is_empty() || out.iter().any(|x: &ModelOption| x.id == id) {
+            continue;
+        }
+        let disp = m["display_name"].as_str().unwrap_or("").trim();
+        let label = if disp.is_empty() || disp.eq_ignore_ascii_case(id) {
+            id.to_string()
+        } else {
+            format!("{} ({})", id, disp)
+        };
+        out.push(ModelOption {
+            id: id.to_string(),
+            label,
+        });
+    }
+    out
+}
+
+pub async fn list_provider_models(
+    provider: &str,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Vec<ModelOption>, String> {
+    let prov = provider.trim().to_ascii_lowercase();
+    let key = api_key.trim();
+    let client = Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| Client::new());
+
+    match prov.as_str() {
+        "gemini" => {
+            let eff_key = if key.is_empty() {
+                std::env::var("GEMINI_API_KEY").unwrap_or_default()
+            } else {
+                key.to_string()
+            };
+            if eff_key.is_empty() {
+                return Err("Enter your Gemini API key to load available models.".to_string());
+            }
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key={}",
+                eff_key
+            );
+            let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("Gemini HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            Ok(parse_gemini_chat_models(&val))
+        }
+        "anthropic" => {
+            let eff_key = if key.is_empty() {
+                std::env::var("ANTHROPIC_API_KEY").unwrap_or_default()
+            } else {
+                key.to_string()
+            };
+            if eff_key.is_empty() {
+                return Err("Enter your Anthropic API key to load available models.".to_string());
+            }
+            let resp = client
+                .get("https://api.anthropic.com/v1/models")
+                .header("x-api-key", eff_key)
+                .header("anthropic-version", "2023-06-01")
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("Anthropic HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            Ok(parse_anthropic_models(&val))
+        }
+        "ollama" => {
+            let clean_base = base_url.trim().trim_end_matches('/');
+            let root = clean_base.strip_suffix("/v1").unwrap_or(clean_base);
+            let root = if root.is_empty() { "http://localhost:11434" } else { root };
+            let url = format!("{}/api/tags", root);
+            let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("Ollama HTTP {}", resp.status()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let out = val["models"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m["name"].as_str())
+                        .map(|n| ModelOption {
+                            id: n.to_string(),
+                            label: n.to_string(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(out)
+        }
+        _ => {
+            let is_openai = prov == "openai";
+            let eff_key = if !key.is_empty() {
+                key.to_string()
+            } else if is_openai {
+                std::env::var("OPENAI_API_KEY").unwrap_or_default()
+            } else if prov == "openrouter" {
+                std::env::var("OPENROUTER_API_KEY").unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if is_openai && eff_key.is_empty() {
+                return Err("Enter your OpenAI API key to load available models.".to_string());
+            }
+            let default_base = match prov.as_str() {
+                "openrouter" => "https://openrouter.ai/api/v1",
+                "openai" => "https://api.openai.com/v1",
+                _ => "",
+            };
+            let base = if base_url.trim().is_empty() {
+                default_base
+            } else {
+                base_url.trim().trim_end_matches('/')
+            };
+            if base.is_empty() {
+                return Err("Enter Base URL first to load custom provider models.".to_string());
+            }
+            let mut req = client.get(format!("{}/models", base));
+            if !eff_key.is_empty() {
+                req = req.bearer_auth(&eff_key);
+            }
+            let resp = req.send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("Models HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+            }
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            Ok(parse_openai_compat_models(&val, is_openai))
+        }
+    }
 }

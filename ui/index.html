@@ -171,7 +171,11 @@
           </label>
           <label>
             Model
-            <input id="cfg-model" type="text" placeholder="gemini-2.5-flash / llama3.2 / gpt-4o" />
+            <div style="display:flex;gap:4px;">
+              <select id="cfg-model-select" style="flex:1;"></select>
+              <button id="btn-cfg-fetch-models" type="button" class="icon-chip-btn" title="Load models for this API key">↻</button>
+            </div>
+            <input id="cfg-model" type="text" class="hidden" placeholder="Custom model ID" style="margin-top:4px;" />
           </label>
           <label class="full">
             API Key (leave blank for Ollama/local or env var)
@@ -259,9 +263,13 @@
             <button type="button" class="p-card" data-provider="custom">Custom</button>
           </div>
           <div class="setup-fields">
-            <input id="setup-model" type="text" placeholder="Model (e.g. gemini-2.5-flash)" />
             <input id="setup-apikey" type="password" placeholder="API Key (not needed for Ollama)" />
             <input id="setup-baseurl" type="text" class="hidden" placeholder="Base URL (e.g. http://localhost:11434/v1)" />
+            <div style="display:flex;gap:4px;">
+              <select id="setup-model-select" style="flex:1;"></select>
+              <button id="btn-setup-fetch-models" type="button" class="icon-chip-btn" title="Load models for this API key">↻</button>
+            </div>
+            <input id="setup-model" type="text" class="hidden" placeholder="Custom model ID (e.g. gemini-3-flash-preview)" />
           </div>
           <div id="setup-ollama-hint" class="setup-status hidden"></div>
           <div class="setup-row">

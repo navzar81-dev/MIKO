@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.4.2%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Installer](https://img.shields.io/badge/Installer-v1.4.3%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
 **Website & Windows Installer:** https://miko-assistant.pages.dev
@@ -151,7 +151,7 @@ npm run build
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.4.2_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.4.3_x64-setup.exe`
 
 ---
 
@@ -173,9 +173,10 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.4.2`)
+## Versioning & Signed Auto-Updates (`v1.4.3`)
 
-- **What's New in `v1.4.2`**: Persistent zero-gap WASAPI microphone capture (`VoiceEngine::start_mic_capture`), fast `50ms` wake endpointing (`listen_wake_utterance`) immune to initial-speech floor distortion, expanded phonetic + Levenshtein fuzzy wake matching (`hemic`, `hey mico`, `hey neeko`, `ok myko`), instant two-tone rising wake chime (`587 Hz -> 880 Hz`), conversation idle auto-timeout (`~18s`), and a live startup readiness countdown badge (`Starting 3s -> Warming mic -> Ready`) on the notch pill.
+- **What's New in `v1.4.3`**: Live API-key-powered Model Picker dropdown (`list_provider_models` for Gemini, OpenAI, Anthropic, OpenRouter, Ollama, and Custom endpoints) across Setup Wizard, Quick Settings, and Dashboard Settings (filtering out non-chat/TTS/image/embedding models so invalid model-name errors never happen), plus a hard 15-second timeout with latency readout on **Test Connection**.
+- **Previously in `v1.4.2`**: Persistent zero-gap WASAPI microphone capture (`VoiceEngine::start_mic_capture`), fast `50ms` wake endpointing (`listen_wake_utterance`) immune to initial-speech floor distortion, expanded phonetic + Levenshtein fuzzy wake matching (`hemic`, `hey mico`, `hey neeko`, `ok myko`), instant two-tone rising wake chime (`587 Hz -> 880 Hz`), conversation idle auto-timeout (`~18s`), and a live startup readiness countdown badge (`Starting 3s -> Warming mic -> Ready`) on the notch pill.
 - **Previously in `v1.4.1`**: Cutoff-proof multi-engine open-web research (`search_web` cascading DuckDuckGo GET + dated Google News RSS + Wikipedia API + optional Tavily/Brave/Serper API keys with `deep: true` top-URL page fetching and explicit rate-limit reporting), live local date/time & voice I/O awareness in dynamic context, and 3-tier resilient TTS playback (Microsoft Edge Neural -> WinRT `SpeechSynthesizer` -> offline Windows SAPI `System.Speech` fallback + `%USERPROFILE%\.miko-rust\voice_debug.log` diagnostics).
 - **Previously in `v1.4.0`**: Token Usage & Cost Analytics Dashboard (Daily/Weekly/Monthly/All presets, custom date range, Provider/Model filters, pure-SVG stacked bar chart, By-Model/By-Source breakdowns, and RFC-4180 CSV download), Prompt-Cache Prefix Split + SQLite FTS5 Session Search (`messages_fts`/`facts_fts`, BM25 ranking) + Rolling History & Tool Auto-Compaction, Proactive Local Scheduler (`interval`/`daily`/`weekdays`/`weekly`/`once`/`cron` + wake catch-up + MCP execution + voice/drawer delivery), Approval-Gated Auto-Skill Drafting (`>= 4`-step clean workflows queued in `Skills & Playbooks`), and a reorganized 4-group Dashboard sidebar with SVG icons and clickable Overview shortcuts.
 - **Previously in `v1.3.1`**: Native offline Windows WinRT OCR clicking (`click_text`, `find_text_on_screen`) with exact/substring/spaceless/truncated matching, calibrated 2-stage `0..1000` vision grounding (`locate_on_screen` with 1:1 high-res zoom crop), pre-click UIA `FromPoint` hit-testing + 250ms post-click frame-diff verification & crosshair debug snapshot, Per-Monitor-V2 DPI-aware Electron UIA (`TreeItem`, `DataItem`, `Document`, `Text`, `Custom`), and hover-settle mouse clicks.

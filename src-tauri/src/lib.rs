@@ -1010,27 +1010,58 @@ async fn import_mcp_json(
 
 #[tauri::command]
 async fn test_connection(payload: LLMConfig) -> Value {
+    if payload.model.trim().is_empty() {
+        return json!({"ok": false, "error": "Select or enter a valid model ID first."});
+    }
+    if payload.provider != "ollama" && payload.provider != "custom" && payload.api_key.trim().is_empty() {
+        return json!({"ok": false, "error": "Enter your API key first."});
+    }
     let exec_cb: llm::ToolExec = Arc::new(|_, _| Box::pin(async { String::new() }));
     let status_cb: llm::StatusCb<'_> = Box::new(|_, _| Box::pin(async {}));
     let guard_cfg = config::GuardrailsConfig::default();
     let perms_cfg = config::PermissionsConfig::default();
-    match llm::run_agent_turn(
+    let started = std::time::Instant::now();
+    let ping_hist = vec![("user".to_string(), "ping".to_string())];
+    let fut = llm::run_agent_turn(
         &payload,
         &guard_cfg,
         &perms_cfg,
         "Reply with only: Connected.",
         "",
-        &[("user".to_string(), "ping".to_string())],
+        &ping_hist,
         &[],
         false,
         Arc::new(AtomicBool::new(false)),
         exec_cb,
         status_cb,
-    )
-    .await
-    {
-        Ok(r) => json!({"ok": true, "reply": r.reply}),
-        Err(e) => json!({"ok": false, "error": e}),
+    );
+    match tokio::time::timeout(std::time::Duration::from_secs(15), fut).await {
+        Ok(Ok(r)) => json!({
+            "ok": true,
+            "reply": r.reply,
+            "elapsed_ms": started.elapsed().as_millis() as u64
+        }),
+        Ok(Err(e)) => json!({
+            "ok": false,
+            "error": e,
+            "elapsed_ms": started.elapsed().as_millis() as u64
+        }),
+        Err(_) => json!({
+            "ok": false,
+            "error": format!(
+                "Timed out after 15s waiting for '{}'. This model may be slow or overloaded — try gemini-3-flash-preview, gemini-3.1-flash-lite, or gemini-2.5-flash.",
+                payload.model
+            ),
+            "elapsed_ms": started.elapsed().as_millis() as u64
+        }),
+    }
+}
+
+#[tauri::command]
+async fn list_provider_models(provider: String, api_key: String, base_url: String) -> Value {
+    match llm::list_provider_models(&provider, &api_key, &base_url).await {
+        Ok(models) => json!({"ok": true, "models": models}),
+        Err(e) => json!({"ok": false, "error": e, "models": []}),
     }
 }
 
@@ -2159,6 +2190,7 @@ pub fn run() {
             test_mcp_server,
             import_mcp_json,
             test_connection,
+            list_provider_models,
             detect_ollama,
             calibrate_mic,
             test_voice,
@@ -2988,5 +3020,48 @@ mod tests {
         assert_eq!(voice::levenshtein_distance("miko", "micko"), 1);
         assert_eq!(voice::levenshtein_distance("miko", "mike"), 1);
         assert_eq!(voice::levenshtein_distance("miko", "elephant"), 8);
+    }
+
+    #[test]
+    fn test_parse_gemini_chat_models_filters_incompatible() {
+        let sample = json!({
+            "models": [
+                {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.5-flash-preview-tts", "displayName": "TTS", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.5-flash-image", "displayName": "Image", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-embedding-001", "displayName": "Embed", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-live-2.5", "displayName": "Live", "supportedGenerationMethods": ["bidiGenerateContent"]}
+            ]
+        });
+        let list = llm::parse_gemini_chat_models(&sample);
+        let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["gemini-3-flash-preview", "gemini-2.5-flash"]);
+    }
+
+    #[test]
+    fn test_parse_openai_and_anthropic_models() {
+        let oai = json!({
+            "data": [
+                {"id": "gpt-4o-mini"},
+                {"id": "o3-mini"},
+                {"id": "whisper-1"},
+                {"id": "gpt-4o-realtime-preview"},
+                {"id": "text-embedding-3-small"}
+            ]
+        });
+        let parsed_oai = llm::parse_openai_compat_models(&oai, true);
+        let ids: Vec<&str> = parsed_oai.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["gpt-4o-mini", "o3-mini"]);
+
+        let ant = json!({
+            "data": [
+                {"id": "claude-3-5-sonnet-latest", "display_name": "Claude 3.5 Sonnet"}
+            ]
+        });
+        let parsed_ant = llm::parse_anthropic_models(&ant);
+        assert_eq!(parsed_ant.len(), 1);
+        assert_eq!(parsed_ant[0].id, "claude-3-5-sonnet-latest");
+        assert!(parsed_ant[0].label.contains("Claude 3.5 Sonnet"));
     }
 }

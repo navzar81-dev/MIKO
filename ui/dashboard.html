@@ -63,7 +63,7 @@
       </nav>
       <div class="sb-footer">
         <div class="sb-version-row">
-          <span id="dash-version" class="version-pill">v1.4.2</span>
+          <span id="dash-version" class="version-pill">v1.4.3</span>
           <button id="btn-check-update" class="update-check-btn">Check Updates</button>
         </div>
         <button id="dash-theme-btn" class="theme-btn">🌙 Dark Mode</button>
@@ -429,7 +429,11 @@
       <section id="tab-settings" class="tab-panel hidden">
         <div class="panel-head">
           <h1>Voice, Brain &amp; UI</h1>
-          <button id="btn-dash-save-cfg" class="primary">Save Settings</button>
+          <div class="row">
+            <span id="d-conn-status" class="item-meta"></span>
+            <button id="btn-dash-test-conn" type="button">Test Connection</button>
+            <button id="btn-dash-save-cfg" class="primary">Save Settings</button>
+          </div>
         </div>
         <div class="card">
           <div class="perm-grid">
@@ -443,7 +447,13 @@
                 <option value="custom">Custom OpenAI-Compatible</option>
               </select>
             </label>
-            <label>Model <input id="d-model" type="text" /></label>
+            <label>Model
+              <div class="row">
+                <select id="d-model-select" style="flex:1;"></select>
+                <button id="btn-d-fetch-models" type="button" title="Load models for this API key">↻</button>
+              </div>
+              <input id="d-model" type="text" class="hidden" placeholder="Enter custom model ID" style="margin-top:6px;" />
+            </label>
             <label class="full">API Key <input id="d-apikey" type="password" /></label>
             <label class="full">Base URL (optional) <input id="d-baseurl" type="text" /></label>
             <label>Web Search Engine

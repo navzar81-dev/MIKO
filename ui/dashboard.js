@@ -1050,12 +1050,74 @@ document.getElementById("btn-add-lesson")?.addEventListener("click", async () =>
 });
 
 // 7. Voice, Brain & UI
+function syncDashModelSelect(models, currentVal) {
+  const sel = document.getElementById("d-model-select");
+  const inp = document.getElementById("d-model");
+  if (!sel || !inp) return;
+  const cur = (currentVal ?? inp.value ?? "").trim();
+  const list = Array.isArray(models) ? models : [];
+  let opts = list.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`);
+  const inList = list.some((m) => m.id === cur);
+  if (cur && !inList) {
+    opts.unshift(`<option value="${escapeHtml(cur)}">${escapeHtml(cur)}</option>`);
+  }
+  opts.push(`<option value="__custom__">Custom model ID...</option>`);
+  sel.innerHTML = opts.join("");
+  if (cur && (inList || !list.length)) {
+    sel.value = cur;
+    inp.value = cur;
+    inp.classList.add("hidden");
+  } else if (cur && !inList) {
+    sel.value = cur;
+    inp.value = cur;
+    inp.classList.add("hidden");
+  } else if (list.length) {
+    sel.value = list[0].id;
+    inp.value = list[0].id;
+    inp.classList.add("hidden");
+  } else {
+    sel.value = "__custom__";
+    inp.classList.remove("hidden");
+  }
+}
+
+async function refreshDashModels(showErrors = false) {
+  const provider = document.getElementById("d-provider").value;
+  const apiKey = document.getElementById("d-apikey").value.trim();
+  const baseUrl = document.getElementById("d-baseurl").value.trim();
+  const cur = document.getElementById("d-model").value.trim();
+  const btn = document.getElementById("btn-d-fetch-models");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "...";
+  }
+  try {
+    const res = await invoke("list_provider_models", { provider, apiKey, baseUrl });
+    if (res?.ok && Array.isArray(res.models) && res.models.length) {
+      syncDashModelSelect(res.models, cur);
+      if (showErrors) showToast(`Loaded ${res.models.length} ${provider} model(s)`);
+    } else {
+      syncDashModelSelect([], cur);
+      if (showErrors && res?.error) showToast(res.error, true);
+    }
+  } catch (err) {
+    syncDashModelSelect([], cur);
+    if (showErrors) showToast(String(err), true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "↻";
+    }
+  }
+}
+
 async function loadSettingsTab() {
   currentConfig = await invoke("get_config");
   document.getElementById("d-provider").value = currentConfig.llm.provider;
   document.getElementById("d-model").value = currentConfig.llm.model;
   document.getElementById("d-apikey").value = currentConfig.llm.api_key || "";
   document.getElementById("d-baseurl").value = currentConfig.llm.base_url || "";
+  syncDashModelSelect([], currentConfig.llm.model || "");
   document.getElementById("d-search-provider").value = currentConfig.search?.provider || "auto";
   document.getElementById("d-search-apikey").value = currentConfig.search?.api_key || "";
   document.getElementById("d-lang").value = currentConfig.voice.language || "en-US";
@@ -1064,7 +1126,29 @@ async function loadSettingsTab() {
   document.getElementById("d-y-offset").value = currentConfig.ui.notch_y_offset ?? 6;
   document.getElementById("d-tts").checked = Boolean(currentConfig.voice.tts_enabled);
   document.getElementById("d-wake").checked = Boolean(currentConfig.voice.wake_enabled);
+  refreshDashModels(false);
 }
+
+document.getElementById("d-model-select")?.addEventListener("change", (e) => {
+  const v = e.target.value;
+  const inp = document.getElementById("d-model");
+  if (v === "__custom__") {
+    inp.classList.remove("hidden");
+    inp.focus();
+  } else {
+    inp.value = v;
+    inp.classList.add("hidden");
+  }
+});
+
+document.getElementById("btn-d-fetch-models")?.addEventListener("click", () => refreshDashModels(true));
+
+let dashKeyTimer = null;
+document.getElementById("d-apikey")?.addEventListener("input", () => {
+  clearTimeout(dashKeyTimer);
+  dashKeyTimer = setTimeout(() => refreshDashModels(false), 550);
+});
+document.getElementById("d-apikey")?.addEventListener("blur", () => refreshDashModels(false));
 
 document.getElementById("d-provider").addEventListener("change", (e) => {
   const p = e.target.value;
@@ -1076,16 +1160,51 @@ document.getElementById("d-provider").addEventListener("change", (e) => {
     if (!m || !m.includes("/")) modelEl.value = "google/gemini-2.5-flash";
   } else if (p === "ollama") {
     baseEl.value = "http://localhost:11434/v1";
-    if (!modelEl.value.trim()) modelEl.value = "llama3.2";
+    modelEl.value = "llama3.2";
   } else if (p === "gemini") {
     baseEl.value = "";
-    if (!modelEl.value.trim() || modelEl.value.includes("/")) modelEl.value = "gemini-2.5-flash";
+    modelEl.value = "gemini-2.5-flash";
   } else if (p === "openai") {
     baseEl.value = "";
-    if (!modelEl.value.trim() || modelEl.value.includes("/")) modelEl.value = "gpt-4o-mini";
+    modelEl.value = "gpt-4o-mini";
   } else if (p === "anthropic") {
     baseEl.value = "";
-    if (!modelEl.value.trim() || modelEl.value.includes("/")) modelEl.value = "claude-3-5-sonnet-latest";
+    modelEl.value = "claude-3-5-sonnet-latest";
+  }
+  syncDashModelSelect([], modelEl.value);
+  refreshDashModels(false);
+});
+
+document.getElementById("btn-dash-test-conn")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-dash-test-conn");
+  const statusEl = document.getElementById("d-conn-status");
+  btn.disabled = true;
+  if (statusEl) statusEl.textContent = "Testing...";
+  try {
+    const res = await invoke("test_connection", {
+      payload: {
+        provider: document.getElementById("d-provider").value,
+        model: document.getElementById("d-model").value.trim(),
+        api_key: document.getElementById("d-apikey").value.trim(),
+        base_url: document.getElementById("d-baseurl").value.trim(),
+        temperature: 0.4,
+        max_tool_steps: 8,
+      },
+    });
+    const sec = res?.elapsed_ms ? ` (${(res.elapsed_ms / 1000).toFixed(1)}s)` : "";
+    if (res?.ok) {
+      if (statusEl) statusEl.textContent = `Connected!${sec}`;
+      showToast(`Connected!${sec}`);
+    } else {
+      const msg = res?.error || "Connection failed";
+      if (statusEl) statusEl.textContent = msg;
+      showToast(msg, true);
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = String(err);
+    showToast(String(err), true);
+  } finally {
+    btn.disabled = false;
   }
 });
 

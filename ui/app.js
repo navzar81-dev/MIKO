@@ -541,6 +541,69 @@ ttsToggleBtn.addEventListener("click", async () => {
   }
 });
 
+function syncDrawerModelPicker(selId, inpId, models, currentVal) {
+  const sel = document.getElementById(selId);
+  const inp = document.getElementById(inpId);
+  if (!sel || !inp) return;
+  const cur = (currentVal ?? inp.value ?? "").trim();
+  const list = Array.isArray(models) ? models : [];
+  const opts = list.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`);
+  const inList = list.some((m) => m.id === cur);
+  if (cur && !inList) {
+    opts.unshift(`<option value="${escapeHtml(cur)}">${escapeHtml(cur)}</option>`);
+  }
+  opts.push(`<option value="__custom__">Custom model ID...</option>`);
+  sel.innerHTML = opts.join("");
+  if (cur) {
+    sel.value = cur;
+    inp.value = cur;
+    inp.classList.add("hidden");
+  } else if (list.length) {
+    sel.value = list[0].id;
+    inp.value = list[0].id;
+    inp.classList.add("hidden");
+  } else {
+    sel.value = "__custom__";
+    inp.classList.remove("hidden");
+  }
+}
+
+async function fetchModelsForDrawer({ provider, apiKey, baseUrl, selId, inpId, btnId, statusEl }) {
+  const btn = btnId ? document.getElementById(btnId) : null;
+  const cur = document.getElementById(inpId)?.value.trim() || "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "...";
+  }
+  try {
+    const res = await invoke("list_provider_models", { provider, apiKey, baseUrl });
+    if (res?.ok && Array.isArray(res.models) && res.models.length) {
+      syncDrawerModelPicker(selId, inpId, res.models, cur);
+      if (statusEl) {
+        statusEl.textContent = `Loaded ${res.models.length} models`;
+        statusEl.className = "setup-status ok";
+      }
+    } else {
+      syncDrawerModelPicker(selId, inpId, [], cur);
+      if (statusEl && res?.error && (apiKey || provider === "ollama")) {
+        statusEl.textContent = res.error;
+        statusEl.className = "setup-status err";
+      }
+    }
+  } catch (err) {
+    syncDrawerModelPicker(selId, inpId, [], cur);
+    if (statusEl) {
+      statusEl.textContent = String(err);
+      statusEl.className = "setup-status err";
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "↻";
+    }
+  }
+}
+
 document.getElementById("btn-settings").addEventListener("click", async () => {
   currentConfig = await invoke("get_config");
   document.getElementById("cfg-provider").value = currentConfig.llm.provider;
@@ -553,8 +616,50 @@ document.getElementById("btn-settings").addEventListener("click", async () => {
   document.getElementById("cfg-tts-voice").value = currentConfig.voice.tts_voice || "en-US-JennyNeural";
   document.getElementById("cfg-tts").checked = Boolean(currentConfig.voice.tts_enabled);
   document.getElementById("cfg-wake-enabled").checked = Boolean(currentConfig.voice.wake_enabled);
+  syncDrawerModelPicker("cfg-model-select", "cfg-model", [], currentConfig.llm.model || "");
   chatView.classList.add("hidden");
   settingsView.classList.remove("hidden");
+  fetchModelsForDrawer({
+    provider: currentConfig.llm.provider,
+    apiKey: currentConfig.llm.api_key || "",
+    baseUrl: currentConfig.llm.base_url || "",
+    selId: "cfg-model-select",
+    inpId: "cfg-model",
+    btnId: "btn-cfg-fetch-models",
+  });
+});
+
+document.getElementById("cfg-model-select")?.addEventListener("change", (e) => {
+  const inp = document.getElementById("cfg-model");
+  if (e.target.value === "__custom__") {
+    inp.classList.remove("hidden");
+    inp.focus();
+  } else {
+    inp.value = e.target.value;
+    inp.classList.add("hidden");
+  }
+});
+
+document.getElementById("btn-cfg-fetch-models")?.addEventListener("click", () => {
+  fetchModelsForDrawer({
+    provider: document.getElementById("cfg-provider").value,
+    apiKey: document.getElementById("cfg-apikey").value.trim(),
+    baseUrl: document.getElementById("cfg-baseurl").value.trim(),
+    selId: "cfg-model-select",
+    inpId: "cfg-model",
+    btnId: "btn-cfg-fetch-models",
+  });
+});
+
+document.getElementById("cfg-apikey")?.addEventListener("blur", () => {
+  fetchModelsForDrawer({
+    provider: document.getElementById("cfg-provider").value,
+    apiKey: document.getElementById("cfg-apikey").value.trim(),
+    baseUrl: document.getElementById("cfg-baseurl").value.trim(),
+    selId: "cfg-model-select",
+    inpId: "cfg-model",
+    btnId: "btn-cfg-fetch-models",
+  });
 });
 
 document.getElementById("btn-cancel-settings").addEventListener("click", () => {
@@ -608,7 +713,16 @@ document.getElementById("cfg-provider").addEventListener("change", (e) => {
   const def = providerDefaults[p];
   if (!def) return;
   document.getElementById("cfg-baseurl").value = def.baseUrl || "";
-  if (def.model) document.getElementById("cfg-model").value = def.model;
+  document.getElementById("cfg-model").value = def.model || "";
+  syncDrawerModelPicker("cfg-model-select", "cfg-model", [], def.model || "");
+  fetchModelsForDrawer({
+    provider: p,
+    apiKey: document.getElementById("cfg-apikey").value.trim(),
+    baseUrl: def.baseUrl || "",
+    selId: "cfg-model-select",
+    inpId: "cfg-model",
+    btnId: "btn-cfg-fetch-models",
+  });
 });
 
 function showSetupStep(step) {
@@ -636,6 +750,9 @@ function selectSetupProvider(p) {
   document.getElementById("setup-apikey").classList.toggle("hidden", p === "ollama");
   document.getElementById("setup-model").value = providerDefaults[p].model;
   document.getElementById("setup-baseurl").value = providerDefaults[p].baseUrl || "";
+  syncDrawerModelPicker("setup-model-select", "setup-model", [], providerDefaults[p].model);
+  const st = document.getElementById("setup-conn-status");
+  if (st) { st.textContent = ""; st.className = "setup-status"; }
 }
 
 async function openSetupWizard() {
@@ -655,11 +772,20 @@ async function openSetupWizard() {
       document.getElementById("setup-baseurl").value = currentConfig.llm.base_url;
       document.getElementById("setup-baseurl").classList.remove("hidden");
     }
+    syncDrawerModelPicker("setup-model-select", "setup-model", [], document.getElementById("setup-model").value);
     document.getElementById("setup-voice").value = currentConfig.voice?.tts_voice || "en-US-JennyNeural";
     document.getElementById("setup-wake-phrases").value = (currentConfig.voice?.wake_phrases || []).join(", ");
     document.getElementById("setup-y-offset").value = currentConfig.ui?.notch_y_offset ?? 6;
   }
   showSetupStep(1);
+  fetchModelsForDrawer({
+    provider: setupProvider,
+    apiKey: document.getElementById("setup-apikey").value.trim(),
+    baseUrl: document.getElementById("setup-baseurl").value.trim(),
+    selId: "setup-model-select",
+    inpId: "setup-model",
+    btnId: "btn-setup-fetch-models",
+  });
   const ol = await invoke("detect_ollama");
   const hint = document.getElementById("setup-ollama-hint");
   if (ol.ok && ol.models.length) {
@@ -668,8 +794,57 @@ async function openSetupWizard() {
   }
 }
 
+document.getElementById("setup-model-select")?.addEventListener("change", (e) => {
+  const inp = document.getElementById("setup-model");
+  if (e.target.value === "__custom__") {
+    inp.classList.remove("hidden");
+    inp.focus();
+  } else {
+    inp.value = e.target.value;
+    inp.classList.add("hidden");
+  }
+});
+
+let setupKeyTimer = null;
+document.getElementById("setup-apikey")?.addEventListener("input", () => {
+  clearTimeout(setupKeyTimer);
+  setupKeyTimer = setTimeout(() => {
+    fetchModelsForDrawer({
+      provider: setupProvider,
+      apiKey: document.getElementById("setup-apikey").value.trim(),
+      baseUrl: document.getElementById("setup-baseurl").value.trim(),
+      selId: "setup-model-select",
+      inpId: "setup-model",
+      btnId: "btn-setup-fetch-models",
+      statusEl: document.getElementById("setup-conn-status"),
+    });
+  }, 550);
+});
+
+document.getElementById("btn-setup-fetch-models")?.addEventListener("click", () => {
+  fetchModelsForDrawer({
+    provider: setupProvider,
+    apiKey: document.getElementById("setup-apikey").value.trim(),
+    baseUrl: document.getElementById("setup-baseurl").value.trim(),
+    selId: "setup-model-select",
+    inpId: "setup-model",
+    btnId: "btn-setup-fetch-models",
+    statusEl: document.getElementById("setup-conn-status"),
+  });
+});
+
 document.querySelectorAll("#setup-provider-cards .p-card").forEach((b) => {
-  b.addEventListener("click", () => selectSetupProvider(b.dataset.provider));
+  b.addEventListener("click", () => {
+    selectSetupProvider(b.dataset.provider);
+    fetchModelsForDrawer({
+      provider: setupProvider,
+      apiKey: document.getElementById("setup-apikey").value.trim(),
+      baseUrl: document.getElementById("setup-baseurl").value.trim(),
+      selId: "setup-model-select",
+      inpId: "setup-model",
+      btnId: "btn-setup-fetch-models",
+    });
+  });
 });
 document.getElementById("btn-open-setup").addEventListener("click", openSetupWizard);
 document.getElementById("btn-setup-skip").addEventListener("click", () => {
@@ -686,21 +861,31 @@ document.getElementById("btn-setup-preview-voice").addEventListener("click", () 
 });
 
 document.getElementById("btn-setup-test").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-setup-test");
   const st = document.getElementById("setup-conn-status");
+  btn.disabled = true;
   st.textContent = "Testing...";
   st.className = "setup-status";
-  const res = await invoke("test_connection", {
-    payload: {
-      provider: setupProvider,
-      model: document.getElementById("setup-model").value.trim() || providerDefaults[setupProvider]?.model || "",
-      api_key: document.getElementById("setup-apikey").value.trim(),
-      base_url: document.getElementById("setup-baseurl").value.trim(),
-      temperature: 0.4,
-      max_tool_steps: 8,
-    },
-  });
-  st.textContent = res.ok ? "Connected!" : res.error || "Failed";
-  st.className = res.ok ? "setup-status ok" : "setup-status err";
+  try {
+    const res = await invoke("test_connection", {
+      payload: {
+        provider: setupProvider,
+        model: document.getElementById("setup-model").value.trim() || providerDefaults[setupProvider]?.model || "",
+        api_key: document.getElementById("setup-apikey").value.trim(),
+        base_url: document.getElementById("setup-baseurl").value.trim(),
+        temperature: 0.4,
+        max_tool_steps: 8,
+      },
+    });
+    const sec = res?.elapsed_ms ? ` (${(res.elapsed_ms / 1000).toFixed(1)}s)` : "";
+    st.textContent = res.ok ? `Connected!${sec}` : (res.error || "Failed");
+    st.className = res.ok ? "setup-status ok" : "setup-status err";
+  } catch (err) {
+    st.textContent = String(err);
+    st.className = "setup-status err";
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 document.getElementById("btn-setup-calibrate").addEventListener("click", async () => {
