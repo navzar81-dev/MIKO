@@ -193,6 +193,22 @@ impl Default for GuardrailsConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+pub struct SearchConfig {
+    pub provider: String, // "auto" | "tavily" | "brave" | "serper"
+    pub api_key: String,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            provider: "auto".to_string(),
+            api_key: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LearningConfig {
     pub enabled: bool,
     pub auto_activate: bool,
@@ -222,6 +238,7 @@ pub struct MikoConfig {
     pub disabled_skills: Vec<String>,
     pub guardrails: GuardrailsConfig,
     pub learning: LearningConfig,
+    pub search: SearchConfig,
 }
 
 impl Default for MikoConfig {
@@ -237,6 +254,7 @@ impl Default for MikoConfig {
             disabled_skills: vec![],
             guardrails: GuardrailsConfig::default(),
             learning: LearningConfig::default(),
+            search: SearchConfig::default(),
         }
     }
 }

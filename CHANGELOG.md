@@ -5,6 +5,13 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-08
+
+### Added & Fixed
+- **Cutoff-Proof Multi-Engine Web Research (`tools.rs`, `config.rs`, `dashboard.html`, `dashboard.js`)**: Replaced the single-POST DuckDuckGo HTML scraper with a parallel 4-tier open-web search cascade (DuckDuckGo HTML `GET` with Chrome headers & `uddg=` direct URL decoding + 60s bot-challenge cooldown, dated Google News RSS headlines, Wikipedia Search API fallback, plus optional **Tavily / Brave / Serper** search API key in **Dashboard -> Brain, Voice & UI**). Supports `deep: true` parallel `fetch_webpage` extraction on top direct URLs and returns actionable unavailability errors instead of false `"No search results found."`.
+- **Temporal Grounding, Voice Awareness & Post-Cutoff Rule (`lib.rs`)**: Injects live local date/time + timezone and active voice I/O state into dynamic turn context (`build_prompt_layers`), instructing any connected LLM to verify 2025+ products/specs/news via live search rather than guessing based on model training cutoffs.
+- **3-Tier Resilient Voice TTS Output (`voice.rs`)**: Logs Edge/WinRT diagnostics to `%USERPROFILE%\.miko-rust\voice_debug.log` (128 KB capped), adds a 180ms buffering grace period to WinRT playback, and adds a guaranteed offline Windows SAPI (`System.Speech.Synthesis.SpeechSynthesizer`) Tier-3 fallback with female-voice preference and `Esc`/stop cancellation.
+
 ## [1.4.0] - 2026-12-07
 
 ### Added

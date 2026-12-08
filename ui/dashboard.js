@@ -1056,6 +1056,8 @@ async function loadSettingsTab() {
   document.getElementById("d-model").value = currentConfig.llm.model;
   document.getElementById("d-apikey").value = currentConfig.llm.api_key || "";
   document.getElementById("d-baseurl").value = currentConfig.llm.base_url || "";
+  document.getElementById("d-search-provider").value = currentConfig.search?.provider || "auto";
+  document.getElementById("d-search-apikey").value = currentConfig.search?.api_key || "";
   document.getElementById("d-lang").value = currentConfig.voice.language || "en-US";
   document.getElementById("d-voice").value = currentConfig.voice.tts_voice || "en-US-JennyNeural";
   document.getElementById("d-wake-phrases").value = (currentConfig.voice.wake_phrases || []).join(", ");
@@ -1097,6 +1099,10 @@ document.getElementById("btn-dash-save-cfg").addEventListener("click", async () 
   currentConfig.llm.model = document.getElementById("d-model").value.trim() || "gemini-2.5-flash";
   currentConfig.llm.api_key = document.getElementById("d-apikey").value.trim();
   currentConfig.llm.base_url = document.getElementById("d-baseurl").value.trim();
+  currentConfig.search = {
+    provider: document.getElementById("d-search-provider").value || "auto",
+    api_key: document.getElementById("d-search-apikey").value.trim(),
+  };
   currentConfig.voice.language = document.getElementById("d-lang").value;
   currentConfig.voice.tts_voice = document.getElementById("d-voice").value;
   currentConfig.voice.wake_phrases = document.getElementById("d-wake-phrases").value.split(",").map((s) => s.trim()).filter(Boolean);

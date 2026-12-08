@@ -1,9 +1,35 @@
 use crate::config::VoiceConfig;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
+use std::io::Write;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+fn log_voice_diag(msg: &str) {
+    let path = crate::config::data_dir().join("voice_debug.log");
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 128 * 1024 {
+            let _ = std::fs::write(&path, "");
+        }
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S");
+        let _ = writeln!(f, "[{}] {}", ts, msg);
+    }
+}
+
+pub fn clean_for_sapi(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 pub fn normalize_phrase(text: &str) -> String {
     text.chars()
@@ -139,27 +165,123 @@ impl VoiceEngine {
 
         let chosen_voice = pick_tts_voice(&clean, &cfg.tts_voice, &cfg.language);
         let played_edge = self.play_edge_tts(&clean, &chosen_voice);
+        let mut played = played_edge;
 
-        if !played_edge && !self.stop_flag.load(Ordering::SeqCst) {
-            // Initialize SAPI/WinRT TTS on the current worker thread so Windows COM works reliably
-            if let Ok(mut engine) = tts::Tts::default() {
-                let _ = engine.speak(&clean, true);
-                while !self.stop_flag.load(Ordering::SeqCst) {
-                    if crate::hands::is_escape_pressed() {
-                        self.stop_flag.store(true, Ordering::SeqCst);
-                        break;
+        if !played && !self.stop_flag.load(Ordering::SeqCst) {
+            played = self.play_winrt_tts(&clean);
+        }
+        if !played && !self.stop_flag.load(Ordering::SeqCst) {
+            played = self.play_sapi_powershell_tts(&clean, &cfg.language);
+        }
+        if !played && !self.stop_flag.load(Ordering::SeqCst) {
+            log_voice_diag("All 3 TTS tiers (Edge, WinRT, SAPI) failed to speak.");
+        }
+        self.is_speaking.store(false, Ordering::SeqCst);
+    }
+
+    fn play_winrt_tts(&self, text: &str) -> bool {
+        let mut engine = match tts::Tts::default() {
+            Ok(e) => e,
+            Err(e) => {
+                log_voice_diag(&format!("WinRT Tts::default failed: {}", e));
+                return false;
+            }
+        };
+        if let Err(e) = engine.speak(text, true) {
+            log_voice_diag(&format!("WinRT speak failed: {}", e));
+            return false;
+        }
+        // Grace period so WinRT MediaPlayer registers initial utterance state asynchronously.
+        std::thread::sleep(Duration::from_millis(180));
+        while !self.stop_flag.load(Ordering::SeqCst) {
+            if crate::hands::is_escape_pressed() {
+                self.stop_flag.store(true, Ordering::SeqCst);
+                break;
+            }
+            if !engine.is_speaking().unwrap_or(false) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        if self.stop_flag.load(Ordering::SeqCst) {
+            let _ = engine.stop();
+        }
+        log_voice_diag("TTS tier2 (WinRT) finished.");
+        true
+    }
+
+    fn play_sapi_powershell_tts(&self, text: &str, lang: &str) -> bool {
+        let clean = clean_for_sapi(text);
+        if clean.is_empty() {
+            return false;
+        }
+        let script = concat!(
+            "Add-Type -AssemblyName System.Speech; ",
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ",
+            "try { ",
+            "$voices = $s.GetInstalledVoices() | Where-Object { $_.Enabled }; ",
+            "$lang = $env:MIKO_TTS_LANG; ",
+            "if ($lang -like 'en*') { ",
+            "$fem = $voices | Where-Object { $_.VoiceInfo.Culture.Name -like 'en*' -and $_.VoiceInfo.Gender -eq 'Female' } | Select-Object -First 1; ",
+            "if ($fem) { $s.SelectVoice($fem.VoiceInfo.Name) } ",
+            "} else { ",
+            "$loc = $voices | Where-Object { $_.VoiceInfo.Culture.Name -eq $lang } | Select-Object -First 1; ",
+            "if ($loc) { $s.SelectVoice($loc.VoiceInfo.Name) } ",
+            "} ",
+            "} catch {}; ",
+            "$s.Rate = 1; ",
+            "$s.Speak($env:MIKO_TTS_TEXT)"
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+            .env("MIKO_TTS_TEXT", &clean)
+            .env("MIKO_TTS_LANG", lang)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                log_voice_diag(&format!("SAPI spawn failed: {}", e));
+                return false;
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            if self.stop_flag.load(Ordering::SeqCst) || crate::hands::is_escape_pressed() {
+                self.stop_flag.store(true, Ordering::SeqCst);
+                let _ = child.kill();
+                let _ = child.wait();
+                return true;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if status.success() {
+                        log_voice_diag("TTS tier3 (SAPI) succeeded.");
+                        return true;
                     }
-                    if !engine.is_speaking().unwrap_or(false) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(60));
+                    log_voice_diag(&format!("SAPI exited with status: {}", status));
+                    return false;
                 }
-                if self.stop_flag.load(Ordering::SeqCst) {
-                    let _ = engine.stop();
+                Ok(None) => {
+                    if Instant::now() > deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        log_voice_diag("SAPI timed out after 45s.");
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => {
+                    log_voice_diag(&format!("SAPI wait error: {}", e));
+                    return false;
                 }
             }
         }
-        self.is_speaking.store(false, Ordering::SeqCst);
     }
 
     fn play_edge_tts(&self, text: &str, voice_short_name: &str) -> bool {
@@ -195,29 +317,52 @@ impl VoiceEngine {
 
         let ssml_text = escape_ssml(text);
         let mut synth_audio = None;
-        for _attempt in 0..2 {
+        for attempt in 0..2 {
             if self.stop_flag.load(Ordering::SeqCst) || crate::hands::is_escape_pressed() {
                 self.stop_flag.store(true, Ordering::SeqCst);
                 return false;
             }
-            if let Ok(mut client) = connect() {
-                if let Ok(audio) = client.synthesize(&ssml_text, &config) {
-                    synth_audio = Some(audio);
-                    break;
+            match connect() {
+                Ok(mut client) => match client.synthesize(&ssml_text, &config) {
+                    Ok(audio) if !audio.audio_bytes.is_empty() => {
+                        synth_audio = Some(audio);
+                        break;
+                    }
+                    Ok(_) => {
+                        log_voice_diag(&format!("Edge TTS attempt {} returned 0 audio bytes", attempt + 1));
+                    }
+                    Err(e) => {
+                        log_voice_diag(&format!("Edge TTS synthesize attempt {} failed: {}", attempt + 1, e));
+                    }
+                },
+                Err(e) => {
+                    log_voice_diag(&format!("Edge TTS connect attempt {} failed: {}", attempt + 1, e));
                 }
             }
         }
         let Some(audio) = synth_audio else {
             return false;
         };
-        let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
-            return false;
+        let (_stream, handle) = match rodio::OutputStream::try_default() {
+            Ok(out) => out,
+            Err(e) => {
+                log_voice_diag(&format!("rodio OutputStream failed: {}", e));
+                return false;
+            }
         };
-        let Ok(sink) = rodio::Sink::try_new(&handle) else {
-            return false;
+        let sink = match rodio::Sink::try_new(&handle) {
+            Ok(s) => s,
+            Err(e) => {
+                log_voice_diag(&format!("rodio Sink::try_new failed: {}", e));
+                return false;
+            }
         };
-        let Ok(decoder) = rodio::Decoder::new(std::io::Cursor::new(audio.audio_bytes)) else {
-            return false;
+        let decoder = match rodio::Decoder::new(std::io::Cursor::new(audio.audio_bytes)) {
+            Ok(d) => d,
+            Err(e) => {
+                log_voice_diag(&format!("rodio Decoder::new failed: {}", e));
+                return false;
+            }
         };
         sink.append(decoder);
         while !sink.empty() {
@@ -228,6 +373,7 @@ impl VoiceEngine {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        log_voice_diag("TTS tier1 (Edge) succeeded.");
         true
     }
 

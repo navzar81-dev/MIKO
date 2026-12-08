@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.4.0%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Installer](https://img.shields.io/badge/Installer-v1.4.1%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
 **Website & Windows Installer:** https://miko-assistant.pages.dev
@@ -151,7 +151,7 @@ npm run build
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.4.0_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.4.1_x64-setup.exe`
 
 ---
 
@@ -173,9 +173,10 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.4.0`)
+## Versioning & Signed Auto-Updates (`v1.4.1`)
 
-- **What's New in `v1.4.0`**: Token Usage & Cost Analytics Dashboard (Daily/Weekly/Monthly/All presets, custom date range, Provider/Model filters, pure-SVG stacked bar chart, By-Model/By-Source breakdowns, and RFC-4180 CSV download), Prompt-Cache Prefix Split + SQLite FTS5 Session Search (`messages_fts`/`facts_fts`, BM25 ranking) + Rolling History & Tool Auto-Compaction, Proactive Local Scheduler (`interval`/`daily`/`weekdays`/`weekly`/`once`/`cron` + wake catch-up + MCP execution + voice/drawer delivery), Approval-Gated Auto-Skill Drafting (`>= 4`-step clean workflows queued in `Skills & Playbooks`), and a reorganized 4-group Dashboard sidebar with SVG icons and clickable Overview shortcuts.
+- **What's New in `v1.4.1`**: Cutoff-proof multi-engine open-web research (`search_web` cascading DuckDuckGo GET + dated Google News RSS + Wikipedia API + optional Tavily/Brave/Serper API keys with `deep: true` top-URL page fetching and explicit rate-limit reporting), live local date/time & voice I/O awareness in dynamic context, and 3-tier resilient TTS playback (Microsoft Edge Neural -> WinRT `SpeechSynthesizer` -> offline Windows SAPI `System.Speech` fallback + `%USERPROFILE%\.miko-rust\voice_debug.log` diagnostics).
+- **Previously in `v1.4.0`**: Token Usage & Cost Analytics Dashboard (Daily/Weekly/Monthly/All presets, custom date range, Provider/Model filters, pure-SVG stacked bar chart, By-Model/By-Source breakdowns, and RFC-4180 CSV download), Prompt-Cache Prefix Split + SQLite FTS5 Session Search (`messages_fts`/`facts_fts`, BM25 ranking) + Rolling History & Tool Auto-Compaction, Proactive Local Scheduler (`interval`/`daily`/`weekdays`/`weekly`/`once`/`cron` + wake catch-up + MCP execution + voice/drawer delivery), Approval-Gated Auto-Skill Drafting (`>= 4`-step clean workflows queued in `Skills & Playbooks`), and a reorganized 4-group Dashboard sidebar with SVG icons and clickable Overview shortcuts.
 - **Previously in `v1.3.1`**: Native offline Windows WinRT OCR clicking (`click_text`, `find_text_on_screen`) with exact/substring/spaceless/truncated matching, calibrated 2-stage `0..1000` vision grounding (`locate_on_screen` with 1:1 high-res zoom crop), pre-click UIA `FromPoint` hit-testing + 250ms post-click frame-diff verification & crosshair debug snapshot, Per-Monitor-V2 DPI-aware Electron UIA (`TreeItem`, `DataItem`, `Document`, `Text`, `Custom`), and hover-settle mouse clicks.
 - **Previously in `v1.3.0`**: Warm Persistent UIA Worker, in-process `fetch_webpage`, parallel read-only tool execution (`tokio::task::JoinSet`), SSE token streaming + live Bento Drawer bubble, 5-layer cross-tool permission guardrails & live Dashboard sync, and 111-connector MCP Hub (all 99 Hermes connectors + 11 Local/Desktop essentials + dedicated Gmail, 76 offline SVG brand logos, Streamable HTTP/SSE + custom headers, Paste JSON import, and Gemini schema sanitization).
 - **Previously in `v1.2.0`**: Self-Learning Reflection Engine, 4-Layer Conversational Guardrails (`Balanced` / `Strict` / `Minimal`), Right-Side Live Thinking Panel (`Ctrl+Shift+T`), Verified Window Focus Safety, and Instant Task Stop (`stop_task`, mid-task voice/text `"stop"`, 25s PowerShell timeout, and `LoopBreaker`).

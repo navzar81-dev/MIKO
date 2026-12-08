@@ -1,4 +1,4 @@
-use crate::config::{default_tool_policies, LLMConfig, PermissionsConfig};
+use crate::config::{default_tool_policies, LLMConfig, PermissionsConfig, SearchConfig};
 use crate::hands;
 use crate::llm::analyze_image_with_usage;
 use crate::mcp::McpManager;
@@ -48,8 +48,15 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "search_web",
-            "description": "Search the web for live information.",
-            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
+            "description": "Search the open internet for live information (returns numbered titles, direct URLs, publication dates, and snippets). Always use this for products, releases, specs, prices, software versions, news, or post-2024 facts. Set deep=true to also fetch full page excerpts from the top results.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Concise web search query"},
+                    "deep": {"type": "boolean", "description": "If true, automatically fetches text excerpts from top direct URLs"}
+                },
+                "required": ["query"]
+            }
         }),
         json!({
             "name": "fetch_webpage",
@@ -1017,6 +1024,7 @@ pub async fn execute_tool(
     args: Value,
     llm_cfg: LLMConfig,
     perms: PermissionsConfig,
+    search_cfg: SearchConfig,
     memory: Arc<MemoryStore>,
     skills: Arc<Mutex<SkillRegistry>>,
     mcp: Arc<McpManager>,
@@ -1104,6 +1112,7 @@ pub async fn execute_tool(
         name,
         args.clone(),
         llm_cfg,
+        search_cfg,
         memory.clone(),
         skills,
         mcp,
@@ -1121,6 +1130,7 @@ async fn execute_tool_inner(
     name: &str,
     args: Value,
     llm_cfg: LLMConfig,
+    search_cfg: SearchConfig,
     memory: Arc<MemoryStore>,
     skills: Arc<Mutex<SkillRegistry>>,
     mcp: Arc<McpManager>,
@@ -1174,7 +1184,8 @@ async fn execute_tool_inner(
         }
         "search_web" => {
             let q = args["query"].as_str().unwrap_or("");
-            duckduckgo_search(q).await
+            let deep = args["deep"].as_bool().unwrap_or(false);
+            multi_engine_search(q, deep, &search_cfg).await
         }
         "fetch_webpage" => {
             let url = args["url"].as_str().unwrap_or("").trim();
@@ -1590,33 +1601,569 @@ pub fn run_ps_sync(
     }
 }
 
-async fn duckduckgo_search(query: &str) -> String {
-    let client = reqwest::Client::new();
-    let Ok(resp) = client
-        .post("https://html.duckduckgo.com/html/")
-        .header("User-Agent", "Mozilla/5.0")
-        .form(&[("q", query)])
-        .send()
-        .await
-    else {
-        return "Web search request failed.".to_string();
-    };
-    let body = resp.text().await.unwrap_or_default();
-    let mut results = Vec::new();
-    for chunk in body.split("class=\"result__snippet\"").skip(1).take(5) {
-        if let Some(start) = chunk.find('>') {
-            if let Some(end) = chunk[start + 1..].find("</a>") {
-                let raw = &chunk[start + 1..start + 1 + end];
-                let clean = raw.replace("<b>", "").replace("</b>", "").replace("&amp;", "&");
-                results.push(format!("- {}", clean.trim()));
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResult {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+    pub published: String,
+    pub source: String,
+}
+
+static DDG_COOLDOWN_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn url_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() * 2);
+    for b in raw.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+pub fn decode_percent_url(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(val) = u8::from_str_radix(hex, 16) {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+pub fn decode_html_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#039;", "'")
+        .replace("&#x27;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&ndash;", "-")
+        .replace("&mdash;", "--")
+        .replace("&#8211;", "-")
+        .replace("&#8212;", "--")
+        .replace("&#8217;", "'")
+        .replace("&#8216;", "'")
+        .replace("&#8220;", "\"")
+        .replace("&#8221;", "\"")
+        .replace("&rsquo;", "'")
+        .replace("&lsquo;", "'")
+        .replace("&rdquo;", "\"")
+        .replace("&ldquo;", "\"")
+}
+
+fn strip_html_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        if ch == '<' {
+            in_tag = true;
+        } else if ch == '>' && in_tag {
+            in_tag = false;
+            out.push(' ');
+        } else if !in_tag {
+            out.push(ch);
+        }
+    }
+    decode_html_entities(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extract_attr_href(tag: &str) -> String {
+    for pat in ["href=\"", "href='"] {
+        let quote = pat.chars().last().unwrap_or('"');
+        if let Some(pos) = tag.find(pat) {
+            let rest = &tag[pos + pat.len()..];
+            if let Some(end) = rest.find(quote) {
+                let raw_href = decode_html_entities(&rest[..end]);
+                if let Some(uddg_pos) = raw_href.find("uddg=") {
+                    let after = &raw_href[uddg_pos + 5..];
+                    let encoded = after.split('&').next().unwrap_or("");
+                    let decoded = decode_percent_url(encoded);
+                    if decoded.starts_with("http://") || decoded.starts_with("https://") {
+                        return decoded;
+                    }
+                }
+                if raw_href.starts_with("//") {
+                    return format!("https:{}", raw_href);
+                }
+                return raw_href;
             }
         }
     }
-    if results.is_empty() {
-        "No search results found.".to_string()
-    } else {
-        results.join("\n")
+    String::new()
+}
+
+pub fn parse_ddg_html_results(html: &str, max_items: usize) -> Result<Vec<SearchResult>, &'static str> {
+    let mut results = Vec::new();
+    let mut cursor = 0;
+    while results.len() < max_items {
+        let Some(rel_idx) = html[cursor..].find("result__a") else {
+            break;
+        };
+        let marker_pos = cursor + rel_idx;
+        let tag_start = html[..marker_pos].rfind("<a").unwrap_or(marker_pos);
+        let Some(rel_tag_end) = html[marker_pos..].find('>') else {
+            break;
+        };
+        let tag_end = marker_pos + rel_tag_end;
+        let open_tag = &html[tag_start..=tag_end];
+        let url = extract_attr_href(open_tag);
+
+        let after_tag = &html[tag_end + 1..];
+        let title_end_rel = after_tag.find("</a>").unwrap_or(after_tag.len().min(300));
+        let title = strip_html_tags(&after_tag[..title_end_rel]);
+
+        let next_result_rel = after_tag[title_end_rel..]
+            .find("result__a")
+            .unwrap_or(after_tag[title_end_rel..].len().min(2200));
+        let window = &after_tag[title_end_rel..title_end_rel + next_result_rel];
+        let mut snippet = String::new();
+        if let Some(s_idx) = window.find("result__snippet") {
+            if let Some(s_gt) = window[s_idx..].find('>') {
+                let s_body = &window[s_idx + s_gt + 1..];
+                let s_end = s_body
+                    .find("</a>")
+                    .or_else(|| s_body.find("</div>"))
+                    .unwrap_or(s_body.len().min(500));
+                snippet = strip_html_tags(&s_body[..s_end]);
+            }
+        }
+
+        if !title.is_empty() && !url.is_empty() && !url.contains("duckduckgo.com/y.js") {
+            results.push(SearchResult {
+                title,
+                url,
+                snippet,
+                published: String::new(),
+                source: "DuckDuckGo".to_string(),
+            });
+        }
+        cursor = tag_end + 1 + title_end_rel;
     }
+
+    if results.is_empty() {
+        let lower = html.to_ascii_lowercase();
+        if lower.contains("anomaly")
+            || lower.contains("captcha")
+            || lower.contains("bots use duckduckgo")
+            || lower.contains("please verify")
+            || lower.contains("challenge-form")
+        {
+            return Err("bot_challenge");
+        }
+    }
+    Ok(results)
+}
+
+fn extract_xml_tag(block: &str, tag: &str) -> String {
+    let open = format!("<{}", tag);
+    let close = format!("</{}>", tag);
+    let Some(s) = block.find(&open) else {
+        return String::new();
+    };
+    let rest = &block[s + open.len()..];
+    let Some(gt) = rest.find('>') else {
+        return String::new();
+    };
+    let after_gt = &rest[gt + 1..];
+    let Some(e) = after_gt.find(&close) else {
+        return String::new();
+    };
+    let raw = after_gt[..e].trim();
+    let unwrapped = raw
+        .strip_prefix("<![CDATA[")
+        .and_then(|x| x.strip_suffix("]]>"))
+        .unwrap_or(raw);
+    strip_html_tags(unwrapped)
+}
+
+pub fn parse_google_news_rss(xml: &str, max_items: usize) -> Vec<SearchResult> {
+    let mut results = Vec::new();
+    for item in xml.split("<item>").skip(1).take(max_items) {
+        let title = extract_xml_tag(item, "title");
+        let url = extract_xml_tag(item, "link");
+        let published = extract_xml_tag(item, "pubDate");
+        let publisher = extract_xml_tag(item, "source");
+        if title.is_empty() || url.is_empty() {
+            continue;
+        }
+        let snippet = if publisher.is_empty() {
+            "News report".to_string()
+        } else {
+            format!("Publisher: {}", publisher)
+        };
+        results.push(SearchResult {
+            title,
+            url,
+            snippet,
+            published,
+            source: "Google News".to_string(),
+        });
+    }
+    results
+}
+
+pub fn parse_wikipedia_search_json(val: &Value, max_items: usize) -> Vec<SearchResult> {
+    let mut results = Vec::new();
+    if let Some(items) = val["query"]["search"].as_array() {
+        for item in items.iter().take(max_items) {
+            let title = item["title"].as_str().unwrap_or("").trim();
+            if title.is_empty() {
+                continue;
+            }
+            let slug = url_encode_query(&title.replace(' ', "_"));
+            let snippet = strip_html_tags(item["snippet"].as_str().unwrap_or(""));
+            let ts = item["timestamp"].as_str().unwrap_or("");
+            let published = ts.get(..10).unwrap_or("").to_string();
+            results.push(SearchResult {
+                title: title.to_string(),
+                url: format!("https://en.wikipedia.org/wiki/{}", slug),
+                snippet,
+                published,
+                source: "Wikipedia".to_string(),
+            });
+        }
+    }
+    results
+}
+
+async fn search_via_optional_api(
+    client: &reqwest::Client,
+    query: &str,
+    deep: bool,
+    cfg: &SearchConfig,
+) -> Option<Vec<SearchResult>> {
+    let key = cfg.api_key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let prov = match cfg.provider.trim().to_ascii_lowercase().as_str() {
+        "tavily" | "brave" | "serper" => cfg.provider.trim().to_ascii_lowercase(),
+        _ => {
+            if key.starts_with("tvly-") {
+                "tavily".to_string()
+            } else if key.starts_with("BSA") {
+                "brave".to_string()
+            } else {
+                "tavily".to_string()
+            }
+        }
+    };
+
+    if prov == "tavily" {
+        let resp = client
+            .post("https://api.tavily.com/search")
+            .json(&json!({
+                "api_key": key,
+                "query": query,
+                "max_results": 6,
+                "search_depth": if deep { "advanced" } else { "basic" }
+            }))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val: Value = resp.json().await.ok()?;
+        let items = val["results"].as_array()?;
+        let out: Vec<SearchResult> = items
+            .iter()
+            .filter_map(|r| {
+                let title = r["title"].as_str()?.trim().to_string();
+                let url = r["url"].as_str()?.trim().to_string();
+                let snippet = r["content"].as_str().unwrap_or("").trim().chars().take(600).collect();
+                let published = r["published_date"].as_str().unwrap_or("").to_string();
+                Some(SearchResult {
+                    title,
+                    url,
+                    snippet,
+                    published,
+                    source: "Tavily".to_string(),
+                })
+            })
+            .collect();
+        if !out.is_empty() {
+            return Some(out);
+        }
+    } else if prov == "brave" {
+        let url = format!("https://api.search.brave.com/res/v1/web/search?q={}&count=6", url_encode_query(query));
+        let resp = client
+            .get(&url)
+            .header("X-Subscription-Token", key)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val: Value = resp.json().await.ok()?;
+        let items = val["web"]["results"].as_array()?;
+        let out: Vec<SearchResult> = items
+            .iter()
+            .filter_map(|r| {
+                let title = r["title"].as_str()?.trim().to_string();
+                let url = r["url"].as_str()?.trim().to_string();
+                let snippet = strip_html_tags(r["description"].as_str().unwrap_or(""));
+                let published = r["age"].as_str().unwrap_or("").to_string();
+                Some(SearchResult {
+                    title,
+                    url,
+                    snippet,
+                    published,
+                    source: "Brave API".to_string(),
+                })
+            })
+            .collect();
+        if !out.is_empty() {
+            return Some(out);
+        }
+    } else if prov == "serper" {
+        let resp = client
+            .post("https://google.serper.dev/search")
+            .header("X-API-KEY", key)
+            .json(&json!({ "q": query, "num": 6 }))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let val: Value = resp.json().await.ok()?;
+        let items = val["organic"].as_array()?;
+        let out: Vec<SearchResult> = items
+            .iter()
+            .filter_map(|r| {
+                let title = r["title"].as_str()?.trim().to_string();
+                let url = r["link"].as_str()?.trim().to_string();
+                let snippet = r["snippet"].as_str().unwrap_or("").trim().to_string();
+                let published = r["date"].as_str().unwrap_or("").to_string();
+                Some(SearchResult {
+                    title,
+                    url,
+                    snippet,
+                    published,
+                    source: "Serper Google".to_string(),
+                })
+            })
+            .collect();
+        if !out.is_empty() {
+            return Some(out);
+        }
+    }
+    None
+}
+
+async fn search_ddg_get(client: &reqwest::Client, query: &str) -> Result<Vec<SearchResult>, String> {
+    if let Ok(guard) = DDG_COOLDOWN_UNTIL.lock() {
+        if let Some(until) = *guard {
+            if Instant::now() < until {
+                return Err("cooldown".to_string());
+            }
+        }
+    }
+    let url = format!("https://html.duckduckgo.com/html/?q={}&kl=us-en", url_encode_query(query));
+    let resp = client
+        .get(&url)
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if status.as_u16() == 202 || status.as_u16() == 429 || status.as_u16() == 403 {
+        if let Ok(mut guard) = DDG_COOLDOWN_UNTIL.lock() {
+            *guard = Some(Instant::now() + Duration::from_secs(60));
+        }
+        return Err(format!("HTTP {}", status));
+    }
+    match parse_ddg_html_results(&body, 6) {
+        Ok(list) => Ok(list),
+        Err(reason) => {
+            if let Ok(mut guard) = DDG_COOLDOWN_UNTIL.lock() {
+                *guard = Some(Instant::now() + Duration::from_secs(60));
+            }
+            Err(reason.to_string())
+        }
+    }
+}
+
+async fn search_google_news_rss(client: &reqwest::Client, query: &str) -> Result<Vec<SearchResult>, String> {
+    let url = format!(
+        "https://news.google.com/rss/search?q={}&hl=en-US&gl=US&ceid=US:en",
+        url_encode_query(query)
+    );
+    let resp = client
+        .get(&url)
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Ok(parse_google_news_rss(&body, 5))
+}
+
+async fn search_wikipedia(client: &reqwest::Client, query: &str) -> Result<Vec<SearchResult>, String> {
+    let url = format!(
+        "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&format=json&srlimit=4",
+        url_encode_query(query)
+    );
+    let resp = client
+        .get(&url)
+        .header("User-Agent", "MIKO-Desktop-Assistant/1.4.1 (https://miko-assistant.pages.dev)")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(parse_wikipedia_search_json(&val, 4))
+}
+
+async fn multi_engine_search(query: &str, deep: bool, cfg: &SearchConfig) -> String {
+    let clean_q = query.trim();
+    if clean_q.is_empty() {
+        return "Provide a non-empty search query.".to_string();
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let mut combined: Vec<SearchResult> = Vec::new();
+    let mut engine_errors: Vec<String> = Vec::new();
+
+    if let Some(api_hits) = search_via_optional_api(&client, clean_q, deep, cfg).await {
+        combined = api_hits;
+    } else {
+        let (ddg_res, gnews_res) = tokio::join!(
+            search_ddg_get(&client, clean_q),
+            search_google_news_rss(&client, clean_q)
+        );
+        match ddg_res {
+            Ok(items) => combined.extend(items),
+            Err(e) => engine_errors.push(format!("DDG({})", e)),
+        }
+        match gnews_res {
+            Ok(items) => {
+                let take_n = if combined.is_empty() { 5 } else { 3 };
+                for item in items.into_iter().take(take_n) {
+                    if !combined.iter().any(|x| x.title.eq_ignore_ascii_case(&item.title)) {
+                        combined.push(item);
+                    }
+                }
+            }
+            Err(e) => engine_errors.push(format!("GoogleNews({})", e)),
+        }
+        if combined.is_empty() {
+            match search_wikipedia(&client, clean_q).await {
+                Ok(items) => combined.extend(items),
+                Err(e) => engine_errors.push(format!("Wikipedia({})", e)),
+            }
+        }
+    }
+
+    if combined.is_empty() {
+        let detail = if engine_errors.is_empty() {
+            "0 results".to_string()
+        } else {
+            engine_errors.join(", ")
+        };
+        return format!(
+            "Web search temporarily unavailable ({}). Inform the user live search failed — DO NOT claim the topic has not launched or does not exist.",
+            detail
+        );
+    }
+
+    let mut lines = Vec::new();
+    for (idx, r) in combined.iter().take(8).enumerate() {
+        let date_tag = if r.published.is_empty() {
+            String::new()
+        } else {
+            format!(" | Date: {}", r.published)
+        };
+        lines.push(format!(
+            "{}. [{}]{} {}\n   URL: {}\n   {}",
+            idx + 1,
+            r.source,
+            date_tag,
+            r.title,
+            r.url,
+            if r.snippet.is_empty() { "(No snippet)".to_string() } else { r.snippet.clone() }
+        ));
+    }
+
+    if deep {
+        let candidate_urls: Vec<String> = combined
+            .iter()
+            .filter(|r| {
+                r.url.starts_with("http")
+                    && !r.url.contains("news.google.com/rss/articles")
+                    && is_safe_fetch_url(&r.url).is_ok()
+            })
+            .map(|r| r.url.clone())
+            .take(2)
+            .collect();
+        if !candidate_urls.is_empty() {
+            let mut fetches = tokio::task::JoinSet::new();
+            for u in candidate_urls {
+                fetches.spawn(async move {
+                    let body = fetch_webpage_async(&u).await;
+                    let clipped: String = body.chars().take(3500).collect();
+                    (u, clipped)
+                });
+            }
+            let mut excerpts = Vec::new();
+            while let Some(res) = fetches.join_next().await {
+                if let Ok((u, text)) = res {
+                    excerpts.push(format!("### Source: {}\n{}", u, text));
+                }
+            }
+            if !excerpts.is_empty() {
+                lines.push("\n## Deep Page Excerpts".to_string());
+                lines.extend(excerpts);
+            }
+        }
+    }
+
+    lines.join("\n")
 }
 
 pub fn is_safe_fetch_url(raw_url: &str) -> Result<(), String> {

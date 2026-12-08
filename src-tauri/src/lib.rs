@@ -213,8 +213,20 @@ fn build_prompt_layers(
         ""
     };
 
+    let now_local = Local::now();
+    let voice_state_line = format!(
+        "- Voice I/O: Live microphone wake listener is {} and spoken TTS replies are {}. If the user asks whether you can hear them or speak, confirm naturally—never claim you only receive text.",
+        if cfg.voice.wake_enabled { "ON" } else { "OFF" },
+        if cfg.voice.tts_enabled { "ENABLED" } else { "MUTED" }
+    );
+    let temporal_section = format!(
+        "- Current Local Date & Time: {}\n{}",
+        now_local.format("%Y-%m-%d (%A), %H:%M:%S %:z"),
+        voice_state_line
+    );
+
     let static_sys = format!(
-        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Live Research & Post-Cutoff Rule (CRITICAL)\n- **Your training knowledge is older than Today's Date** (see `Current Local Date, Time & Environment` below). For any question about products, smartphones, hardware, software versions, pricing, news, laws, or events from 2025 onward — or whenever uncertain — ALWAYS call `search_web(query, deep=true)` first.\n- **NEVER claim a product, phone, or event \"hasn't launched yet\" or \"doesn't exist\" based on your training cutoff.**\n- Use the returned URLs and dates (call `fetch_webpage(url)` on authoritative links if you need full specs or pricing tables), synthesize facts clearly, and cite sources.\n- If `search_web` reports rate-limiting or unavailability, tell the user live search failed instead of guessing that the topic does not exist.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
@@ -224,7 +236,8 @@ fn build_prompt_layers(
     );
 
     let dynamic_ctx = format!(
-        "## Conversational Guardrails\n{}\n\n## Active Dashboard Permissions (Live & Strictly Enforced)\n{}\n\n## Learned Lessons (Apply These)\n{}\n\n## Active Desktop Context\n{}\n\n## Persistent Memory\n{}{}{}",
+        "## Current Local Date, Time & Environment\n{}\n\n## Conversational Guardrails\n{}\n\n## Active Dashboard Permissions (Live & Strictly Enforced)\n{}\n\n## Learned Lessons (Apply These)\n{}\n\n## Active Desktop Context\n{}\n\n## Persistent Memory\n{}{}{}",
+        temporal_section,
         guardrail_section,
         perms_section,
         lessons_block,
@@ -421,7 +434,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
     let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "thinking"}}));
     state.memory.add_message("user", &clean);
 
-    let (cfg_llm, cfg_voice, cfg_perms, cfg_guardrails, cfg_learning) = {
+    let (cfg_llm, cfg_voice, cfg_perms, cfg_guardrails, cfg_learning, cfg_search) = {
         let c = state.cfg.lock().unwrap();
         (
             c.llm.clone(),
@@ -429,6 +442,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
             c.permissions.clone(),
             c.guardrails.clone(),
             c.learning.clone(),
+            c.search.clone(),
         )
     };
 
@@ -516,6 +530,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
     let session_clone = state.session.clone();
     let llm_for_tool = cfg_llm.clone();
     let perms_for_tool = cfg_perms.clone();
+    let search_for_tool = cfg_search.clone();
 
     let ask_cb: tools::PermissionAskFn = Arc::new(move |tool_name, tool_args| {
         let a = app_for_perm.clone();
@@ -531,10 +546,11 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         let psp = ps_pid_clone.clone();
         let l = llm_for_tool.clone();
         let p = perms_for_tool.clone();
+        let sc = search_for_tool.clone();
         let ask = ask_cb.clone();
         let sess = session_clone.clone();
         Box::pin(async move {
-            tools::execute_tool(&name, args, l, p, m, s, mc, ab, psp, Some(ask), Some(sess)).await
+            tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, Some(ask), Some(sess)).await
         })
     });
 
@@ -1602,13 +1618,14 @@ async fn execute_scheduled_job_internal(
     job: &ScheduledJob,
     missed_mins: i64,
 ) -> Result<String, String> {
-    let (cfg_llm, cfg_voice, cfg_perms, cfg_guardrails) = {
+    let (cfg_llm, cfg_voice, cfg_perms, cfg_guardrails, cfg_search) = {
         let c = state.cfg.lock().unwrap();
         (
             c.llm.clone(),
             c.voice.clone(),
             c.permissions.clone(),
             c.guardrails.clone(),
+            c.search.clone(),
         )
     };
     let (sys_prompt, dynamic_ctx, _, _) = build_prompt_layers(state, &job.prompt, false);
@@ -1624,6 +1641,7 @@ async fn execute_scheduled_job_internal(
     let session_clone = state.session.clone();
     let llm_for_tool = cfg_llm.clone();
     let perms_for_tool = cfg_perms.clone();
+    let search_for_tool = cfg_search.clone();
 
     let exec_cb: llm::ToolExec = Arc::new(move |name, args| {
         let m = mem_clone.clone();
@@ -1633,10 +1651,11 @@ async fn execute_scheduled_job_internal(
         let psp = ps_pid_clone.clone();
         let l = llm_for_tool.clone();
         let p = perms_for_tool.clone();
+        let sc = search_for_tool.clone();
         let sess = session_clone.clone();
         Box::pin(async move {
             // Unattended background runs never prompt interactively; 'ask' tools require interactive approval.
-            tools::execute_tool(&name, args, l, p, m, s, mc, ab, psp, None, Some(sess)).await
+            tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, None, Some(sess)).await
         })
     });
     let status_cb: llm::StatusCb<'_> = Box::new(|_, _| Box::pin(async {}));
@@ -2812,5 +2831,73 @@ mod tests {
         assert_eq!(tools::resolve_policy("list_schedules", &p), "allow");
         assert_eq!(tools::resolve_policy("create_schedule", &p), "ask");
         assert_eq!(tools::resolve_policy("delete_schedule", &p), "ask");
+    }
+
+    #[test]
+    fn test_ddg_html_parser_extracts_urls_and_detects_bot() {
+        let html = r#"
+          <div class="result results_links">
+            <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fs26-ultra&amp;rut=abc">Samsung <b>S26 Ultra</b> Review</a>
+            <a class="result__snippet">Launched with Snapdragon chip and 200MP camera.</a>
+          </div>
+        "#;
+        let parsed = tools::parse_ddg_html_results(html, 5).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].title, "Samsung S26 Ultra Review");
+        assert_eq!(parsed[0].url, "https://example.com/s26-ultra");
+        assert!(parsed[0].snippet.contains("200MP camera"));
+
+        let bot_page = "<html><body><div class='anomaly-modal'>Bots use DuckDuckGo too</div></body></html>";
+        assert_eq!(tools::parse_ddg_html_results(bot_page, 5), Err("bot_challenge"));
+    }
+
+    #[test]
+    fn test_google_news_rss_and_wikipedia_parsers() {
+        let rss = r#"
+          <rss><channel>
+            <item>
+              <title>Galaxy S26 Ultra vs iPhone 18 Pro test</title>
+              <link>https://news.google.com/rss/articles/demo1</link>
+              <pubDate>Sat, 05 Dec 2026 07:00:00 GMT</pubDate>
+              <source url="https://tomsguide.com">Tom's Guide</source>
+            </item>
+          </channel></rss>
+        "#;
+        let news = tools::parse_google_news_rss(rss, 5);
+        assert_eq!(news.len(), 1);
+        assert_eq!(news[0].title, "Galaxy S26 Ultra vs iPhone 18 Pro test");
+        assert_eq!(news[0].published, "Sat, 05 Dec 2026 07:00:00 GMT");
+        assert!(news[0].snippet.contains("Tom's Guide"));
+
+        let wiki_val = json!({
+            "query": {
+                "search": [
+                    {
+                        "title": "Samsung Galaxy S26",
+                        "snippet": "The <span class=\"searchmatch\">Samsung Galaxy S26</span> series...",
+                        "timestamp": "2026-11-20T12:00:00Z"
+                    }
+                ]
+            }
+        });
+        let wiki = tools::parse_wikipedia_search_json(&wiki_val, 3);
+        assert_eq!(wiki.len(), 1);
+        assert_eq!(wiki[0].url, "https://en.wikipedia.org/wiki/Samsung_Galaxy_S26");
+        assert_eq!(wiki[0].published, "2026-11-20");
+        assert!(!wiki[0].snippet.contains("<span"));
+    }
+
+    #[test]
+    fn test_search_config_defaults_and_legacy_compat() {
+        let legacy_json = r#"{"assistant_name":"MIKO","llm":{"provider":"gemini","model":"gemini-2.5-flash"}}"#;
+        let cfg: config::MikoConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(cfg.search.provider, "auto");
+        assert_eq!(cfg.search.api_key, "");
+    }
+
+    #[test]
+    fn test_voice_clean_and_ssml_safety() {
+        assert_eq!(voice::clean_for_sapi("  Hello\n\tMIKO\u{0007}!  "), "Hello MIKO !");
+        assert_eq!(voice::escape_ssml("S26 & iPhone <18>"), "S26 &amp; iPhone &lt;18&gt;");
     }
 }
