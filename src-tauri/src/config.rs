@@ -18,7 +18,7 @@ impl Default for LLMConfig {
     fn default() -> Self {
         Self {
             provider: "gemini".to_string(),
-            model: "gemini-2.5-flash".to_string(),
+            model: "gemini-3.5-flash-lite".to_string(),
             api_key: std::env::var("GEMINI_API_KEY").unwrap_or_default(),
             base_url: String::new(),
             temperature: 0.4,
@@ -60,6 +60,8 @@ impl Default for VoiceConfig {
 pub struct UIConfig {
     pub notch_y_offset: i32,
     pub theme_mode: String,
+    pub drawer_width: u32,
+    pub drawer_height: u32,
 }
 
 impl Default for UIConfig {
@@ -67,8 +69,14 @@ impl Default for UIConfig {
         Self {
             notch_y_offset: 6,
             theme_mode: "dark".to_string(),
+            drawer_width: 460,
+            drawer_height: 398,
         }
     }
+}
+
+pub fn clamp_drawer_size(w: f64, h: f64) -> (f64, f64) {
+    (w.clamp(360.0, 920.0), h.clamp(300.0, 820.0))
 }
 
 pub fn default_tool_policies() -> BTreeMap<String, String> {

@@ -132,6 +132,117 @@ pub fn compact_tool_result_text(raw: &str, max_chars: usize) -> String {
     format!("{}\n...[compacted older tool output]...", clipped)
 }
 
+pub fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504)
+}
+
+pub fn format_provider_error(provider: &str, status: u16, body: &str) -> String {
+    let mut extracted = String::new();
+    if let Ok(val) = serde_json::from_str::<Value>(body) {
+        if let Some(m) = val
+            .pointer("/error/message")
+            .or_else(|| val.get("message"))
+            .and_then(|v| v.as_str())
+        {
+            extracted = m.split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+    }
+    if extracted.is_empty() {
+        extracted = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    let clipped: String = extracted.chars().take(220).collect();
+    let lower = clipped.to_ascii_lowercase();
+
+    match status {
+        404 => {
+            if lower.contains("no longer available")
+                || lower.contains("not found")
+                || lower.contains("not supported")
+            {
+                format!(
+                    "{} HTTP 404: {} — Switch to gemini-3.5-flash-lite or gemini-3-flash-preview in Settings.",
+                    provider, clipped
+                )
+            } else if clipped.is_empty() {
+                format!("{} HTTP 404 (Model or endpoint not found)", provider)
+            } else {
+                format!("{} HTTP 404: {}", provider, clipped)
+            }
+        }
+        500 | 502 | 503 | 504 => {
+            if clipped.is_empty() {
+                format!(
+                    "{} HTTP {} — Server temporarily overloaded. Retry or switch to gemini-3.5-flash-lite.",
+                    provider, status
+                )
+            } else {
+                format!(
+                    "{} HTTP {}: {} — Server temporarily overloaded. Retry or switch to gemini-3.5-flash-lite.",
+                    provider, status, clipped
+                )
+            }
+        }
+        429 => {
+            if clipped.is_empty() {
+                format!(
+                    "{} HTTP 429 — Rate limit or free-tier quota reached for this model/key.",
+                    provider
+                )
+            } else {
+                format!(
+                    "{} HTTP 429: {} — Rate limit or free-tier quota reached for this model/key.",
+                    provider, clipped
+                )
+            }
+        }
+        _ => {
+            if clipped.is_empty() {
+                format!("{} HTTP {}", provider, status)
+            } else {
+                format!("{} HTTP {}: {}", provider, status, clipped)
+            }
+        }
+    }
+}
+
+pub fn merge_consecutive_turns(history: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::with_capacity(history.len());
+    for (raw_role, raw_text) in history {
+        let role = if raw_role.eq_ignore_ascii_case("assistant") || raw_role.eq_ignore_ascii_case("model") {
+            "assistant".to_string()
+        } else {
+            "user".to_string()
+        };
+        let text = raw_text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if let Some((last_role, last_text)) = out.last_mut() {
+            if *last_role == role {
+                if !last_text.is_empty() {
+                    last_text.push_str("\n\n");
+                }
+                last_text.push_str(text);
+                continue;
+            }
+        }
+        out.push((role, text.to_string()));
+    }
+    out
+}
+
+async fn sleep_abortable(ms: u64, abort_actions: &Arc<AtomicBool>) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_millis(ms);
+    while std::time::Instant::now() < deadline {
+        if abort_actions.load(Ordering::SeqCst) {
+            return true;
+        }
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        tokio::time::sleep(rem.min(Duration::from_millis(100))).await;
+    }
+    abort_actions.load(Ordering::SeqCst)
+}
+
 fn attach_dynamic_context_to_history(
     history: &[(String, String)],
     dynamic_context: &str,
@@ -456,7 +567,9 @@ pub async fn complete_json_prompt_with_usage(
             });
             let resp = client.post(&url).json(&payload).send().await.map_err(|e| e.to_string())?;
             if !resp.status().is_success() {
-                return Err(format!("Gemini HTTP {}", resp.status()));
+                let code = resp.status().as_u16();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(format_provider_error("Gemini", code, &body));
             }
             let data: Value = resp.json().await.map_err(|e| e.to_string())?;
             let usage = LlmUsage {
@@ -1411,7 +1524,8 @@ async fn run_gemini(
     let url = format!("{}/models/{}:generateContent?key={}", base, cfg.model, key);
     let client = http_client();
 
-    let mut contents: Vec<Value> = history
+    let merged_history = merge_consecutive_turns(history);
+    let mut contents: Vec<Value> = merged_history
         .iter()
         .map(|(r, c)| {
             let role = if r == "assistant" { "model" } else { "user" };
@@ -1431,9 +1545,11 @@ async fn run_gemini(
     let mut total_tool_steps: usize = 0;
     let mut breaker = LoopBreaker::new();
     let lower_model = cfg.model.to_ascii_lowercase();
-    let wants_thoughts = lower_model.contains("2.5") || lower_model.contains("thinking");
+    let is_gemini_3 = lower_model.contains("gemini-3");
+    let is_lite = lower_model.contains("lite");
+    let wants_thoughts = lower_model.contains("2.5") || is_gemini_3 || lower_model.contains("thinking");
 
-    for _ in 0..cfg.max_tool_steps {
+    for step_idx in 0..cfg.max_tool_steps {
         let cur_p = if saw_usage { Some(total_prompt) } else { None };
         let cur_o = if saw_usage { Some(total_output) } else { None };
         let cur_t = if saw_usage && total_thoughts > 0 { Some(total_thoughts) } else { None };
@@ -1455,8 +1571,10 @@ async fn run_gemini(
         }
 
         let mut gen_cfg = json!({"temperature": cfg.temperature});
-        if wants_thoughts && thinking_open {
+        if thinking_open && wants_thoughts {
             gen_cfg["thinkingConfig"] = json!({"includeThoughts": true, "thinkingBudget": 512});
+        } else if !thinking_open && is_gemini_3 && !is_lite {
+            gen_cfg["thinkingConfig"] = json!({"thinkingBudget": 256});
         }
         let mut payload = json!({
             "systemInstruction": {"parts": [{"text": system_prompt}]},
@@ -1483,6 +1601,15 @@ async fn run_gemini(
             payload["tools"] = json!([{"functionDeclarations": gemini_decls}]);
         }
 
+        on_status(
+            "llm_status".to_string(),
+            json!({
+                "title": "Contacting Model",
+                "body": format!("Sending request to gemini:{} (step {})...", cfg.model, step_idx + 1)
+            }),
+        )
+        .await;
+
         let mut streamed_ok = false;
         let mut collected_parts: Vec<Value> = Vec::new();
         let mut visible_acc = String::new();
@@ -1491,81 +1618,289 @@ async fn run_gemini(
         let mut step_output: u64 = 0;
         let mut step_thoughts: u64 = 0;
         let mut step_saw_usage = false;
+        let mut allow_nonstream_fallback = false;
 
-        if let Ok(mut resp) = client.post(&stream_url).json(&payload).send().await {
-            if resp.status().is_success() {
-                let mut byte_buf = Vec::new();
-                let mut splitter = StreamThinkSplitter::new();
-                let mut saw_sse_event = false;
+        for attempt in 0..3usize {
+            if abort_actions.load(Ordering::SeqCst) {
+                return Ok(aborted_result(
+                    "Stopped the current task.",
+                    had_tool_error,
+                    had_user_denial,
+                    false,
+                    tool_events,
+                    failed_tools,
+                    had_native_thinking,
+                    cur_p,
+                    cur_o,
+                    cur_t,
+                    total_tool_steps,
+                ));
+            }
 
-                while let Ok(Some(chunk)) = resp.chunk().await {
-                    if abort_actions.load(Ordering::SeqCst) {
-                        return Ok(aborted_result(
-                            "Stopped the current task.",
-                            had_tool_error,
-                            had_user_denial,
-                            false,
-                            tool_events,
-                            failed_tools,
-                            had_native_thinking,
-                            cur_p,
-                            cur_o,
-                            cur_t,
-                            total_tool_steps,
-                        ));
-                    }
-                    for line in consume_sse_lines(&mut byte_buf, &chunk) {
-                        let Some(data_str) = line.strip_prefix("data:").map(|s| s.trim()) else {
-                            continue;
-                        };
-                        let Ok(ev) = serde_json::from_str::<Value>(data_str) else {
-                            continue;
-                        };
-                        saw_sse_event = true;
-                        if let Some(u) = ev.get("usageMetadata") {
-                            if let Some(v) = u.get("promptTokenCount").and_then(|v| v.as_u64()) {
-                                step_prompt = v;
-                                step_saw_usage = true;
-                            }
-                            if let Some(v) = u.get("candidatesTokenCount").and_then(|v| v.as_u64()) {
-                                step_output = v;
-                                step_saw_usage = true;
-                            }
-                            if let Some(v) = u.get("thoughtsTokenCount").and_then(|v| v.as_u64()) {
-                                step_thoughts = v;
-                            }
+            collected_parts.clear();
+            visible_acc.clear();
+            thought_acc.clear();
+            step_prompt = 0;
+            step_output = 0;
+            step_thoughts = 0;
+            step_saw_usage = false;
+
+            let send_res = tokio::time::timeout(
+                Duration::from_secs(24),
+                client.post(&stream_url).json(&payload).send(),
+            )
+            .await;
+
+            match send_res {
+                Ok(Ok(mut resp)) => {
+                    if !resp.status().is_success() {
+                        let code = resp.status().as_u16();
+                        let body = resp.text().await.unwrap_or_default();
+                        let formatted = format_provider_error("Gemini", code, &body);
+                        if !is_retryable_status(code) {
+                            return Err(formatted);
                         }
-                        if let Some(parts) = ev["candidates"][0]["content"]["parts"].as_array() {
-                            for p in parts {
-                                collected_parts.push(p.clone());
-                                if p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
-                                    if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
-                                        thought_acc.push_str(t);
+                        if attempt < 2 {
+                            let delay_ms = if attempt == 0 { 1200 } else { 2500 };
+                            on_status(
+                                "llm_status".to_string(),
+                                json!({
+                                    "title": "Retrying Model",
+                                    "body": format!(
+                                        "Gemini HTTP {} (temporary overload) — retrying in {:.1}s (attempt {}/3)...",
+                                        code,
+                                        delay_ms as f64 / 1000.0,
+                                        attempt + 2
+                                    )
+                                }),
+                            )
+                            .await;
+                            if sleep_abortable(delay_ms, &abort_actions).await {
+                                return Ok(aborted_result(
+                                    "Stopped the current task.",
+                                    had_tool_error,
+                                    had_user_denial,
+                                    false,
+                                    tool_events,
+                                    failed_tools,
+                                    had_native_thinking,
+                                    cur_p,
+                                    cur_o,
+                                    cur_t,
+                                    total_tool_steps,
+                                ));
+                            }
+                            continue;
+                        }
+                        return Err(formatted);
+                    }
+
+                    let mut byte_buf = Vec::new();
+                    let mut splitter = StreamThinkSplitter::new();
+                    let mut saw_sse_event = false;
+                    let mut stream_err: Option<String> = None;
+
+                    loop {
+                        match tokio::time::timeout(Duration::from_secs(25), resp.chunk()).await {
+                            Ok(Ok(Some(chunk))) => {
+                                if abort_actions.load(Ordering::SeqCst) {
+                                    return Ok(aborted_result(
+                                        "Stopped the current task.",
+                                        had_tool_error,
+                                        had_user_denial,
+                                        false,
+                                        tool_events,
+                                        failed_tools,
+                                        had_native_thinking,
+                                        cur_p,
+                                        cur_o,
+                                        cur_t,
+                                        total_tool_steps,
+                                    ));
+                                }
+                                for line in consume_sse_lines(&mut byte_buf, &chunk) {
+                                    let Some(data_str) = line.strip_prefix("data:").map(|s| s.trim()) else {
+                                        continue;
+                                    };
+                                    let Ok(ev) = serde_json::from_str::<Value>(data_str) else {
+                                        continue;
+                                    };
+                                    if let Some(err_obj) = ev.get("error") {
+                                        let code = err_obj.get("code").and_then(|v| v.as_u64()).unwrap_or(500) as u16;
+                                        let msg = err_obj.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                                        let formatted = format_provider_error("Gemini", code, &ev.to_string());
+                                        if !is_retryable_status(code) {
+                                            return Err(formatted);
+                                        }
+                                        stream_err = Some(if msg.is_empty() { formatted } else { msg.to_string() });
+                                        break;
                                     }
-                                } else if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
-                                    let (td, vd) = splitter.push(t);
-                                    if !td.is_empty() {
-                                        thought_acc.push_str(&td);
+                                    saw_sse_event = true;
+                                    if let Some(u) = ev.get("usageMetadata") {
+                                        if let Some(v) = u.get("promptTokenCount").and_then(|v| v.as_u64()) {
+                                            step_prompt = v;
+                                            step_saw_usage = true;
+                                        }
+                                        if let Some(v) = u.get("candidatesTokenCount").and_then(|v| v.as_u64()) {
+                                            step_output = v;
+                                            step_saw_usage = true;
+                                        }
+                                        if let Some(v) = u.get("thoughtsTokenCount").and_then(|v| v.as_u64()) {
+                                            step_thoughts = v;
+                                        }
                                     }
-                                    if !vd.is_empty() {
-                                        visible_acc.push_str(&vd);
-                                        emit_reply_chunk(on_status, &visible_acc, guardrails_cfg).await;
+                                    if let Some(parts) = ev["candidates"][0]["content"]["parts"].as_array() {
+                                        for p in parts {
+                                            collected_parts.push(p.clone());
+                                            if p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                                if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                                                    thought_acc.push_str(t);
+                                                }
+                                            } else if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                                                let (td, vd) = splitter.push(t);
+                                                if !td.is_empty() {
+                                                    thought_acc.push_str(&td);
+                                                }
+                                                if !vd.is_empty() {
+                                                    visible_acc.push_str(&vd);
+                                                    emit_reply_chunk(on_status, &visible_acc, guardrails_cfg).await;
+                                                }
+                                            }
+                                        }
                                     }
                                 }
+                                if stream_err.is_some() {
+                                    break;
+                                }
+                            }
+                            Ok(Ok(None)) => break,
+                            Ok(Err(e)) => {
+                                stream_err = Some(format!("Gemini stream error: {}", e));
+                                break;
+                            }
+                            Err(_) => {
+                                stream_err = Some(format!(
+                                    "Gemini timed out waiting for '{}'. Try switching to gemini-3.5-flash-lite or gemini-3-flash-preview.",
+                                    cfg.model
+                                ));
+                                break;
                             }
                         }
                     }
+
+                    let (td_tail, vd_tail) = splitter.finish();
+                    if !td_tail.is_empty() {
+                        thought_acc.push_str(&td_tail);
+                    }
+                    if !vd_tail.is_empty() {
+                        visible_acc.push_str(&vd_tail);
+                        emit_reply_chunk(on_status, &visible_acc, guardrails_cfg).await;
+                    }
+                    if saw_sse_event && stream_err.is_none() {
+                        streamed_ok = true;
+                        break;
+                    }
+                    if !saw_sse_event && stream_err.is_none() {
+                        allow_nonstream_fallback = true;
+                        break;
+                    }
+                    let err_txt = stream_err.unwrap_or_else(|| "Gemini stream interrupted".to_string());
+                    if attempt < 2 {
+                        let delay_ms = if attempt == 0 { 1200 } else { 2500 };
+                        on_status(
+                            "llm_status".to_string(),
+                            json!({
+                                "title": "Retrying Model",
+                                "body": format!("{} — retrying in {:.1}s (attempt {}/3)...", err_txt, delay_ms as f64 / 1000.0, attempt + 2)
+                            }),
+                        )
+                        .await;
+                        if sleep_abortable(delay_ms, &abort_actions).await {
+                            return Ok(aborted_result(
+                                "Stopped the current task.",
+                                had_tool_error,
+                                had_user_denial,
+                                false,
+                                tool_events,
+                                failed_tools,
+                                had_native_thinking,
+                                cur_p,
+                                cur_o,
+                                cur_t,
+                                total_tool_steps,
+                            ));
+                        }
+                        continue;
+                    }
+                    return Err(err_txt);
                 }
-                let (td_tail, vd_tail) = splitter.finish();
-                if !td_tail.is_empty() {
-                    thought_acc.push_str(&td_tail);
+                Ok(Err(e)) => {
+                    if attempt < 2 {
+                        let delay_ms = if attempt == 0 { 1200 } else { 2500 };
+                        on_status(
+                            "llm_status".to_string(),
+                            json!({
+                                "title": "Retrying Model",
+                                "body": format!("Gemini connection issue ({}) — retrying in {:.1}s...", e, delay_ms as f64 / 1000.0)
+                            }),
+                        )
+                        .await;
+                        if sleep_abortable(delay_ms, &abort_actions).await {
+                            return Ok(aborted_result(
+                                "Stopped the current task.",
+                                had_tool_error,
+                                had_user_denial,
+                                false,
+                                tool_events,
+                                failed_tools,
+                                had_native_thinking,
+                                cur_p,
+                                cur_o,
+                                cur_t,
+                                total_tool_steps,
+                            ));
+                        }
+                        continue;
+                    }
+                    return Err(format!("Gemini connection error: {}", e));
                 }
-                if !vd_tail.is_empty() {
-                    visible_acc.push_str(&vd_tail);
-                    emit_reply_chunk(on_status, &visible_acc, guardrails_cfg).await;
-                }
-                if saw_sse_event {
-                    streamed_ok = true;
+                Err(_) => {
+                    if attempt < 2 {
+                        let delay_ms = if attempt == 0 { 1200 } else { 2500 };
+                        on_status(
+                            "llm_status".to_string(),
+                            json!({
+                                "title": "Retrying Model",
+                                "body": format!(
+                                    "Gemini '{}' did not respond within 24s — retrying in {:.1}s (attempt {}/3)...",
+                                    cfg.model,
+                                    delay_ms as f64 / 1000.0,
+                                    attempt + 2
+                                )
+                            }),
+                        )
+                        .await;
+                        if sleep_abortable(delay_ms, &abort_actions).await {
+                            return Ok(aborted_result(
+                                "Stopped the current task.",
+                                had_tool_error,
+                                had_user_denial,
+                                false,
+                                tool_events,
+                                failed_tools,
+                                had_native_thinking,
+                                cur_p,
+                                cur_o,
+                                cur_t,
+                                total_tool_steps,
+                            ));
+                        }
+                        continue;
+                    }
+                    return Err(format!(
+                        "Gemini timed out waiting for '{}'. Try switching to gemini-3.5-flash-lite or gemini-3-flash-preview.",
+                        cfg.model
+                    ));
                 }
             }
         }
@@ -1592,9 +1927,23 @@ async fn run_gemini(
             }
             (json!({"role": "model", "parts": collected_parts.clone()}), collected_parts, visible_acc.trim().to_string())
         } else {
-            let resp = client.post(&url).json(&payload).send().await.map_err(|e| e.to_string())?;
+            if !allow_nonstream_fallback {
+                return Err(format!(
+                    "Gemini could not complete a response for '{}'. Try switching to gemini-3.5-flash-lite.",
+                    cfg.model
+                ));
+            }
+            let resp = tokio::time::timeout(
+                Duration::from_secs(24),
+                client.post(&url).json(&payload).send(),
+            )
+            .await
+            .map_err(|_| format!("Gemini timed out waiting for '{}'. Try switching to gemini-3.5-flash-lite.", cfg.model))?
+            .map_err(|e| e.to_string())?;
             if !resp.status().is_success() {
-                return Err(format!("Gemini HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+                let code = resp.status().as_u16();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(format_provider_error("Gemini", code, &body));
             }
             let data: Value = resp.json().await.map_err(|e| e.to_string())?;
             if let Some(u) = data.get("usageMetadata") {
@@ -1743,7 +2092,7 @@ async fn run_anthropic(
     let base = resolve_base_url(cfg);
     let client = http_client();
 
-    let mut messages: Vec<Value> = history
+    let mut messages: Vec<Value> = merge_consecutive_turns(history)
         .iter()
         .map(|(r, c)| json!({"role": r, "content": c}))
         .collect();
@@ -2123,7 +2472,9 @@ pub async fn analyze_image_with_usage(
         });
         let resp = client.post(url).json(&payload).send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
-            return Err(format!("Vision HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+            let code = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format_provider_error("Gemini Vision", code, &body));
         }
         let data: Value = resp.json().await.map_err(|e| e.to_string())?;
         let usage = LlmUsage {
@@ -2264,17 +2615,34 @@ pub fn parse_gemini_chat_models(val: &Value) -> Vec<ModelOption> {
             continue;
         }
         let disp = m["displayName"].as_str().unwrap_or("").trim();
-        let label = if disp.is_empty() || disp.eq_ignore_ascii_case(id) {
+        let base_label = if disp.is_empty() || disp.eq_ignore_ascii_case(id) {
             id.to_string()
         } else {
             format!("{} ({})", id, disp)
+        };
+        let label = if lower.starts_with("gemini-2.5") && !base_label.to_ascii_lowercase().contains("legacy") {
+            format!("{} · legacy", base_label)
+        } else {
+            base_label
         };
         out.push(ModelOption {
             id: id.to_string(),
             label,
         });
     }
-    out.sort_by(|a, b| b.id.cmp(&a.id));
+    let rank = |id: &str| -> u8 {
+        match id.to_ascii_lowercase().as_str() {
+            "gemini-3.5-flash-lite" => 0,
+            "gemini-flash-lite-latest" => 1,
+            "gemini-3-flash-preview" => 2,
+            "gemini-3.1-flash-lite-preview" | "gemini-3.1-flash-lite" => 3,
+            s if s.starts_with("gemini-3") => 4,
+            "gemini-flash-latest" | "gemini-pro-latest" => 5,
+            s if s.starts_with("gemini-2.5") => 6,
+            _ => 7,
+        }
+    };
+    out.sort_by(|a, b| rank(&a.id).cmp(&rank(&b.id)).then_with(|| b.id.cmp(&a.id)));
     out
 }
 
@@ -2386,7 +2754,9 @@ pub async fn list_provider_models(
             );
             let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
             if !resp.status().is_success() {
-                return Err(format!("Gemini HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
+                let code = resp.status().as_u16();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(format_provider_error("Gemini", code, &body));
             }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
             Ok(parse_gemini_chat_models(&val))

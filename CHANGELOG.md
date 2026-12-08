@@ -5,6 +5,13 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.4] - 2026-12-08
+
+### Fixed & Added
+- **Gemini Error Resilience, Smart Retry & Ranked Model Picker (`llm.rs`, `config.rs`, `app.js`, `dashboard.js`)**: Switched default Gemini model from deprecated `gemini-2.5-flash` to `gemini-3.5-flash-lite`, ranked fast active models (`gemini-3.5-flash-lite`, `gemini-flash-lite-latest`, `gemini-3-flash-preview`) ahead of legacy `2.5` entries in the dropdown, added exponential backoff retries (`1.2s` / `2.5s`) on transient `429`/`5xx` overloads and stream timeouts with fail-fast on permanent `400`/`404` errors, formatted concise human-readable provider errors, and coalesced consecutive same-role turns (`merge_consecutive_turns`).
+- **Endless Thinking Loop Fix (`lib.rs`, `llm.rs`)**: Fixed multi-turn hangs and stuck amber thinking states by upgrading `TaskRunningGuard` to always emit `idle` on unexpected exit, isolating the voice `"stop"` listener from `run_prompt_cancellable`'s `select!` loop, cancelling overlapping `send_prompt` turns cleanly, adding bounded 24s/25s Gemini streaming timeouts, and capping Gemini 3.x thinking budget (`256`/`512` tokens, never sending invalid `thinkingBudget: 0`).
+- **Resizable Drawer & Persistent Size (`index.html`, `styles.css`, `app.js`, `lib.rs`, `config.rs`)**: Added smooth drag-to-resize handles on the drawer's bottom edge, left/right edges, and bottom corners (double-click corner to reset), persisted `drawer_width` / `drawer_height` in `config.json`, and synced the Thinking side panel height and position live.
+
 ## [1.4.3] - 2026-12-08
 
 ### Added & Fixed

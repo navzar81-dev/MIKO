@@ -83,6 +83,7 @@ html, body {
   overflow: hidden;
   user-select: none;
   color: var(--text-primary);
+  height: 100%;
 }
 
 #root {
@@ -90,6 +91,7 @@ html, body {
   flex-direction: column;
   align-items: center;
   width: 100%;
+  height: 100%;
 }
 
 /* 3D Glossy Two-Eyes Notch Pill */
@@ -349,9 +351,12 @@ html, body {
 
 /* Expandable Drawer — Sample 4: Bento Companion */
 #drawer {
+  position: relative;
   margin-top: 8px;
-  width: 444px;
-  height: 326px;
+  width: calc(100% - 16px);
+  height: calc(100vh - 72px);
+  min-width: 344px;
+  min-height: 228px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: 24px;
@@ -361,6 +366,97 @@ html, body {
   padding: 12px 14px 13px;
   color: var(--text-primary);
   overflow: hidden;
+}
+
+.drawer-resize-handle {
+  position: absolute;
+  z-index: 20;
+  touch-action: none;
+}
+
+.drawer-resize-handle.handle-s {
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  height: 7px;
+  cursor: ns-resize;
+}
+
+.drawer-resize-handle.handle-w {
+  top: 16px;
+  bottom: 16px;
+  left: 0;
+  width: 7px;
+  cursor: ew-resize;
+}
+
+.drawer-resize-handle.handle-e {
+  top: 16px;
+  bottom: 16px;
+  right: 0;
+  width: 7px;
+  cursor: ew-resize;
+}
+
+.drawer-resize-handle.handle-se {
+  right: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+}
+
+.drawer-resize-handle.handle-se::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 8px;
+  height: 8px;
+  opacity: 0.35;
+  pointer-events: none;
+  background: linear-gradient(
+    -45deg,
+    transparent 0 2px,
+    var(--text-muted) 2px 3px,
+    transparent 3px 5.5px,
+    var(--text-muted) 5.5px 6.5px,
+    transparent 6.5px
+  );
+  transition: opacity 0.16s ease;
+}
+
+.drawer-resize-handle.handle-sw {
+  left: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nesw-resize;
+}
+
+.drawer-resize-handle.handle-sw::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  width: 8px;
+  height: 8px;
+  opacity: 0.35;
+  pointer-events: none;
+  background: linear-gradient(
+    45deg,
+    transparent 0 2px,
+    var(--text-muted) 2px 3px,
+    transparent 3px 5.5px,
+    var(--text-muted) 5.5px 6.5px,
+    transparent 6.5px
+  );
+  transition: opacity 0.16s ease;
+}
+
+.drawer-resize-handle.handle-se:hover::after,
+.drawer-resize-handle.handle-sw:hover::after {
+  opacity: 0.85;
 }
 
 .hidden {

@@ -107,6 +107,10 @@ fn sync_thinking_position(app: &AppHandle) {
                 target_x = (main_x - 310.0 - 10.0).max(mon_x + 8.0);
             }
         }
+        if main_h > 120.0 {
+            let target_h = (main_h - 72.0).clamp(260.0, 748.0);
+            let _ = think_win.set_size(LogicalSize::new(310.0, target_h));
+        }
         let _ = think_win.set_position(LogicalPosition::new(target_x, target_y));
     }
 }
@@ -340,11 +344,18 @@ fn cancel_active_task(app: &AppHandle, state: &AppState) {
     let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
 }
 
-struct TaskRunningGuard(Arc<AppState>);
+struct TaskRunningGuard {
+    app: AppHandle,
+    state: Arc<AppState>,
+    finished_cleanly: bool,
+}
 
 impl Drop for TaskRunningGuard {
     fn drop(&mut self) {
-        self.0.task_running.store(false, Ordering::SeqCst);
+        self.state.task_running.store(false, Ordering::SeqCst);
+        if !self.finished_cleanly {
+            let _ = self.app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+        }
     }
 }
 
@@ -428,7 +439,11 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         return;
     }
     state.task_running.store(true, Ordering::SeqCst);
-    let _task_guard = TaskRunningGuard(state.clone());
+    let mut task_guard = TaskRunningGuard {
+        app: app.clone(),
+        state: state.clone(),
+        finished_cleanly: false,
+    };
     state.abort_actions.store(false, Ordering::SeqCst);
     *state.last_user_prompt.lock().unwrap() = clean.clone();
     let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "thinking"}}));
@@ -493,6 +508,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
             let _ = tokio::task::spawn_blocking(move || v.speak_blocking(&r, &vc)).await;
         }
         let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+        task_guard.finished_cleanly = true;
         return;
     }
 
@@ -587,6 +603,11 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
                     &format!("{} · {}", tname, tag),
                     summary,
                 );
+            } else if kind == "llm_status" {
+                let title = info["title"].as_str().unwrap_or("Model Status");
+                let body = info["body"].as_str().unwrap_or("");
+                push_thinking_entry(&a, &st, "info", title, body);
+                let _ = a.emit("miko-event", json!({"event": kind, "data": info}));
             } else {
                 let _ = a.emit("miko-event", json!({"event": kind, "data": info}));
             }
@@ -777,6 +798,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         }
     }
     let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+    task_guard.finished_cleanly = true;
 }
 
 #[tauri::command]
@@ -847,19 +869,35 @@ fn update_config(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, payload
 #[tauri::command]
 fn send_prompt(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, text: String, speak: bool) {
     let norm = text.trim().to_ascii_lowercase();
-    if state.task_running.load(Ordering::SeqCst)
-        && matches!(norm.as_str(), "stop" | "cancel" | "abort" | "stop task" | "stop it")
-    {
+    let was_busy = state.task_running.load(Ordering::SeqCst);
+    if was_busy {
         cancel_active_task(&app, &state);
-        return;
+        if matches!(norm.as_str(), "stop" | "cancel" | "abort" | "stop task" | "stop it") {
+            return;
+        }
     }
     let st = state.inner().clone();
     let app_c = app.clone();
     let notify = state.active_task_notify.clone();
     let _ = tauri::async_runtime::spawn(async move {
-        tokio::select! {
-            _ = process_prompt(app_c, st, text, speak) => {}
-            _ = notify.notified() => {}
+        if was_busy {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+        let app_err = app_c.clone();
+        let st_err = st.clone();
+        let handle = tauri::async_runtime::spawn(async move {
+            tokio::select! {
+                _ = process_prompt(app_c, st, text, speak) => {}
+                _ = notify.notified() => {}
+            }
+        });
+        if let Err(join_err) = handle.await {
+            if !join_err.to_string().to_ascii_lowercase().contains("cancel") {
+                let msg = format!("Assistant turn interrupted unexpectedly: {}", join_err);
+                push_thinking_entry(&app_err, &st_err, "guardrail", "Task Error", &msg);
+                let _ = app_err.emit("miko-event", json!({"event": "error", "data": {"message": msg}}));
+                let _ = app_err.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+            }
         }
     });
 }
@@ -1049,7 +1087,7 @@ async fn test_connection(payload: LLMConfig) -> Value {
         Err(_) => json!({
             "ok": false,
             "error": format!(
-                "Timed out after 15s waiting for '{}'. This model may be slow or overloaded — try gemini-3-flash-preview, gemini-3.1-flash-lite, or gemini-2.5-flash.",
+                "Timed out after 15s waiting for '{}'. This model may be slow or overloaded — try gemini-3.5-flash-lite or gemini-3-flash-preview.",
                 payload.model
             ),
             "elapsed_ms": started.elapsed().as_millis() as u64
@@ -1141,49 +1179,60 @@ async fn run_prompt_cancellable(app: AppHandle, state: Arc<AppState>, text: Stri
         }
     });
 
-    let mut elapsed_ms = 0u64;
-    loop {
-        tokio::select! {
-            _ = &mut handle => break,
-            _ = state.active_task_notify.notified() => {
-                handle.abort();
+    // Run optional voice "stop" listener in its own task so mic blocking never starves process_prompt
+    let app_w = app.clone();
+    let st_w = state.clone();
+    let stop_watcher = tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        loop {
+            if !st_w.task_running.load(Ordering::SeqCst) || st_w.abort_actions.load(Ordering::SeqCst) {
                 break;
             }
-            _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
-                elapsed_ms += 250;
-                if state.abort_actions.load(Ordering::SeqCst) {
-                    handle.abort();
+            if st_w.voice.in_conversation.load(Ordering::SeqCst)
+                && !st_w.voice.is_speaking.load(Ordering::SeqCst)
+            {
+                let (thresh, lang, llm_cfg) = {
+                    let c = st_w.cfg.lock().unwrap();
+                    (c.voice.mic_energy_threshold, c.voice.language.clone(), c.llm.clone())
+                };
+                let v = st_w.voice.clone();
+                let pcm = tokio::task::spawn_blocking(move || v.listen_utterance(2, thresh))
+                    .await
+                    .unwrap_or_default();
+                if !st_w.task_running.load(Ordering::SeqCst) || st_w.abort_actions.load(Ordering::SeqCst) {
                     break;
                 }
-                if elapsed_ms >= 1200
-                    && state.voice.in_conversation.load(Ordering::SeqCst)
-                    && !state.voice.is_speaking.load(Ordering::SeqCst)
-                {
-                    let (thresh, lang, llm_cfg) = {
-                        let c = state.cfg.lock().unwrap();
-                        (c.voice.mic_energy_threshold, c.voice.language.clone(), c.llm.clone())
-                    };
-                    let v = state.voice.clone();
-                    let pcm = tokio::task::spawn_blocking(move || v.listen_utterance(2, thresh))
-                        .await
-                        .unwrap_or_default();
-                    if !state.task_running.load(Ordering::SeqCst) || state.abort_actions.load(Ordering::SeqCst) {
+                if !pcm.is_empty() {
+                    let spoken = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
+                    let norm = normalize_phrase(&spoken);
+                    if ["stop", "cancel", "abort", "stop it", "stop task", "stop miko"]
+                        .iter()
+                        .any(|kw| norm == *kw || norm.contains(kw))
+                    {
+                        cancel_active_task(&app_w, &st_w);
                         break;
                     }
-                    if !pcm.is_empty() {
-                        let spoken = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
-                        let norm = normalize_phrase(&spoken);
-                        if ["stop", "cancel", "abort", "stop it", "stop task", "stop miko"]
-                            .iter()
-                            .any(|kw| norm == *kw || norm.contains(kw))
-                        {
-                            cancel_active_task(&app, &state);
-                            handle.abort();
-                            break;
-                        }
-                    }
                 }
+            } else {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
+        }
+    });
+
+    let join_res = tokio::select! {
+        res = &mut handle => Some(res),
+        _ = state.active_task_notify.notified() => {
+            handle.abort();
+            None
+        }
+    };
+    stop_watcher.abort();
+    if let Some(Err(join_err)) = join_res {
+        if !join_err.to_string().to_ascii_lowercase().contains("cancel") {
+            let msg = format!("Assistant turn interrupted unexpectedly: {}", join_err);
+            push_thinking_entry(&app, &state, "guardrail", "Task Error", &msg);
+            let _ = app.emit("miko-event", json!({"event": "error", "data": {"message": msg}}));
+            let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
         }
     }
 }
@@ -1245,10 +1294,26 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
     });
 }
 
+fn clamp_to_monitor(win: &tauri::WebviewWindow, w: f64, h: f64) -> (f64, f64, f64) {
+    let (cw, ch) = config::clamp_drawer_size(w, h);
+    if let (Ok(Some(mon)), Ok(sf)) = (win.current_monitor(), win.scale_factor()) {
+        let mon_x = mon.position().x as f64 / sf;
+        let max_w = (mon.size().width as f64 / sf - 24.0).max(360.0);
+        let max_h = (mon.size().height as f64 / sf - 48.0).max(300.0);
+        return (cw.min(max_w), ch.min(max_h), mon_x);
+    }
+    (cw, ch, 0.0)
+}
+
 #[tauri::command]
 fn set_expanded(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, expanded: bool) {
     if let Some(win) = app.get_webview_window("main") {
-        let (w, h) = if expanded { (460.0, 398.0) } else { (124.0, 64.0) };
+        let (w, h, _) = if expanded {
+            let ui = state.cfg.lock().unwrap().ui.clone();
+            clamp_to_monitor(&win, ui.drawer_width as f64, ui.drawer_height as f64)
+        } else {
+            (124.0, 64.0, 0.0)
+        };
         if let (Ok(pos), Ok(size), Ok(sf)) = (win.outer_position(), win.outer_size(), win.scale_factor()) {
             let cur_w = size.width as f64 / sf;
             let cur_x = pos.x as f64 / sf;
@@ -1263,6 +1328,56 @@ fn set_expanded(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, expanded
     if state.thinking_open.load(Ordering::SeqCst) {
         sync_thinking_position(&app);
     }
+}
+
+#[tauri::command]
+fn get_window_bounds(app: AppHandle) -> Value {
+    if let Some(win) = app.get_webview_window("main") {
+        if let (Ok(pos), Ok(size), Ok(sf)) = (win.outer_position(), win.outer_size(), win.scale_factor()) {
+            return json!({
+                "x": pos.x as f64 / sf,
+                "y": pos.y as f64 / sf,
+                "width": size.width as f64 / sf,
+                "height": size.height as f64 / sf
+            });
+        }
+    }
+    json!({"x": 0.0, "y": 0.0, "width": 460.0, "height": 398.0})
+}
+
+#[tauri::command]
+fn resize_drawer(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    width: f64,
+    height: f64,
+    x: Option<f64>,
+    save: bool,
+) -> Value {
+    let mut final_w = width;
+    let mut final_h = height;
+    if let Some(win) = app.get_webview_window("main") {
+        let (cw, ch, mon_x) = clamp_to_monitor(&win, width, height);
+        final_w = cw;
+        final_h = ch;
+        let _ = win.set_size(LogicalSize::new(cw, ch));
+        if let Some(nx) = x {
+            if let (Ok(pos), Ok(sf)) = (win.outer_position(), win.scale_factor()) {
+                let cur_y = pos.y as f64 / sf;
+                let _ = win.set_position(LogicalPosition::new(nx.max(mon_x), cur_y));
+            }
+        }
+    }
+    if state.thinking_open.load(Ordering::SeqCst) {
+        sync_thinking_position(&app);
+    }
+    if save {
+        let mut cfg = state.cfg.lock().unwrap();
+        cfg.ui.drawer_width = final_w.round() as u32;
+        cfg.ui.drawer_height = final_h.round() as u32;
+        save_config(&cfg);
+    }
+    json!({"width": final_w, "height": final_h})
 }
 
 #[tauri::command]
@@ -2196,6 +2311,8 @@ pub fn run() {
             test_voice,
             toggle_conversation,
             set_expanded,
+            get_window_bounds,
+            resize_drawer,
             snap_to_notch,
             move_by,
             open_dashboard,
@@ -3028,6 +3145,7 @@ mod tests {
             "models": [
                 {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash-lite", "displayName": "Gemini 3.5 Flash Lite", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-2.5-flash-preview-tts", "displayName": "TTS", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-2.5-flash-image", "displayName": "Image", "supportedGenerationMethods": ["generateContent"]},
                 {"name": "models/gemini-embedding-001", "displayName": "Embed", "supportedGenerationMethods": ["embedContent"]},
@@ -3036,7 +3154,63 @@ mod tests {
         });
         let list = llm::parse_gemini_chat_models(&sample);
         let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, vec!["gemini-3-flash-preview", "gemini-2.5-flash"]);
+        assert_eq!(ids, vec!["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash"]);
+        assert!(list[2].label.contains("legacy"));
+    }
+
+    #[test]
+    fn test_format_provider_error_and_retryable() {
+        assert!(llm::is_retryable_status(503));
+        assert!(llm::is_retryable_status(429));
+        assert!(!llm::is_retryable_status(404));
+        assert!(!llm::is_retryable_status(400));
+
+        let body_404 = r#"{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users."}}"#;
+        let msg_404 = llm::format_provider_error("Gemini", 404, body_404);
+        assert!(msg_404.contains("HTTP 404"));
+        assert!(msg_404.contains("gemini-3.5-flash-lite"));
+
+        let body_503 = r#"{"error":{"code":503,"message":"This model is currently experiencing high demand."}}"#;
+        let msg_503 = llm::format_provider_error("Gemini", 503, body_503);
+        assert!(msg_503.contains("HTTP 503"));
+        assert!(msg_503.contains("high demand"));
+        assert!(msg_503.contains("overloaded"));
+
+        let body_429 = r#"{"error":{"code":429,"message":"You exceeded your current quota."}}"#;
+        let msg_429 = llm::format_provider_error("Gemini", 429, body_429);
+        assert!(msg_429.contains("HTTP 429"));
+        assert!(msg_429.contains("quota"));
+    }
+
+    #[test]
+    fn test_merge_consecutive_turns() {
+        let hist = vec![
+            ("user".to_string(), "first failed question".to_string()),
+            ("user".to_string(), "second question".to_string()),
+            ("assistant".to_string(), "sure!".to_string()),
+            ("user".to_string(), "third question".to_string()),
+        ];
+        let merged = llm::merge_consecutive_turns(&hist);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].0, "user");
+        assert!(merged[0].1.contains("first failed question"));
+        assert!(merged[0].1.contains("second question"));
+        assert_eq!(merged[1], ("assistant".to_string(), "sure!".to_string()));
+        assert_eq!(merged[2], ("user".to_string(), "third question".to_string()));
+    }
+
+    #[test]
+    fn test_ui_config_drawer_size_defaults_and_clamp() {
+        let legacy_json = r#"{"notch_y_offset": 10, "theme_mode": "light"}"#;
+        let ui: config::UIConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(ui.notch_y_offset, 10);
+        assert_eq!(ui.theme_mode, "light");
+        assert_eq!(ui.drawer_width, 460);
+        assert_eq!(ui.drawer_height, 398);
+
+        assert_eq!(config::clamp_drawer_size(100.0, 120.0), (360.0, 300.0));
+        assert_eq!(config::clamp_drawer_size(1400.0, 1200.0), (920.0, 820.0));
+        assert_eq!(config::clamp_drawer_size(580.0, 520.0), (580.0, 520.0));
     }
 
     #[test]

@@ -1163,7 +1163,7 @@ document.getElementById("d-provider").addEventListener("change", (e) => {
     modelEl.value = "llama3.2";
   } else if (p === "gemini") {
     baseEl.value = "";
-    modelEl.value = "gemini-2.5-flash";
+    modelEl.value = "gemini-3.5-flash-lite";
   } else if (p === "openai") {
     baseEl.value = "";
     modelEl.value = "gpt-4o-mini";
@@ -1215,7 +1215,7 @@ document.getElementById("d-test-voice").addEventListener("click", () => {
 document.getElementById("btn-dash-save-cfg").addEventListener("click", async () => {
   if (!currentConfig) return;
   currentConfig.llm.provider = document.getElementById("d-provider").value;
-  currentConfig.llm.model = document.getElementById("d-model").value.trim() || "gemini-2.5-flash";
+  currentConfig.llm.model = document.getElementById("d-model").value.trim() || "gemini-3.5-flash-lite";
   currentConfig.llm.api_key = document.getElementById("d-apikey").value.trim();
   currentConfig.llm.base_url = document.getElementById("d-baseurl").value.trim();
   currentConfig.search = {

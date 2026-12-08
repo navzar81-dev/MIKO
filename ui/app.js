@@ -343,6 +343,11 @@ listen("miko-event", (e) => {
     clearStreamingBubble();
     toolStatusTextEl.textContent = `${friendlyActionText(data.name)}...`;
     toolStatusEl.classList.remove("hidden");
+  } else if (event === "llm_status" && data?.body) {
+    if (String(data.title || "").includes("Retrying")) {
+      toolStatusTextEl.textContent = String(data.body);
+      toolStatusEl.classList.remove("hidden");
+    }
   } else if (event === "reply_chunk") {
     const chunkText = String(data?.text || "");
     if (chunkText) {
@@ -675,7 +680,7 @@ document.getElementById("btn-test-voice").addEventListener("click", () => {
 document.getElementById("btn-save-settings").addEventListener("click", async () => {
   if (!currentConfig) return;
   currentConfig.llm.provider = document.getElementById("cfg-provider").value;
-  currentConfig.llm.model = document.getElementById("cfg-model").value.trim() || "gemini-2.5-flash";
+  currentConfig.llm.model = document.getElementById("cfg-model").value.trim() || "gemini-3.5-flash-lite";
   currentConfig.llm.api_key = document.getElementById("cfg-apikey").value.trim();
   currentConfig.llm.base_url = document.getElementById("cfg-baseurl").value.trim();
   currentConfig.voice.wake_phrases = document
@@ -700,7 +705,7 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
 // Setup Wizard
 let setupProvider = "gemini";
 const providerDefaults = {
-  gemini: { model: "gemini-2.5-flash", baseUrl: "" },
+  gemini: { model: "gemini-3.5-flash-lite", baseUrl: "" },
   openai: { model: "gpt-4o-mini", baseUrl: "" },
   anthropic: { model: "claude-3-5-sonnet-latest", baseUrl: "" },
   openrouter: { model: "google/gemini-2.5-flash", baseUrl: "https://openrouter.ai/api/v1" },
@@ -921,6 +926,87 @@ document.getElementById("btn-setup-finish").addEventListener("click", async () =
   await refreshStatus();
   setupView.classList.add("hidden");
   chatView.classList.remove("hidden");
+});
+
+// Resizable Drawer (bottom edge, left/right edges, bottom-left & bottom-right corners)
+document.querySelectorAll(".drawer-resize-handle").forEach((handle) => {
+  const dir = handle.dataset.resize || "se";
+  if (dir === "se" || dir === "sw") {
+    handle.addEventListener("dblclick", async () => {
+      const res = await invoke("resize_drawer", { width: 460, height: 398, x: null, save: true });
+      if (currentConfig?.ui && res) {
+        currentConfig.ui.drawer_width = Math.round(res.width);
+        currentConfig.ui.drawer_height = Math.round(res.height);
+      }
+    });
+  }
+
+  handle.addEventListener("pointerdown", async (e) => {
+    if (e.button !== 0 || !expanded) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pointerId = e.pointerId;
+    try { handle.setPointerCapture(pointerId); } catch (_) {}
+
+    const startSX = e.screenX;
+    const startSY = e.screenY;
+    const bounds = await invoke("get_window_bounds");
+    const minW = 360;
+    const maxW = 920;
+    const minH = 300;
+    const maxH = 820;
+    let rafPending = false;
+    let lastPayload = { width: bounds.width, height: bounds.height, x: null };
+
+    const computePayload = (ev) => {
+      const dx = ev.screenX - startSX;
+      const dy = ev.screenY - startSY;
+      let w = bounds.width;
+      let h = bounds.height;
+      let nextX = null;
+
+      if (dir.includes("e")) {
+        w = Math.min(maxW, Math.max(minW, bounds.width + dx));
+      }
+      if (dir.includes("w")) {
+        w = Math.min(maxW, Math.max(minW, bounds.width - dx));
+        nextX = bounds.x + (bounds.width - w);
+      }
+      if (dir.includes("s")) {
+        h = Math.min(maxH, Math.max(minH, bounds.height + dy));
+      }
+      return { width: w, height: h, x: nextX };
+    };
+
+    const onMove = (ev) => {
+      lastPayload = computePayload(ev);
+      if (rafPending) return;
+      rafPending = true;
+      requestAnimationFrame(() => {
+        rafPending = false;
+        invoke("resize_drawer", { ...lastPayload, save: false }).catch(() => {});
+      });
+    };
+
+    const onUp = async (ev) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      try { handle.releasePointerCapture(pointerId); } catch (_) {}
+      lastPayload = computePayload(ev);
+      try {
+        const saved = await invoke("resize_drawer", { ...lastPayload, save: true });
+        if (currentConfig?.ui && saved) {
+          currentConfig.ui.drawer_width = Math.round(saved.width);
+          currentConfig.ui.drawer_height = Math.round(saved.height);
+        }
+      } catch (_) {}
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  });
 });
 
 init();
