@@ -61,6 +61,7 @@ The floating MIKO pill keeps a dark obsidian glossy shell in both Dark and Light
 | Mascot State | Color Name | Hex Code | Meaning |
 |---|---|---|---|
 | **Idle** | Neutral Obsidian / White | `#ffffff` *(eyes)* · `rgba(255, 255, 255, 0.14)` *(rim)* | Awake & blinking gently |
+| **Warming Mic** | **Warm Amber** | `#f59e0b` | Startup audio buffer & mic warmup |
 | **Listening** | **Sage** | `#34d399` | Wake word active / capturing voice |
 | **Thinking** | **Amber** | `#fbbf24` | LLM reasoning & planning |
 | **Acting (Tools)** | **Warm Coral** | `#fb7185` | Running desktop tools / MCP actions |
@@ -88,7 +89,7 @@ The floating MIKO pill keeps a dark obsidian glossy shell in both Dark and Light
 * **Font Stack:** `"Segoe UI", system-ui, -apple-system, sans-serif`
 * **Corner Radii:**
   * Floating Pill: `999px` (full capsule)
-  * Drawer / Hero Showcase Cards: `14px` – `20px`
+  * Resizable Bento Drawer / Hero Showcase Cards: `14px` – `24px` (with subtle `var(--text-muted)` diagonal corner resize grips)
   * Dashboard Cards & List Items: `10px` – `12px`
   * Buttons & Inputs: `6px` – `8px`
   * Status Badges / Mode Pills: `999px`
@@ -141,7 +142,7 @@ body.theme-light {
 
 ---
 
-## 7. Website Palette (Dark & Light Mode — `miko-assistant.netlify.app`)
+## 7. Website Palette (Dark & Light Mode — `miko-assistant.pages.dev`)
 
 Source of truth: [website/styles.css](https://github.com/navzar81-dev/MIKO) (`miko-assistant/website/styles.css`).
 

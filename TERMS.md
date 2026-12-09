@@ -1,7 +1,7 @@
 # Terms and Conditions of Use — MIKO
 
-**Effective Date:** December 7, 2026  
-**Latest Software Version:** v1.3.1  
+**Effective Date:** December 8, 2026  
+**Latest Software Version:** v1.4.4  
 **Project:** MIKO (Rust / Tauri v2 Desktop Companion)  
 **Repository:** https://github.com/navzar81-dev/MIKO  
 
@@ -10,14 +10,14 @@ By downloading, installing, compiling, or using **MIKO** ("the Software"), you (
 ---
 
 ## 1. Relationship to the Apache License 2.0
-The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.3.1** — `MIKO_1.3.1_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
+The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.4.4** — `MIKO_1.4.4_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
 
 ---
 
 ## 2. User Responsibility During Installation & Execution
 1. **Voluntary Installation at Your Own Risk:** Installing and running MIKO on Windows or any other operating system is strictly voluntary and done entirely at your own risk. You are solely responsible for verifying system compatibility, maintaining backups of important files, and ensuring the Software is appropriate for your environment.
-2. **System Permissions & Tool Execution:** MIKO is an agentic desktop assistant capable of executing local actions—including reading/writing files, running PowerShell commands, launching applications or URLs, capturing screenshots (`see_screen`), accessing clipboard data, and connecting to external Model Context Protocol (MCP) servers.
-3. **Approval Modes & Oversight:** MIKO provides a **Permissions & Safety** dashboard (`Smart`, `Ask Always`, and `Autonomous` modes, plus per-tool `Allow` / `Ask` / `Block` rules and folder scoping).
+2. **System Permissions & Tool Execution:** MIKO is an agentic desktop assistant capable of executing local actions—including reading/writing files, running PowerShell commands, launching applications or URLs, capturing screenshots (`see_screen`), accessing clipboard data, running scheduled prompts, and connecting to external Model Context Protocol (MCP) servers.
+3. **Approval Modes & Oversight:** MIKO provides a **Permissions & Safety** dashboard (`Smart`, `Ask Always`, `Autonomous`, and `Lockdown` modes, plus per-tool `Allow` / `Ask` / `Block` rules and folder scoping).
    - **You are solely responsible** for configuring these permission policies and reviewing any confirmation prompt before approving an action.
    - Enabling `Autonomous` mode or setting sensitive tools (such as `run_powershell`, `write_file`, or external MCP tools) to `Allow` transfers full responsibility for every resulting system change directly to you.
 
@@ -40,7 +40,7 @@ Any misuse of the Software is strictly the responsibility of the User.
 ---
 
 ## 5. Third-Party Services, APIs & MCP Connectors
-MIKO integrates with third-party services at your configuration, including LLM providers (e.g., Google Gemini, OpenAI, Anthropic, Ollama), Microsoft Edge Neural TTS, and third-party MCP servers/connectors.
+MIKO integrates with third-party services at your configuration, including LLM providers (e.g., Google Gemini, OpenAI, Anthropic, OpenRouter, Ollama), Microsoft Edge Neural TTS, optional search providers (Tavily, Brave, Serper), and third-party MCP servers/connectors.
 - The developers do not control, endorse, or guarantee the availability, security, privacy, or pricing of any third-party API, model, or MCP server.
 - You are solely responsible for your API keys, credentials, usage charges, and compliance with each third party's terms of service and privacy policy.
 
@@ -71,8 +71,13 @@ You agree to indemnify and hold harmless the developers and contributors of MIKO
 
 | Version | Release Date | Installer / Tag | Highlights |
 |---|---|---|---|
-| **v1.3.1 (Current)** | December 7, 2026 | `MIKO_1.3.1_x64-setup.exe` | Offline Windows WinRT OCR clicking (`click_text`, `find_text_on_screen`), calibrated 2-stage `0..1000` vision grounding (`locate_on_screen`), pre-click `FromPoint` hit-testing + 250ms post-click verification & debug crosshair, Per-Monitor-V2 DPI-aware Electron UIA, and hover-settle mouse clicks |
-| **v1.3.0** | December 6, 2026 | `MIKO_1.3.0_x64-setup.exe` | Warm UIA Worker, in-process `fetch_webpage`, SSE streaming bubble, parallel read-only tools, 5-layer permission guardrails, 111-connector MCP Hub (76 SVG brand logos, Gmail split, Streamable HTTP/SSE + Gemini schema sanitization) |
-| **v1.2.0** | December 5, 2026 | `MIKO_1.2.0_x64-setup.exe` | Self-Learning Reflection Engine, 4-layer Guardrails, Live Thinking Panel, Verified Focus Safety, Instant Task Stop |
+| **v1.4.4 (Current)** | December 8, 2026 | `MIKO_1.4.4_x64-setup.exe` | Gemini `503`/`429` exponential backoff retry + clean errors, `gemini-3.5-flash-lite` default & ranked Model Picker, endless-thinking loop fixes, and drag-resizable Bento Drawer with persisted size |
+| **v1.4.3** | December 8, 2026 | `MIKO_1.4.3_x64-setup.exe` | Live API-key Model Picker dropdown across Setup, Quick Settings & Dashboard + 15s bounded Connection Test |
+| **v1.4.2** | December 8, 2026 | `MIKO_1.4.2_x64-setup.exe` | Persistent zero-gap WASAPI mic capture, `50ms` wake endpointing, rising wake chime & startup readiness countdown badge |
+| **v1.4.1** | December 8, 2026 | `MIKO_1.4.1_x64-setup.exe` | Cutoff-proof 4-tier `search_web` cascade, temporal grounding & 3-tier resilient TTS (Edge → WinRT → SAPI) |
+| **v1.4.0** | December 7, 2026 | `MIKO_1.4.0_x64-setup.exe` | Token Usage & Cost Analytics, FTS5 search & compaction, Proactive Local Scheduler, Auto-Skill Drafting & 4-group Dashboard sidebar |
+| **v1.3.1** | December 7, 2026 | `MIKO_1.3.1_x64-setup.exe` | Offline Windows WinRT OCR clicking (`click_text`, `find_text_on_screen`), 2-stage vision grounding, click verification & DPI-aware Electron UIA |
+| **v1.3.0** | December 6, 2026 | `MIKO_1.3.0_x64-setup.exe` | Warm UIA Worker, `fetch_webpage`, SSE streaming bubble, parallel read-only tools, 5-layer permission guardrails & 111-connector MCP Hub |
+| **v1.2.0** | December 5, 2026 | `MIKO_1.2.0_x64-setup.exe` | Self-Learning Reflection Engine, 4-layer Guardrails, Right-Side Live Thinking Panel, Verified Focus Safety & Instant Task Stop |
 | **v1.1.0** | December 4, 2026 | `MIKO_1.1.0_x64-setup.exe` | Signed Minisign auto-updater (`latest.json`) and Bento Companion Drawer UI |
 | **v1.0.0** | December 3, 2026 | `MIKO_1.0.0_x64-setup.exe` | Initial native Rust + Tauri v2 release |

@@ -2,12 +2,12 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.4.3%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Installer](https://img.shields.io/badge/Installer-v1.4.4%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
 **Website & Windows Installer:** https://miko-assistant.pages.dev
 
-**MIKO** is an ultra-lightweight (**~3.5 MB** Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, hands-free neural voice, persistent SQLite FTS5 memory, a **Token Usage & Cost Analytics Dashboard**, a **Proactive Local Scheduler with Wake Catch-Up**, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
+**MIKO** is an ultra-lightweight (**3.57 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, a **drag-resizable Bento Companion Drawer**, zero-gap hands-free neural voice, **SQLite FTS5 memory & session auto-compaction**, a **Token Usage & Cost Analytics Dashboard**, a **Proactive Local Scheduler with Wake Catch-Up**, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
 
 <p align="center">
   <img src="docs/screenshots/website-hero.png" alt="MIKO Floating Pill Companion Showcase" width="820" />
@@ -17,82 +17,106 @@
 
 ## Why Rust + Tauri v2?
 
-| Metric | Legacy Electron Build | Native Rust + Tauri v2 |
+| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.4.4`) |
 |---|---|---|
-| **Installer Size** | ~353 MB | **3.45 MB** (~102× smaller) |
+| **Installer Size** | ~353 MB | **3.57 MB** (~99× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
 | **Startup & RAM** | Heavy multi-process | Instant launch, minimal memory |
-| **Security & Control** | Direct tool execution | 3-tier Permissions Gate + SQLite Audit Log |
+| **Security & Control** | Direct tool execution | 5-Layer Cross-Tool Guardrails + 3-Tier Permissions Gate + SQLite Audit Log |
 
 ---
 
 ## Key Features
 
-### 1. Floating 3D Two-Eyes Mascot & Orbiting States
+### 1. Floating 3D Two-Eyes Mascot, Resizable Drawer & Live Thinking Panel
 MIKO lives right below your camera notch (with configurable Y-offset) and communicates its live state through smooth orbiting rim lighting:
 * **Idle** — Calm neutral rim with natural blinking
-* **Listening** — Orbiting Sage (`#34d399`)
+* **Warming Mic** — Compact startup countdown badge (`Starting 3s` → `Warming mic...` → emerald `Ready`)
+* **Listening** — Orbiting Sage (`#34d399`) + instant wake flash
 * **Thinking** — Orbiting Amber (`#fbbf24`)
 * **Acting (Tools)** — Orbiting Warm Coral (`#fb7185`)
 * **Speaking** — Orbiting Glacier Sky (`#38bdf8`)
 
-### 2. Hands-Free Multi-Lingual Voice
-* **Wake Phrases**: Native WASAPI microphone capture (`cpal`) with adaptive ambient noise calibration and phonetic wake matching (`"Hey Miko"`, `"Miko Wake Up"`, `"Wake Up Buddy"`).
-* **Neural TTS**: Microsoft Edge Neural Voices (`msedge-tts` + `rodio` playback) with automatic script/language detection (`en-US`, `hi-IN`, `ar-AE`, `es-ES`, `fr-FR`, `de-DE`, `ja-JP`) and Windows SAPI fallback.
-* **Instant Interruption**: Press `Esc` or click **⏹** anytime to stop speaking mid-sentence.
+* **Drag-Resizable Bento Drawer (`ui/index.html`)**: Drag the bottom edge, left/right edges, or bottom corners (`360×300` up to `920×820`, double-click a corner to reset to `460×398`). Dimensions persist across restarts in `config.json`.
+* **Live Thinking Trace Panel (`Ctrl+Shift+T`)**: Magnetically docked alongside the drawer (and automatically height-synced), showing live `Turn Started`, applied self-learned lessons, model reasoning blocks, API retry status, tool executions, guardrails, and per-turn token metrics with zero latency overhead when closed.
 
-### 3. 6-Tab Nordic Slate & Sage Dashboard (`960×640`)
+<p align="center">
+  <img src="docs/screenshots/drawer-and-thinking.png" alt="MIKO Resizable Bento Drawer & Live Thinking Trace" width="820" />
+</p>
 
-#### Overview
-At-a-glance status for your active **AI Brain** (Gemini, OpenAI, Anthropic, OpenRouter, Ollama, or custom OpenAI-compatible endpoint), **Security Mode** summary, **Connected MCP Servers**, **Indexed Skills**, and recent **Tool & Permission Activity**.
+### 2. Zero-Gap Hands-Free Voice & Multi-Tier TTS
+* **Persistent WASAPI Mic Capture**: Continuous 16kHz ring-buffer capture (`cpal`) eliminates per-utterance mic open/close delays, paired with `50ms` fast wake endpointing, adaptive ambient noise floor calibration, Levenshtein/phonetic wake matching (`"Hey Miko"`, `"Miko Wake Up"`, `"Wake Up Buddy"`), and an instant two-tone chime (`587 Hz -> 880 Hz`).
+* **3-Tier Resilient Voice Output (`voice.rs`)**: Microsoft Edge Neural TTS (`msedge-tts` + `rodio`, auto-routing across `en-US`, `hi-IN`, `ar-AE`, `es-ES`, `fr-FR`, `de-DE`, `ja-JP`) → WinRT `SpeechSynthesizer` → guaranteed offline Windows SAPI (`System.Speech`) fallback, with `%USERPROFILE%\.miko-rust\voice_debug.log` diagnostics.
+* **Instant Interruption**: Press `Esc`, click **⏹**, or say `"stop"` / `"cancel"` anytime to stop active tasks or speech mid-sentence.
+
+### 3. Live API-Key Model Picker & Resilient LLM Engine (`llm.rs`)
+* **Live Model Discovery (`list_provider_models`)**: Dynamically queries **Gemini**, **OpenAI**, **Anthropic**, **OpenRouter**, **Ollama (local)**, or **Custom** endpoints with your API key, filters out incompatible TTS/image/embedding/live models, ranks fast working models first (defaulting Gemini to `gemini-3.5-flash-lite` and marking deprecated `2.5` entries `legacy`), and lets you verify latency via a 15-second bounded **Test Connection**.
+* **Smart Retry & Hang Prevention**: Exponential backoff retries (`1.2s` / `2.5s`) on transient `429`/`5xx` overloads and stream timeouts, fail-fast concise errors on permanent `400`/`404` responses, automatic consecutive same-role turn merging (`merge_consecutive_turns`), bounded Gemini 3.x thinking budgets, and a drop-safe `TaskRunningGuard` so MIKO never locks in a permanent thinking state.
+
+### 4. 9-Tab, 4-Group Nordic Slate & Sage Control Center (`960×640`)
+
+Organized cleanly into **Home**, **Automation & Tools**, **Trust & Control**, and **System**:
+
+#### Overview (`Home`)
+At-a-glance cards for **App Version**, clickable **AI Brain**, clickable **Tokens Today**, **Security Mode** summary, **Guardrails & Learning**, **MCP Connectors**, **Skills Indexed**, and recent **Tool & Permission Activity** with plain-English labels.
 
 <p align="center">
   <img src="docs/screenshots/dashboard-overview.png" alt="MIKO Dashboard - Overview" width="820" />
 </p>
 
-#### Permissions & Safety (Color-Coded 3-Tier Gate + Custom Popup)
-Control exactly what MIKO is allowed to do with plain-English action labels and risk color-coding (**Bright Green** = Safe / Read-Only, **Amber** = App Control, **Red** = Critical / System-Changing):
-* **Global Approval Modes**:
-  * **Smart (`smart`)**: Auto-allows safe read-only/media actions; prompts via a custom Nordic Slate & Sage **OK / Cancel** popup (`permission.html`) for sensitive, interactive, or system-changing tools.
-  * **Ask Permission Before Every Action (`ask_always`)**: Prompts before every non-blocked tool call.
-  * **Autonomous (`autonomous`)**: Allows all non-blocked tools without prompting (explicitly blocked tools stay blocked).
-  * **Lockdown (`block_all`)**: Blocks all tool executions.
-* **Per-Tool Matrix**: Set every built-in or MCP tool individually to `Allow`, `Ask Permission`, or `Block`.
-* **Allowed Folder Scope**: Whitelist specific directories (comma-separated, component-normalized) for filesystem access.
-* **Global Panic Stop & Action Audit Log**: Stop desktop automation or voice output anytime with `Esc` (global Win32 check) or the top-left screen failsafe corner `(0..=2, 0..=2)`. Every tool call is persisted in SQLite with timestamp, arguments summary, outcome, and execution mode (`autonomous`, `user_approved`, `user_denied`, `blocked`).
+#### Token Usage & Cost Analytics (`Home -> Usage & Cost`)
+Track prompt, output, reasoning tokens, and estimated USD cost across chat, vision, reflection, skill drafting, compaction, and scheduled jobs (`token_usage` SQLite table) with **Daily / Weekly / Monthly / All Time** presets, custom date range + Provider/Model filters, an interactive SVG stacked bar chart, By-Model / By-Source breakdowns, and one-click RFC-4180 CSV export.
 
 <p align="center">
-  <img src="docs/screenshots/dashboard-permissions.png" alt="MIKO Dashboard - Permissions & Safety" width="820" />
+  <img src="docs/screenshots/dashboard-usage.png" alt="MIKO Dashboard - Token Usage & Cost Analytics" width="820" />
 </p>
 
-#### MIKO Hands (Continue-In-App Desktop Automation)
-MIKO tracks active desktop/app session context so follow-ups continue inside the open app instead of launching duplicates:
-* **Tier 1 (Direct High-Level & Tab Reuse)**: `play_music` (`youtube`, `youtube_music`, `spotify` — reuses an existing YouTube/YouTube Music tab or drives the YouTube Music desktop app in-place), `media_control`, `word_write_draft` (Word COM draft left open for review, with `append: true` to continue inside an open document and Notepad fallback), `list_windows`, `focus_window`, `wait_ms`, `list_browser_tabs`, `switch_browser_tab`, `navigate_browser_tab`, and `close_browser_tab`.
-* **Tier 2 (Searchable UI Automation)**: `ui_inspect` (with optional `query` filter for large Chromium/PWA/Electron apps) and `ui_click` to inspect and invoke named interactive controls.
-* **Tier 3 (Vision & Raw Input Fallback)**: `see_screen`, `mouse_click`, `mouse_scroll`, `type_text`, and `press_hotkey`.
+#### Memory & History (`Home -> Memory & History`)
+Full-text SQLite **FTS5** search (`messages_fts` / `facts_fts` with BM25 ranking), pinned persistent key/value facts, and rolling `session_summaries` auto-compaction (`>= 14` turns or `> 14,000` chars).
 
-#### Connectors & MCP Hub
-Extend MIKO with the **Model Context Protocol (MCP)** over both **`stdio`** and **`HTTP` JSON-RPC 2.0**:
-* **12 One-Click Connector Presets**: Filesystem, GitHub, Google Workspace, Slack, Notion, Linear, PostgreSQL, SQLite, Brave Search, Fetch (Web), Memory Graph, and Docker.
-* **Custom MCP Builder**: Add any `stdio` command or `HTTP` endpoint with isolated environment secrets.
-* **`mcp_config.json` Import**: Paste or import existing MCP server JSON configs directly.
-* **Per-Server Tool Filtering**: Inspect discovered tools on each server and toggle individual tools on/off.
+#### Connectors & MCP Hub (`Automation & Tools -> Connectors & MCP`)
+Extend MIKO with **111 curated MCP connectors** (99 Hermes integrations + 11 Local/Desktop essentials + dedicated Gmail entry) across 8 categories with **76 offline SVG brand logos**, supporting both **`stdio`** and **Streamable HTTP / SSE** JSON-RPC 2.0, custom headers, one-click `No Sign-In` add, and `mcp_config.json` Paste JSON import.
 
 <p align="center">
-  <img src="docs/screenshots/dashboard-connectors.png" alt="MIKO Dashboard - Connectors & MCP Hub" width="820" />
+  <img src="docs/screenshots/dashboard-connectors.png" alt="MIKO Dashboard - 111-Connector MCP Hub" width="820" />
 </p>
 
-#### Skills & Playbooks (with Custom `.md` Skills)
-* Browse all indexed skills from `bundled_skills/`, `~/.agents/skills`, and `%USERPROFILE%\.miko-rust\custom_skills\`.
-* **Add Custom Skills**: Upload any `.md` file or write Markdown instructions directly in the Dashboard, and enable/disable skills with one click.
+#### Skills & Playbooks + Approval-Gated Auto-Skill Drafting (`Automation & Tools -> Skills & Playbooks`)
+* Browse and toggle skills from `bundled_skills/`, `~/.agents/skills`, and `%USERPROFILE%\.miko-rust\custom_skills\`, or upload/author `.md` skills directly.
+* **Auto-Skill Drafting**: Clean multi-step workflows (`>= 4` steps with no errors or denials) are automatically synthesized into `SKILL.md` drafts queued for your explicit **Approve & Save Skill** or **Dismiss** review.
 
 <p align="center">
   <img src="docs/screenshots/dashboard-skills.png" alt="MIKO Dashboard - Skills & Playbooks" width="820" />
 </p>
 
-#### Memory & History + Voice, Brain & UI
-* **Memory & History**: Searchable SQLite conversation archive + pinned persistent memory key/value facts.
-* **Voice, Brain & UI**: Configure LLM provider/model/API key, voice language, neural voice + live preview, wake phrases, notch Y-offset, and Dark/Light mode.
+#### Proactive Local Scheduler (`Automation & Tools -> Schedules`)
+Create recurring background tasks (`interval`, `daily`, `weekdays`, `weekly`, `once`, or 5-field `cron`) with configurable **Wake Catch-Up** windows, safety-gated tool/MCP execution, and delivery via drawer notification and/or voice readout.
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-schedules.png" alt="MIKO Dashboard - Proactive Local Schedules" width="820" />
+</p>
+
+#### Permissions & Safety + Custom OK/Cancel Popup (`Trust & Control -> Permissions & Safety`)
+Control every built-in and MCP tool with plain-English action labels and risk color-coding (**Bright Green** = Safe / Read-Only, **Amber** = App Control, **Red** = Critical / System-Changing):
+* **4 Global Approval Modes**: **Smart (`smart`)**, **Ask Always (`ask_always`)**, **Autonomous (`autonomous`)**, and **Lockdown (`block_all`)**.
+* **5-Layer Cross-Tool Guardrails**: Blocking sensitive actions (`open_app_or_url`, `write_file`, `press_hotkey`) enforces across indirect tools too, alongside **Allowed Folder Scope** whitelisting, `Esc` / top-left corner `(0..=2, 0..=2)` global panic stop, and SQLite `audit_log`.
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-permissions.png" alt="MIKO Dashboard - Permissions & Safety" width="820" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/permission-dialog.png" alt="MIKO Custom Ask Permission Popup" width="520" />
+</p>
+
+#### Learning & Guardrails + Brain, Voice & UI
+* **Self-Learning & 4-Layer Conversational Guardrails**: Toggle `Balanced`, `Strict`, or `Minimal` profiles, add custom rules, inspect auto-reflected behavioral lessons, and teach MIKO via 👍/👎 drawer feedback.
+* **Brain, Voice & UI**: Configure AI provider presets + live model picker, **Tavily / Brave / Serper** optional search API key (enhancing the 4-tier DuckDuckGo + Google News RSS + Wikipedia cutoff-proof search cascade), neural voice & calibration, wake phrases, notch Y-offset, Dark/Light theme, and signed in-app auto-updates.
+
+### 5. MIKO Hands (Desktop Automation & Cutoff-Proof Web Research)
+* **Cutoff-Proof Multi-Engine Web Research (`search_web`, `fetch_webpage`)**: Cascades DuckDuckGo HTML `GET`, dated Google News RSS, Wikipedia Search API, and optional Tavily/Brave/Serper API keys (`deep: true` fetches top direct pages in parallel) so MIKO always checks live sources for 2025+ products, news, and specs.
+* **Offline Windows WinRT OCR & 2-Stage Vision Grounding (`click_text`, `find_text_on_screen`, `locate_on_screen`)**: Click visible labeled UI items accurately via Windows OCR or refine unlabeled icons via 1:1 crop vision grounding, verified with UIA `FromPoint` hit-testing and 250ms post-click frame diffs.
+* **Continue-In-App Tier 1 & Searchable UIA Tier 2 (`hands.rs`)**: `play_music` (`youtube`, `youtube_music`, `spotify` — reuses active tab or PWA in-place), `word_write_draft` (Word COM `append: true`), browser tab helpers, Warm Persistent Per-Monitor-V2 DPI-aware UIA (`ui_inspect`, `ui_click`), and 25s killable PowerShell (`taskkill /F /T`).
 
 ---
 
@@ -100,30 +124,40 @@ Extend MIKO with the **Model Context Protocol (MCP)** over both **`stdio`** and 
 
 ```text
 miko-rust/
-├── bundled_skills/          # Starter playbooks bundled with the installer
-├── docs/screenshots/        # Documentation screenshots
+├── bundled_skills/          # Starter SKILL.md playbooks bundled with the installer
+├── docs/screenshots/        # 9 verified v1.4.4 UI & dashboard screenshots
+├── scripts/
+│   ├── bump-version.ps1            # SemVer bumper across package.json, Cargo.toml, tauri.conf.json, CHANGELOG.md
+│   └── publish-update-manifest.ps1 # Installer copy + Minisign updates/latest.json generator
 ├── src-tauri/
 │   └── src/
-│       ├── lib.rs           # Tauri v2 app setup, state, global shortcuts, IPC commands
-│       ├── config.rs        # Backward-compatible config, PermissionsConfig, McpServerConfig
-│       ├── hands.rs         # 3-tier Windows desktop automation (media, Word, browser tabs, UIA, Win32 input)
-│       ├── llm.rs           # Multi-provider LLM client (Gemini, OpenAI, Anthropic, OpenRouter, Ollama)
-│       ├── mcp.rs           # Native Rust MCP client (stdio + HTTP JSON-RPC 2.0)
-│       ├── memory.rs        # SQLite conversation history, pinned facts & audit_log
+│       ├── main.rs          # Application entrypoint
+│       ├── lib.rs           # Tauri v2 setup, tray, global shortcuts, IPC commands, task guard & window sizing
+│       ├── config.rs        # Backward-compatible config (LLM, Voice, UI/drawer size, Permissions, MCP, Search)
+│       ├── guardrails.rs    # 4-layer safety rules, secret redaction, injection wrapping & truthfulness checks
+│       ├── hands.rs         # 3-tier Windows automation (Warm UIA, WinRT OCR, media, Word COM, Win32 input)
+│       ├── learning.rs      # Self-learning reflection engine & approval-gated auto-skill drafting
+│       ├── llm.rs           # Multi-provider SSE LLM client, live model picker, 503/429 retry backoff & schema sanitizer
+│       ├── mcp.rs           # Native Rust MCP Hub client (stdio + Streamable HTTP/SSE JSON-RPC 2.0)
+│       ├── memory.rs        # SQLite FTS5 store (messages, facts, session_summaries, lessons, token_usage, jobs, audit_log)
+│       ├── scheduler.rs     # Proactive local cron/interval/daily scheduler & wake catch-up evaluator
 │       ├── skills.rs        # Skill discovery, custom_skills/ CRUD & disable filtering
-│       ├── tools.rs         # Built-in PC tools, MCP routing, session context & 3-tier permission gate
-│       └── voice.rs         # WASAPI mic capture (cpal), Edge Neural TTS & rodio playback
+│       ├── tools.rs         # Built-in PC tools, cutoff-proof search cascade, 2-stage vision grounding & permissions
+│       └── voice.rs         # Persistent zero-gap WASAPI mic capture, phonetic wake matching & 3-tier TTS
 └── ui/
-    ├── index.html / app.js / styles.css             # Floating notch pill, drawer & setup wizard
-    ├── dashboard.html / dashboard.js / dashboard.css # 6-tab Nordic Slate & Sage Dashboard
-    └── permission.html / permission.js / permission.css # Custom Ask Permission OK/Cancel popup
+    ├── index.html / app.js / styles.css             # Floating pill, resizable drawer, Setup Wizard & quick settings
+    ├── dashboard.html / dashboard.js / dashboard.css # 9-tab Nordic Slate & Sage Control Center
+    ├── connectors-catalog.js / connector-icons.js   # 111 MCP connector definitions + 76 offline SVG brand logos
+    ├── permission.html / permission.js / permission.css # Custom Ask Permission OK/Cancel popup
+    └── thinking.html / thinking.js / thinking.css   # Magnetically docked Live Thinking Trace panel
 ```
 
 ### Persistent User Data
-All user configuration, granted tool permissions, MCP configs, SQLite memory, audit logs, and custom skills are stored in `%USERPROFILE%\.miko-rust\` and preserved across app updates:
-* `config.json` — LLM, Voice, UI, Permissions, and MCP server settings
-* `miko_memory.db` — SQLite database (`messages`, `facts`, `audit_log`)
-* `custom_skills/` — User-created or uploaded `.md` skill files
+All user settings, permissions, MCP configs, SQLite memory, analytics, logs, and custom skills are stored in `%USERPROFILE%\.miko-rust\` and preserved across updates:
+* `config.json` — LLM, Voice, UI (`drawer_width`, `drawer_height`, `notch_y_offset`, `theme_mode`), Permissions, Guardrails, Learning, Search, and MCP servers
+* `miko_memory.db` — SQLite + FTS5 database (`messages`, `facts`, `session_summaries`, `audit_log`, `lessons`, `token_usage`, `scheduled_jobs`, `skill_drafts`)
+* `custom_skills/` — User-created, uploaded, or approved auto-drafted `.md` skill playbooks
+* `voice_debug.log` & `last_click_debug.jpg` — Capped local voice TTS diagnostics and post-click vision crosshair snapshot
 
 ---
 
@@ -143,15 +177,15 @@ npm install
 # 2. Run in development mode
 npm run dev
 
-# 3. Run Rust unit tests
-cargo test --manifest-path src-tauri\Cargo.toml --release
+# 3. Run Rust unit tests (46 passed; 0 failed)
+cargo test --manifest-path src-tauri\Cargo.toml --offline --release
 
-# 4. Build standalone Windows NSIS installer
-npm run build
+# 4. Build standalone signed Windows NSIS installer
+npx tauri build -- --offline
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.4.3_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.4.4_x64-setup.exe`
 
 ---
 
@@ -173,18 +207,8 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.4.3`)
+## Versioning & Signed Auto-Updates (`v1.4.4`)
 
-- **What's New in `v1.4.3`**: Live API-key-powered Model Picker dropdown (`list_provider_models` for Gemini, OpenAI, Anthropic, OpenRouter, Ollama, and Custom endpoints) across Setup Wizard, Quick Settings, and Dashboard Settings (filtering out non-chat/TTS/image/embedding models so invalid model-name errors never happen), plus a hard 15-second timeout with latency readout on **Test Connection**.
-- **Previously in `v1.4.2`**: Persistent zero-gap WASAPI microphone capture (`VoiceEngine::start_mic_capture`), fast `50ms` wake endpointing (`listen_wake_utterance`) immune to initial-speech floor distortion, expanded phonetic + Levenshtein fuzzy wake matching (`hemic`, `hey mico`, `hey neeko`, `ok myko`), instant two-tone rising wake chime (`587 Hz -> 880 Hz`), conversation idle auto-timeout (`~18s`), and a live startup readiness countdown badge (`Starting 3s -> Warming mic -> Ready`) on the notch pill.
-- **Previously in `v1.4.1`**: Cutoff-proof multi-engine open-web research (`search_web` cascading DuckDuckGo GET + dated Google News RSS + Wikipedia API + optional Tavily/Brave/Serper API keys with `deep: true` top-URL page fetching and explicit rate-limit reporting), live local date/time & voice I/O awareness in dynamic context, and 3-tier resilient TTS playback (Microsoft Edge Neural -> WinRT `SpeechSynthesizer` -> offline Windows SAPI `System.Speech` fallback + `%USERPROFILE%\.miko-rust\voice_debug.log` diagnostics).
-- **Previously in `v1.4.0`**: Token Usage & Cost Analytics Dashboard (Daily/Weekly/Monthly/All presets, custom date range, Provider/Model filters, pure-SVG stacked bar chart, By-Model/By-Source breakdowns, and RFC-4180 CSV download), Prompt-Cache Prefix Split + SQLite FTS5 Session Search (`messages_fts`/`facts_fts`, BM25 ranking) + Rolling History & Tool Auto-Compaction, Proactive Local Scheduler (`interval`/`daily`/`weekdays`/`weekly`/`once`/`cron` + wake catch-up + MCP execution + voice/drawer delivery), Approval-Gated Auto-Skill Drafting (`>= 4`-step clean workflows queued in `Skills & Playbooks`), and a reorganized 4-group Dashboard sidebar with SVG icons and clickable Overview shortcuts.
-- **Previously in `v1.3.1`**: Native offline Windows WinRT OCR clicking (`click_text`, `find_text_on_screen`) with exact/substring/spaceless/truncated matching, calibrated 2-stage `0..1000` vision grounding (`locate_on_screen` with 1:1 high-res zoom crop), pre-click UIA `FromPoint` hit-testing + 250ms post-click frame-diff verification & crosshair debug snapshot, Per-Monitor-V2 DPI-aware Electron UIA (`TreeItem`, `DataItem`, `Document`, `Text`, `Custom`), and hover-settle mouse clicks.
-- **Previously in `v1.3.0`**: Warm Persistent UIA Worker, in-process `fetch_webpage`, parallel read-only tool execution (`tokio::task::JoinSet`), SSE token streaming + live Bento Drawer bubble, 5-layer cross-tool permission guardrails & live Dashboard sync, and 111-connector MCP Hub (all 99 Hermes connectors + 11 Local/Desktop essentials + dedicated Gmail, 76 offline SVG brand logos, Streamable HTTP/SSE + custom headers, Paste JSON import, and Gemini schema sanitization).
-- **Previously in `v1.2.0`**: Self-Learning Reflection Engine, 4-Layer Conversational Guardrails (`Balanced` / `Strict` / `Minimal`), Right-Side Live Thinking Panel (`Ctrl+Shift+T`), Verified Window Focus Safety, and Instant Task Stop (`stop_task`, mid-task voice/text `"stop"`, 25s PowerShell timeout, and `LoopBreaker`).
-
-- **Bento Companion Drawer & Custom Permission Popups**: Polished rounded drawer with SVG icon controls, plain-English action names, and risk color-coded permission popups.
-- **Signed Auto-Updater (`tauri-plugin-updater`)**: Checks `https://miko-assistant.pages.dev/updates/latest.json` on startup (and on demand in the Dashboard or Drawer) using Minisign signature verification before installing updates in passive mode.
-- **Release Scripts**:
-  - `scripts\bump-version.ps1 -Version X.Y.Z` — bumps SemVer across `package.json`, `Cargo.toml`, `tauri.conf.json`, and `CHANGELOG.md`.
-  - `scripts\publish-update-manifest.ps1 -Version X.Y.Z` — copies the signed NSIS installer and writes `updates/latest.json` for Cloudflare Pages deployment.
+- **Latest (`v1.4.4`)**: Gemini 503/429 exponential backoff retry & fail-fast human-readable error formatting, `gemini-3.5-flash-lite` default + ranked Model Picker (`legacy` tag on deprecated 2.5 models), consecutive same-role turn coalescing, endless-thinking loop fixes (`TaskRunningGuard` guaranteed `idle` emit, isolated voice stop-watcher, bounded 24s/25s stream timeouts, capped Gemini 3.x thinking budgets), and drag-resizable Bento Drawer (bottom/side edges + corners with double-click reset & persisted size + Thinking panel height sync).
+- **Previously (`v1.4.0` – `v1.4.3`)**: Live API-key Model Picker + 15s connection test timeout (`v1.4.3`); persistent zero-gap WASAPI mic capture, 50ms wake endpointing, rising wake chime, and readiness countdown badge (`v1.4.2`); 4-tier cutoff-proof web research, temporal grounding, and 3-tier resilient TTS (`v1.4.1`); Token Usage & Cost Analytics Dashboard, FTS5 memory search & compaction, Proactive Local Scheduler, Approval-Gated Auto-Skill Drafting, and 4-group Dashboard sidebar (`v1.4.0`). See [CHANGELOG.md](CHANGELOG.md) for the complete history.
+- **Signed Auto-Updater (`tauri-plugin-updater`)**: Checks `https://miko-assistant.pages.dev/updates/latest.json` on startup and on demand via Minisign signature verification before installing updates cleanly in passive mode.

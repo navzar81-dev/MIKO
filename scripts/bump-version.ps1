@@ -22,7 +22,7 @@ function Update-FileRegex {
         [string]$Replacement
     )
     $raw = [System.IO.File]::ReadAllText($Path)
-    $updated = [regex]::Replace($raw, $Pattern, $Replacement, 1)
+    $updated = ([regex]$Pattern).Replace($raw, $Replacement, 1)
     if ($updated -eq $raw) {
         throw "Pattern '$Pattern' did not match in $Path"
     }
@@ -51,7 +51,7 @@ if (Test-Path $changelogPath) {
     if ($changelog -notmatch [regex]::Escape("## [$Version]")) {
         $today = (Get-Date).ToString("yyyy-MM-dd")
         $entry = "## [$Version] - $today`r`n`r`n### Added`r`n- TBD`r`n`r`n"
-        $updatedChangelog = [regex]::Replace($changelog, '(?m)^## \[', "$entry## [", 1)
+        $updatedChangelog = ([regex]'(?m)^## \[').Replace($changelog, "$entry## [", 1)
         if ($updatedChangelog -ne $changelog) {
             [System.IO.File]::WriteAllText($changelogPath, $updatedChangelog, $Utf8NoBom)
             Write-Host "Inserted section [$Version] in CHANGELOG.md"
