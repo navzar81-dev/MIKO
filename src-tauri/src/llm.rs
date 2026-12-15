@@ -857,6 +857,78 @@ async fn execute_tool_batch(
     Ok(wrapped_results)
 }
 
+pub fn can_short_circuit_action_turn(
+    user_prompt: &str,
+    results: &[(String, String, String)],
+    had_tool_error: bool,
+    had_user_denial: bool,
+) -> bool {
+    if had_tool_error || had_user_denial || results.is_empty() {
+        return false;
+    }
+    let is_direct_action = |name: &str| {
+        matches!(
+            name,
+            "click_text"
+                | "ui_click"
+                | "mouse_click"
+                | "mouse_scroll"
+                | "press_hotkey"
+                | "type_text"
+                | "switch_browser_tab"
+                | "close_browser_tab"
+                | "focus_window"
+                | "media_control"
+                | "play_music"
+                | "open_app_or_url"
+        )
+    };
+    for (_id, name, wrapped) in results {
+        if !is_direct_action(name) {
+            return false;
+        }
+        let lower_res = wrapped.to_ascii_lowercase();
+        if lower_res.contains("warning:")
+            || lower_res.contains("multiple ")
+            || lower_res.contains("not found")
+            || lower_res.contains("no ocr")
+            || lower_res.contains("no browser tab")
+            || lower_res.contains("error")
+            || lower_res.contains("failed")
+            || lower_res.contains("[permission_blocked]")
+        {
+            return false;
+        }
+    }
+    let lp = format!(" {} ", user_prompt.trim().to_ascii_lowercase());
+    let multi_or_question = [
+        "?",
+        " and ",
+        " then ",
+        " after ",
+        " also ",
+        "tell me",
+        " what ",
+        " why ",
+        " how ",
+        " who ",
+        " when ",
+        " where ",
+        "summarize",
+        "explain",
+        "compare",
+        " read ",
+        " check ",
+        " list ",
+        " find ",
+        " search ",
+    ];
+    if multi_or_question.iter().any(|k| lp.contains(k)) {
+        return false;
+    }
+    true
+}
+
 pub async fn run_agent_turn(
     cfg: &LLMConfig,
     guardrails_cfg: &GuardrailsConfig,
@@ -871,6 +943,12 @@ pub async fn run_agent_turn(
     mut on_status: StatusCb<'_>,
 ) -> Result<AgentTurnResult, String> {
     let started = std::time::Instant::now();
+    let latest_user_prompt = history
+        .iter()
+        .rev()
+        .find(|(r, _)| r == "user")
+        .map(|(_, c)| c.as_str())
+        .unwrap_or("");
     let effective_history = attach_dynamic_context_to_history(history, dynamic_context);
     let mut res = match cfg.provider.as_str() {
         "gemini" => {
@@ -879,6 +957,7 @@ pub async fn run_agent_turn(
                 guardrails_cfg,
                 perms,
                 system_prompt,
+                latest_user_prompt,
                 &effective_history,
                 tools_schema,
                 thinking_open,
@@ -894,6 +973,7 @@ pub async fn run_agent_turn(
                 guardrails_cfg,
                 perms,
                 system_prompt,
+                latest_user_prompt,
                 &effective_history,
                 tools_schema,
                 abort_actions,
@@ -908,6 +988,7 @@ pub async fn run_agent_turn(
                 guardrails_cfg,
                 perms,
                 system_prompt,
+                latest_user_prompt,
                 &effective_history,
                 tools_schema,
                 thinking_open,
@@ -927,6 +1008,7 @@ async fn run_openai_compat(
     guardrails_cfg: &GuardrailsConfig,
     perms: &PermissionsConfig,
     system_prompt: &str,
+    latest_user_prompt: &str,
     history: &[(String, String)],
     tools_schema: &[Value],
     thinking_open: bool,
@@ -1302,6 +1384,22 @@ async fn run_openai_compat(
         };
 
         total_tool_steps += results.len();
+        if can_short_circuit_action_turn(latest_user_prompt, &results, had_tool_error, had_user_denial) {
+            return Ok(AgentTurnResult {
+                reply: "Done.".to_string(),
+                had_tool_error,
+                had_user_denial,
+                hit_max_steps: false,
+                tool_events,
+                failed_tools,
+                had_native_thinking,
+                elapsed_ms: 0,
+                prompt_tokens: ret_p,
+                output_tokens: ret_o,
+                thoughts_tokens: ret_t,
+                tool_steps: total_tool_steps,
+            });
+        }
         for (id, _name, wrapped) in results {
             messages.push(json!({
                 "role": "tool",
@@ -1508,6 +1606,7 @@ async fn run_gemini(
     guardrails_cfg: &GuardrailsConfig,
     perms: &PermissionsConfig,
     system_prompt: &str,
+    latest_user_prompt: &str,
     history: &[(String, String)],
     tools_schema: &[Value],
     thinking_open: bool,
@@ -2045,6 +2144,22 @@ async fn run_gemini(
         };
 
         total_tool_steps += results.len();
+        if can_short_circuit_action_turn(latest_user_prompt, &results, had_tool_error, had_user_denial) {
+            return Ok(AgentTurnResult {
+                reply: "Done.".to_string(),
+                had_tool_error,
+                had_user_denial,
+                hit_max_steps: false,
+                tool_events,
+                failed_tools,
+                had_native_thinking,
+                elapsed_ms: 0,
+                prompt_tokens: ret_p,
+                output_tokens: ret_o,
+                thoughts_tokens: ret_t,
+                tool_steps: total_tool_steps,
+            });
+        }
         let resp_parts: Vec<Value> = results
             .into_iter()
             .map(|(_id, name, wrapped)| {
@@ -2079,6 +2194,7 @@ async fn run_anthropic(
     guardrails_cfg: &GuardrailsConfig,
     perms: &PermissionsConfig,
     system_prompt: &str,
+    latest_user_prompt: &str,
     history: &[(String, String)],
     tools_schema: &[Value],
     abort_actions: Arc<AtomicBool>,
@@ -2419,6 +2535,22 @@ async fn run_anthropic(
         };
 
         total_tool_steps += results.len();
+        if can_short_circuit_action_turn(latest_user_prompt, &results, had_tool_error, had_user_denial) {
+            return Ok(AgentTurnResult {
+                reply: "Done.".to_string(),
+                had_tool_error,
+                had_user_denial,
+                hit_max_steps: false,
+                tool_events,
+                failed_tools,
+                had_native_thinking,
+                elapsed_ms: 0,
+                prompt_tokens: ret_p,
+                output_tokens: ret_o,
+                thoughts_tokens: None,
+                tool_steps: total_tool_steps,
+            });
+        }
         let ant_results: Vec<Value> = results
             .into_iter()
             .map(|(id, _name, wrapped)| {

@@ -71,7 +71,7 @@ impl SkillRegistry {
     }
 
     pub fn catalog(&self, max_items: usize, disabled: &[String]) -> String {
-        let active: Vec<&SkillInfo> = self
+        let mut active: Vec<&SkillInfo> = self
             .skills
             .values()
             .filter(|s| !disabled.contains(&s.name))
@@ -79,11 +79,19 @@ impl SkillRegistry {
         if active.is_empty() {
             return "No active skills indexed.".to_string();
         }
+        let rank = |src: &str| -> u8 {
+            match src {
+                "bundled" => 0,
+                "custom" => 1,
+                _ => 2,
+            }
+        };
+        active.sort_by(|a, b| rank(&a.source).cmp(&rank(&b.source)).then_with(|| a.name.cmp(&b.name)));
         let mut lines: Vec<String> = active
             .iter()
             .take(max_items)
             .map(|s| {
-                let d: String = s.description.chars().take(120).collect();
+                let d: String = s.description.chars().take(85).collect();
                 format!("- {}: {}", s.name, d)
             })
             .collect();

@@ -5,6 +5,14 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.5] - 2026-12-15
+
+### Added
+- **Zero-LLM Real-Time Desktop Action Fast-Path (`lib.rs`)**: Routes direct desktop commands (`pause`/`resume`/`next`/`prev`/`volume up`/`down`/`mute`, `scroll up`/`down`, `next`/`previous`/`new`/`close tab`, `click on <X> tab` / `switch to <X> tab`, `click`/`double click`/`right click <X>`, `focus <app>`, and common hotkeys like `copy`/`paste`/`undo`/`redo`/`save`/`refresh`) directly to Windows Hands tools with **0 LLM tokens** and sub-second execution. Enforces full Dashboard **Permissions & Safety** (`allow`/`ask`/`block`/Lockdown) and SQLite `audit_log` on every call, stops cleanly on permission denial without LLM fallback, and falls through seamlessly to the AI planner if a target isn't matched on screen.
+- **Pre-Cached Neural `"Done."` Voice Ack & Concise Action Replies (`voice.rs`, `lib.rs`)**: Pre-warms and caches neural Edge TTS audio for `"Done."` (`ACK_AUDIO_CACHE`) at startup and on voice/language changes so action confirmations play in `<15ms` without a fresh TTS WebSocket round-trip, and enforces crisp 1–3 word action replies across the prompt.
+- **LLM Single-Action Short-Circuit (`llm.rs`)**: Skips the redundant second LLM confirmation call (`can_short_circuit_action_turn`) after clean single direct-action tool batches across Gemini, OpenAI-compatible, and Anthropic providers, returning `"Done."` immediately while never short-circuiting on errors, denials, verification warnings, or compound/question prompts.
+- **End-to-End Desktop Action Latency Cuts (`hands.rs`, `voice.rs`, `skills.rs`, `lib.rs`)**: Pre-warms the Windows UIA/WinRT OCR worker at boot (`hands::prewarm_worker()`), switches WinRT OCR image encoding to fast lossless PNG (`CompressionType::Fast`, `FilterType::NoFilter`), offloads click debug snapshots to a detached background thread, tightens click and post-click verification sleeps (`250ms` -> `110ms`), reuses a persistent STT HTTP client, tightens conversation endpointing (`550ms` -> `350ms`), and prioritizes `bundled` -> `custom` -> top 20 skills in `SkillRegistry::catalog`.
+
 ## [1.4.4] - 2026-12-08
 
 ### Fixed & Added

@@ -1,12 +1,12 @@
 use crate::config::VoiceConfig;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 fn log_voice_diag(msg: &str) {
@@ -179,6 +179,85 @@ pub fn escape_ssml(text: &str) -> String {
 }
 
 static VOICES_CACHE: Mutex<Option<Vec<msedge_tts::voice::Voice>>> = Mutex::new(None);
+static ACK_AUDIO_CACHE: OnceLock<Mutex<HashMap<(String, String), Vec<u8>>>> = OnceLock::new();
+
+fn ack_cache() -> &'static Mutex<HashMap<(String, String), Vec<u8>>> {
+    ACK_AUDIO_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn stt_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(8))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+fn synthesize_edge_bytes(
+    text: &str,
+    voice_short_name: &str,
+    stop_flag: Option<&AtomicBool>,
+) -> Option<Vec<u8>> {
+    use msedge_tts::{tts::client::connect, tts::SpeechConfig};
+
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let fallback_full_name = if let Some((locale, short)) = voice_short_name.rsplit_once('-') {
+        format!("Microsoft Server Speech Text to Speech Voice ({}, {})", locale, short)
+    } else {
+        voice_short_name.to_string()
+    };
+    let default_speech_cfg = || SpeechConfig {
+        voice_name: fallback_full_name.clone(),
+        audio_format: "audio-24khz-48kbitrate-mono-mp3".to_string(),
+        pitch: 6,
+        rate: 8,
+        volume: 0,
+    };
+
+    let config = cached_voices_list()
+        .and_then(|voices| {
+            voices
+                .iter()
+                .find(|v| v.short_name.as_deref() == Some(voice_short_name) || v.name.contains(voice_short_name))
+                .map(|voice| {
+                    let mut c = SpeechConfig::from(voice);
+                    c.rate = 8;
+                    c.pitch = 6;
+                    c
+                })
+        })
+        .unwrap_or_else(default_speech_cfg);
+
+    let ssml_text = escape_ssml(text);
+    for attempt in 0..2 {
+        if let Some(flag) = stop_flag {
+            if flag.load(Ordering::SeqCst) || crate::hands::is_escape_pressed() {
+                flag.store(true, Ordering::SeqCst);
+                return None;
+            }
+        }
+        match connect() {
+            Ok(mut client) => match client.synthesize(&ssml_text, &config) {
+                Ok(audio) if !audio.audio_bytes.is_empty() => {
+                    return Some(audio.audio_bytes);
+                }
+                Ok(_) => {
+                    log_voice_diag(&format!("Edge TTS attempt {} returned 0 audio bytes", attempt + 1));
+                }
+                Err(e) => {
+                    log_voice_diag(&format!("Edge TTS synthesize attempt {} failed: {}", attempt + 1, e));
+                }
+            },
+            Err(e) => {
+                log_voice_diag(&format!("Edge TTS connect attempt {} failed: {}", attempt + 1, e));
+            }
+        }
+    }
+    None
+}
 
 fn cached_voices_list() -> Option<Vec<msedge_tts::voice::Voice>> {
     if let Ok(guard) = VOICES_CACHE.lock() {
@@ -368,6 +447,26 @@ impl VoiceEngine {
             });
     }
 
+    pub fn prewarm_ack_cache(&self, tts_voice: &str, language: &str) {
+        let voice = pick_tts_voice("Done.", tts_voice, language);
+        let key = (voice.clone(), "done.".to_string());
+        if let Ok(guard) = ack_cache().lock() {
+            if guard.contains_key(&key) {
+                return;
+            }
+        }
+        let _ = std::thread::Builder::new()
+            .name("miko-tts-prewarm".to_string())
+            .spawn(move || {
+                if let Some(bytes) = synthesize_edge_bytes("Done.", &voice, None) {
+                    if let Ok(mut guard) = ack_cache().lock() {
+                        guard.insert(key, bytes);
+                    }
+                    log_voice_diag(&format!("Pre-cached neural 'Done.' clip for {}.", voice));
+                }
+            });
+    }
+
     pub fn stop_speaking(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
     }
@@ -505,64 +604,34 @@ impl VoiceEngine {
     }
 
     fn play_edge_tts(&self, text: &str, voice_short_name: &str) -> bool {
-        use msedge_tts::{tts::client::connect, tts::SpeechConfig};
+        let is_short_ack = text.len() <= 36;
+        let cache_key = (voice_short_name.to_string(), text.trim().to_ascii_lowercase());
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let fallback_full_name = if let Some((locale, short)) = voice_short_name.rsplit_once('-') {
-            format!("Microsoft Server Speech Text to Speech Voice ({}, {})", locale, short)
+        let cached_bytes = if is_short_ack {
+            ack_cache().lock().ok().and_then(|g| g.get(&cache_key).cloned())
         } else {
-            voice_short_name.to_string()
+            None
         };
-        let default_speech_cfg = || SpeechConfig {
-            voice_name: fallback_full_name.clone(),
-            audio_format: "audio-24khz-48kbitrate-mono-mp3".to_string(),
-            pitch: 6,
-            rate: 8,
-            volume: 0,
-        };
+        let from_cache = cached_bytes.is_some();
 
-        let config = cached_voices_list()
-            .and_then(|voices| {
-                voices
-                    .iter()
-                    .find(|v| v.short_name.as_deref() == Some(voice_short_name) || v.name.contains(voice_short_name))
-                    .map(|voice| {
-                        let mut c = SpeechConfig::from(voice);
-                        c.rate = 8;
-                        c.pitch = 6;
-                        c
-                    })
-            })
-            .unwrap_or_else(default_speech_cfg);
-
-        let ssml_text = escape_ssml(text);
-        let mut synth_audio = None;
-        for attempt in 0..2 {
-            if self.stop_flag.load(Ordering::SeqCst) || crate::hands::is_escape_pressed() {
-                self.stop_flag.store(true, Ordering::SeqCst);
-                return false;
-            }
-            match connect() {
-                Ok(mut client) => match client.synthesize(&ssml_text, &config) {
-                    Ok(audio) if !audio.audio_bytes.is_empty() => {
-                        synth_audio = Some(audio);
-                        break;
+        let audio_bytes = match cached_bytes {
+            Some(bytes) => bytes,
+            None => match synthesize_edge_bytes(text, voice_short_name, Some(&self.stop_flag)) {
+                Some(bytes) => {
+                    if is_short_ack {
+                        if let Ok(mut guard) = ack_cache().lock() {
+                            if guard.len() >= 24 {
+                                guard.retain(|(_, k), _| k == "done.");
+                            }
+                            guard.insert(cache_key, bytes.clone());
+                        }
                     }
-                    Ok(_) => {
-                        log_voice_diag(&format!("Edge TTS attempt {} returned 0 audio bytes", attempt + 1));
-                    }
-                    Err(e) => {
-                        log_voice_diag(&format!("Edge TTS synthesize attempt {} failed: {}", attempt + 1, e));
-                    }
-                },
-                Err(e) => {
-                    log_voice_diag(&format!("Edge TTS connect attempt {} failed: {}", attempt + 1, e));
+                    bytes
                 }
-            }
-        }
-        let Some(audio) = synth_audio else {
-            return false;
+                None => return false,
+            },
         };
+
         let (_stream, handle) = match rodio::OutputStream::try_default() {
             Ok(out) => out,
             Err(e) => {
@@ -577,7 +646,7 @@ impl VoiceEngine {
                 return false;
             }
         };
-        let decoder = match rodio::Decoder::new(std::io::Cursor::new(audio.audio_bytes)) {
+        let decoder = match rodio::Decoder::new(std::io::Cursor::new(audio_bytes)) {
             Ok(d) => d,
             Err(e) => {
                 log_voice_diag(&format!("rodio Decoder::new failed: {}", e));
@@ -591,9 +660,13 @@ impl VoiceEngine {
                 sink.stop();
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(40));
         }
-        log_voice_diag("TTS tier1 (Edge) succeeded.");
+        if from_cache {
+            log_voice_diag("TTS tier1 (Edge cached ack) succeeded.");
+        } else {
+            log_voice_diag("TTS tier1 (Edge) succeeded.");
+        }
         true
     }
 
@@ -659,7 +732,7 @@ impl VoiceEngine {
             42.0
         };
         let max_voiced_samples = if wake_mode { 16_000 * 3 + 3200 } else { 16_000 * 8 };
-        let silent_limit = if wake_mode { 5 } else { 11 }; // 250ms for wake, 550ms for conversation
+        let silent_limit = if wake_mode { 5 } else { 7 }; // 250ms for wake, 350ms for conversation
         let start = Instant::now();
 
         while start.elapsed() < Duration::from_secs(max_wait_secs) {
@@ -811,10 +884,7 @@ pub async fn transcribe_pcm_16k(samples: &[i16], lang: &str, llm: &crate::config
         "https://www.google.com/speech-api/v2/recognize?client=chromium&lang={}&key=AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw&pFilter=0",
         stt_lang
     );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = stt_http_client();
     if let Ok(resp) = client
         .post(&g_url)
         .header("Content-Type", "audio/l16; rate=16000")

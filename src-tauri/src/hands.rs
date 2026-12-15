@@ -465,27 +465,27 @@ fn mouse_click_raw(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -
 
     // Move cursor first and let Electron/Chromium/native UI hover hit-testing settle before clicking.
     send_inputs(&[mouse_input(nx, ny, 0, move_flags)])?;
-    std::thread::sleep(Duration::from_millis(30));
+    std::thread::sleep(Duration::from_millis(15));
 
     let btn = button.trim().to_ascii_lowercase();
     match btn.as_str() {
         "right" => {
             send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_RIGHTDOWN)])?;
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(12));
             send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_RIGHTUP)])?;
         }
         "double" => {
             send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTDOWN)])?;
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(12));
             send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP)])?;
-            std::thread::sleep(Duration::from_millis(45));
+            std::thread::sleep(Duration::from_millis(35));
             send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTDOWN)])?;
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(12));
             send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP)])?;
         }
         _ => {
             send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTDOWN)])?;
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(12));
             send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP)])?;
         }
     }
@@ -536,14 +536,21 @@ fn mouse_click_with_context(
     };
 
     if let Some((rgb, mx, my, _, _)) = before_ref {
-        save_click_debug_snapshot(rgb, phys_x, phys_y, *mx, *my);
+        let rgb_bg = rgb.clone();
+        let bg_mx = *mx;
+        let bg_my = *my;
+        let _ = std::thread::Builder::new()
+            .name("miko-click-debug".to_string())
+            .spawn(move || {
+                save_click_debug_snapshot(&rgb_bg, phys_x, phys_y, bg_mx, bg_my);
+            });
     }
     let before_thumb = before_ref.map(|(rgb, _, _, _, _)| downsampled_luma_thumb(rgb));
     let hit = hit_test_point(phys_x, phys_y);
 
     mouse_click_raw(x, y, button, screen_w, screen_h)?;
 
-    std::thread::sleep(Duration::from_millis(250));
+    std::thread::sleep(Duration::from_millis(110));
     let diff_pct = if let Some(ref b_thumb) = before_thumb {
         capture_primary_rgb()
             .ok()
@@ -1074,6 +1081,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         if ($null -ne $bitmap) { try { $bitmap.Dispose() } catch {} }
         if ($null -ne $stream) { try { $stream.Dispose() } catch {} }
       }
+    } elseif ($op -eq 'warmup') {
+      $null = Mkp-GetOcrEngine
+      $resp.ok = $true
+      $resp.out = 'ready'
     }
   } catch {
     $resp.ok = $false
@@ -1165,6 +1176,15 @@ fn run_warm_uia(req: Value) -> Result<String, String> {
         }
     }
     res
+}
+
+/// Spawns and warms the persistent UIA + WinRT OCR PowerShell worker in a background thread at app startup.
+pub fn prewarm_worker() {
+    let _ = std::thread::Builder::new()
+        .name("miko-uia-prewarm".to_string())
+        .spawn(|| {
+            let _ = run_warm_uia(json!({"op": "warmup"}));
+        });
 }
 
 /// Lists open tabs across running desktop browsers using Windows UI Automation.
@@ -1624,8 +1644,23 @@ pub fn ocr_screen_lines_from_image(
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = std::env::temp_dir().join(format!("miko_ocr_{}.png", stamp));
-    img.save_with_format(&tmp, image::ImageFormat::Png)
-        .map_err(|e| format!("Failed to save OCR temp image: {}", e))?;
+    {
+        let file = fs::File::create(&tmp).map_err(|e| format!("Failed to create OCR temp image: {}", e))?;
+        let writer = std::io::BufWriter::new(file);
+        let encoder = image::codecs::png::PngEncoder::new_with_quality(
+            writer,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::NoFilter,
+        );
+        image::ImageEncoder::write_image(
+            encoder,
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| format!("Failed to encode OCR temp image: {}", e))?;
+    }
     let tmp_str = tmp.to_string_lossy().to_string();
     let res = run_warm_uia(json!({
         "op": "ocr_file",

@@ -148,7 +148,7 @@ fn build_prompt_layers(
     let (skills_count, catalog) = state
         .skills
         .lock()
-        .map(|s| (s.skills.len(), s.catalog(80, &cfg.disabled_skills)))
+        .map(|s| (s.skills.len(), s.catalog(20, &cfg.disabled_skills)))
         .unwrap_or((0, String::new()));
 
     let lang = if cfg.voice.language.is_empty() {
@@ -230,7 +230,7 @@ fn build_prompt_layers(
     );
 
     let static_sys = format!(
-        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Live Research & Post-Cutoff Rule (CRITICAL)\n- **Your training knowledge is older than Today's Date** (see `Current Local Date, Time & Environment` below). For any question about products, smartphones, hardware, software versions, pricing, news, laws, or events from 2025 onward — or whenever uncertain — ALWAYS call `search_web(query, deep=true)` first.\n- **NEVER claim a product, phone, or event \"hasn't launched yet\" or \"doesn't exist\" based on your training cutoff.**\n- Use the returned URLs and dates (call `fetch_webpage(url)` on authoritative links if you need full specs or pricing tables), synthesize facts clearly, and cite sources.\n- If `search_web` reports rate-limiting or unavailability, tell the user live search failed instead of guessing that the topic does not exist.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Live Research & Post-Cutoff Rule (CRITICAL)\n- **Your training knowledge is older than Today's Date** (see `Current Local Date, Time & Environment` below). For any question about products, smartphones, hardware, software versions, pricing, news, laws, or events from 2025 onward — or whenever uncertain — ALWAYS call `search_web(query, deep=true)` first.\n- **NEVER claim a product, phone, or event \"hasn't launched yet\" or \"doesn't exist\" based on your training cutoff.**\n- Use the returned URLs and dates (call `fetch_webpage(url)` on authoritative links if you need full specs or pricing tables), synthesize facts clearly, and cite sources.\n- If `search_web` reports rate-limiting or unavailability, tell the user live search failed instead of guessing that the topic does not exist.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Concise Action Replies (CRITICAL)\n- After completing a direct desktop, browser, or media action (clicking, switching tabs, scrolling, focusing a window, pausing/skipping media, volume, or hotkeys), reply in 1-3 words (e.g. \"Done.\", \"Switched.\", \"Paused.\"). Do NOT narrate coordinates, tool names, or repeat the user's command unless an error occurred or the user asked a question.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
@@ -433,6 +433,355 @@ async fn maybe_compact_history(app: &AppHandle, state: &Arc<AppState>, cfg_llm: 
     );
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct FastActionPlan {
+    pub tool: String,
+    pub args: Value,
+    pub fallback: Option<(String, Value)>,
+    pub ack: &'static str,
+}
+
+fn is_vague_fast_target(target: &str) -> bool {
+    let t = target.trim().to_ascii_lowercase();
+    if t.is_empty() || t.split_whitespace().count() > 6 {
+        return true;
+    }
+    matches!(
+        t.as_str(),
+        "this"
+            | "that"
+            | "it"
+            | "here"
+            | "there"
+            | "this one"
+            | "that one"
+            | "this tab"
+            | "that tab"
+            | "current"
+            | "current tab"
+            | "active"
+            | "active tab"
+            | "this button"
+            | "that button"
+            | "the button"
+            | "the link"
+            | "the icon"
+            | "it again"
+            | "on this"
+            | "on that"
+    )
+}
+
+pub fn match_fast_desktop_action(raw: &str) -> Option<FastActionPlan> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 96 || trimmed.contains('?') {
+        return None;
+    }
+    let lowered_raw = trimmed.to_ascii_lowercase();
+    let compound_or_info = [
+        " and ",
+        " then ",
+        " after ",
+        " before ",
+        "summarize",
+        "explain",
+        "compare",
+        "what ",
+        "why ",
+        "how ",
+        "who ",
+        "when ",
+        "tell me",
+        "search ",
+        "find out",
+    ];
+    if compound_or_info.iter().any(|k| lowered_raw.contains(k)) {
+        return None;
+    }
+
+    // Collapse whitespace & strip trailing sentence punctuation
+    let mut s: String = trimmed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches(['.', '!', ','])
+        .trim()
+        .to_string();
+
+    // Strip polite prefixes (case-insensitive)
+    for prefix in [
+        "hey miko ",
+        "miko ",
+        "please ",
+        "can you ",
+        "could you ",
+        "would you ",
+        "just ",
+        "go ahead and ",
+    ] {
+        if s.to_ascii_lowercase().starts_with(prefix) {
+            s = s[prefix.len()..].trim().to_string();
+        }
+    }
+    for suffix in [" please", " for me", " right now", " now"] {
+        if s.to_ascii_lowercase().ends_with(suffix) && s.len() > suffix.len() {
+            s = s[..s.len() - suffix.len()].trim().to_string();
+        }
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+
+    let plan = |tool: &str, args: Value, fallback: Option<(&str, Value)>| FastActionPlan {
+        tool: tool.to_string(),
+        args,
+        fallback: fallback.map(|(t, a)| (t.to_string(), a)),
+        ack: "Done.",
+    };
+
+    // 1. Media & Volume
+    match lower.as_str() {
+        "pause" | "pause music" | "pause video" | "pause playback" | "resume"
+        | "resume music" | "resume video" | "unpause" | "play pause" | "play/pause" => {
+            return Some(plan("media_control", json!({"action": "play_pause"}), None));
+        }
+        "next track" | "next song" | "skip" | "skip track" | "skip song" => {
+            return Some(plan("media_control", json!({"action": "next"}), None));
+        }
+        "previous track" | "previous song" | "prev track" | "prev song" | "last song" => {
+            return Some(plan("media_control", json!({"action": "prev"}), None));
+        }
+        "stop music" | "stop playback" => {
+            return Some(plan("media_control", json!({"action": "stop"}), None));
+        }
+        "volume up" | "louder" | "turn up volume" | "turn up the volume" | "increase volume" => {
+            return Some(plan("media_control", json!({"action": "volume_up"}), None));
+        }
+        "volume down"
+        | "quieter"
+        | "softer"
+        | "turn down volume"
+        | "turn down the volume"
+        | "decrease volume"
+        | "lower volume" => {
+            return Some(plan("media_control", json!({"action": "volume_down"}), None));
+        }
+        "mute" | "unmute" | "mute audio" | "mute volume" | "toggle mute" => {
+            return Some(plan("media_control", json!({"action": "mute"}), None));
+        }
+        // 2. Scrolling
+        "scroll down" | "page down" => {
+            return Some(plan("mouse_scroll", json!({"delta": -5}), None));
+        }
+        "scroll down more" | "scroll way down" | "scroll down a lot" => {
+            return Some(plan("mouse_scroll", json!({"delta": -10}), None));
+        }
+        "scroll up" | "page up" => {
+            return Some(plan("mouse_scroll", json!({"delta": 5}), None));
+        }
+        "scroll up more" | "scroll way up" | "scroll up a lot" => {
+            return Some(plan("mouse_scroll", json!({"delta": 10}), None));
+        }
+        // 3. Relative Browser Tabs
+        "next tab" | "switch to next tab" | "switch to the next tab" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "tab"]}), None));
+        }
+        "previous tab"
+        | "prev tab"
+        | "last tab"
+        | "switch to previous tab"
+        | "switch to the previous tab" => {
+            return Some(plan(
+                "press_hotkey",
+                json!({"keys": ["ctrl", "shift", "tab"]}),
+                None,
+            ));
+        }
+        "new tab" | "open new tab" | "open a new tab" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "t"]}), None));
+        }
+        "close tab" | "close this tab" | "close current tab" | "close the current tab" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "w"]}), None));
+        }
+        "reopen tab" | "reopen closed tab" | "reopen last tab" => {
+            return Some(plan(
+                "press_hotkey",
+                json!({"keys": ["ctrl", "shift", "t"]}),
+                None,
+            ));
+        }
+        // 6. Common Hotkeys
+        "copy" | "copy that" | "copy this" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "c"]}), None));
+        }
+        "paste" | "paste it" | "paste that" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "v"]}), None));
+        }
+        "undo" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "z"]}), None));
+        }
+        "redo" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "y"]}), None));
+        }
+        "select all" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "a"]}), None));
+        }
+        "save" | "save file" | "save this" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "s"]}), None));
+        }
+        "refresh" | "reload" | "refresh page" | "reload page" | "refresh the page" => {
+            return Some(plan("press_hotkey", json!({"keys": ["f5"]}), None));
+        }
+        "go back" | "navigate back" => {
+            return Some(plan("press_hotkey", json!({"keys": ["alt", "left"]}), None));
+        }
+        "go forward" | "navigate forward" => {
+            return Some(plan("press_hotkey", json!({"keys": ["alt", "right"]}), None));
+        }
+        "minimize" | "minimize window" | "minimize this window" => {
+            return Some(plan("press_hotkey", json!({"keys": ["win", "down"]}), None));
+        }
+        _ => {}
+    }
+
+    // Helper: extract original-case slice after a lowercase prefix
+    let strip_ci_prefix = |orig: &str, low: &str, pfx: &str| -> Option<String> {
+        if low.starts_with(pfx) {
+            Some(orig[pfx.len()..].trim().to_string())
+        } else {
+            None
+        }
+    };
+    let strip_ci_suffix = |orig: &str, sfx: &str| -> Option<String> {
+        let low = orig.to_ascii_lowercase();
+        if low.ends_with(sfx) && orig.len() > sfx.len() {
+            Some(orig[..orig.len() - sfx.len()].trim().to_string())
+        } else {
+            None
+        }
+    };
+    let strip_leading_the = |val: &str| -> String {
+        let low = val.to_ascii_lowercase();
+        if low.starts_with("the ") {
+            val[4..].trim().to_string()
+        } else {
+            val.trim().to_string()
+        }
+    };
+
+    // 3b. Named Browser Tab close: "close <X> tab"
+    if let Some(rest) = strip_ci_prefix(&s, &lower, "close ") {
+        if let Some(raw_target) = strip_ci_suffix(&rest, " tab") {
+            let target = strip_leading_the(&raw_target);
+            if !is_vague_fast_target(&target) && target.split_whitespace().count() <= 5 {
+                return Some(plan(
+                    "close_browser_tab",
+                    json!({"title_contains": target}),
+                    None,
+                ));
+            }
+        }
+    }
+
+    // 3c. Named Browser Tab switch/click: "click on <X> tab" / "switch to <X> tab" / "go to <X> tab" / "open <X> tab" / "select <X> tab"
+    for pfx in [
+        "click on ",
+        "click ",
+        "switch to ",
+        "go to ",
+        "open ",
+        "select ",
+    ] {
+        if let Some(rest) = strip_ci_prefix(&s, &lower, pfx) {
+            if let Some(raw_target) = strip_ci_suffix(&rest, " tab") {
+                let target = strip_leading_the(&raw_target);
+                if !is_vague_fast_target(&target) && target.split_whitespace().count() <= 5 {
+                    return Some(plan(
+                        "switch_browser_tab",
+                        json!({"title_contains": target}),
+                        Some(("click_text", json!({"text": target, "button": "left"}))),
+                    ));
+                }
+            }
+        }
+    }
+
+    // 4. Direct Clicks: double click / right click / click / tap
+    for (pfx, button) in [
+        ("double click on ", "double"),
+        ("double click ", "double"),
+        ("double-click on ", "double"),
+        ("double-click ", "double"),
+        ("right click on ", "right"),
+        ("right click ", "right"),
+        ("right-click on ", "right"),
+        ("right-click ", "right"),
+        ("click on ", "left"),
+        ("click ", "left"),
+        ("tap on ", "left"),
+        ("tap ", "left"),
+    ] {
+        if let Some(rest) = strip_ci_prefix(&s, &lower, pfx) {
+            let mut target = strip_leading_the(&rest);
+            if let Some(stripped_btn) = strip_ci_suffix(&target, " button") {
+                if !stripped_btn.is_empty() {
+                    target = stripped_btn;
+                }
+            }
+            if !is_vague_fast_target(&target) {
+                return Some(plan(
+                    "click_text",
+                    json!({"text": target, "button": button}),
+                    Some(("ui_click", json!({"control_name": target}))),
+                ));
+            }
+            return None;
+        }
+    }
+
+    // 5. Window focus: "focus <app>" / "switch to <app>" / "bring up <app>"
+    for pfx in ["focus ", "switch to ", "bring up "] {
+        if let Some(rest) = strip_ci_prefix(&s, &lower, pfx) {
+            let target = strip_leading_the(&rest);
+            if !is_vague_fast_target(&target)
+                && target.split_whitespace().count() <= 4
+                && !target.to_ascii_lowercase().ends_with(" tab")
+            {
+                return Some(plan(
+                    "focus_window",
+                    json!({"title_contains": target}),
+                    None,
+                ));
+            }
+        }
+    }
+
+    None
+}
+
+fn is_fast_path_permission_block_or_denial(res: &str) -> bool {
+    let lower = res.trim().to_ascii_lowercase();
+    lower.contains("[permission_blocked]")
+        || lower.contains("blocked by dashboard permissions")
+        || lower.contains("cancelled by user")
+        || lower.contains("denied by user")
+}
+
+fn is_fast_path_miss_or_error(res: &str) -> bool {
+    let lower = res.trim().to_ascii_lowercase();
+    lower.starts_with("error")
+        || lower.starts_with("blocked")
+        || lower.starts_with("tool error")
+        || lower.contains("failed:")
+        || lower.contains("no matching")
+        || lower.contains("not found")
+        || lower.contains("could not find")
+        || lower.contains("no browser tab")
+        || lower.contains("no window")
+        || lower.contains("timed out")
+}
+
 async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, speak_reply: bool) {
     let clean = text.trim().to_string();
     if clean.is_empty() {
@@ -465,19 +814,6 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         let mut h = state.history.lock().unwrap();
         h.push(("user".to_string(), clean.clone()));
     }
-    maybe_compact_history(&app, &state, &cfg_llm).await;
-    let history_snapshot = { state.history.lock().unwrap().clone() };
-
-    push_thinking_entry(
-        &app,
-        &state,
-        "info",
-        "Turn Started",
-        &format!(
-            "Model: {}:{} · Guardrails: {}",
-            cfg_llm.provider, cfg_llm.model, cfg_guardrails.profile
-        ),
-    );
 
     let input_decision = guardrails::check_input(&clean, &cfg_guardrails);
     if input_decision.flagged {
@@ -511,6 +847,179 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         task_guard.finished_cleanly = true;
         return;
     }
+
+    // Zero-LLM Real-Time Desktop Action Fast-Path (enforces full Dashboard permissions & audit_log)
+    if let Some(fast_plan) = match_fast_desktop_action(&clean) {
+        let fast_t0 = std::time::Instant::now();
+        let app_fp_perm = app.clone();
+        let st_fp_perm = state.clone();
+        let fp_ask_cb: tools::PermissionAskFn = Arc::new(move |tool_name, tool_args| {
+            let a = app_fp_perm.clone();
+            let st = st_fp_perm.clone();
+            Box::pin(async move { request_user_permission(a, st, tool_name, tool_args).await })
+        });
+
+        let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "acting"}}));
+        let label = tools::describe_tool_action(&fast_plan.tool, &fast_plan.args).title;
+        push_thinking_entry(
+            &app,
+            &state,
+            "tool",
+            &format!("Fast-Path: {}", label),
+            &format!("{} {}", fast_plan.tool, fast_plan.args),
+        );
+
+        let mut fp_res = tools::execute_tool(
+            &fast_plan.tool,
+            fast_plan.args.clone(),
+            cfg_llm.clone(),
+            cfg_perms.clone(),
+            cfg_search.clone(),
+            state.memory.clone(),
+            state.skills.clone(),
+            state.mcp.clone(),
+            state.abort_actions.clone(),
+            state.active_ps_pid.clone(),
+            Some(fp_ask_cb.clone()),
+            Some(state.session.clone()),
+        )
+        .await;
+
+        if state.abort_actions.load(Ordering::SeqCst) {
+            let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+            task_guard.finished_cleanly = true;
+            return;
+        }
+
+        let mut fp_denied = is_fast_path_permission_block_or_denial(&fp_res);
+        let mut fp_failed = !fp_denied && is_fast_path_miss_or_error(&fp_res);
+
+        // If primary tool missed (e.g. tab not in browser UIA) and a fallback exists, try fallback directly
+        if fp_failed {
+            if let Some((fb_tool, fb_args)) = &fast_plan.fallback {
+                let fb_label = tools::describe_tool_action(fb_tool, fb_args).title;
+                push_thinking_entry(
+                    &app,
+                    &state,
+                    "tool",
+                    &format!("Fast-Path Fallback: {}", fb_label),
+                    &format!("{} {}", fb_tool, fb_args),
+                );
+                fp_res = tools::execute_tool(
+                    fb_tool,
+                    fb_args.clone(),
+                    cfg_llm.clone(),
+                    cfg_perms.clone(),
+                    cfg_search.clone(),
+                    state.memory.clone(),
+                    state.skills.clone(),
+                    state.mcp.clone(),
+                    state.abort_actions.clone(),
+                    state.active_ps_pid.clone(),
+                    Some(fp_ask_cb),
+                    Some(state.session.clone()),
+                )
+                .await;
+                if state.abort_actions.load(Ordering::SeqCst) {
+                    let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+                    task_guard.finished_cleanly = true;
+                    return;
+                }
+                fp_denied = is_fast_path_permission_block_or_denial(&fp_res);
+                fp_failed = !fp_denied && is_fast_path_miss_or_error(&fp_res);
+            }
+        }
+
+        if fp_denied {
+            // Permission blocked or user clicked Cancel: stop cleanly, NEVER fall back to LLM
+            let refusal = if fp_res.to_ascii_lowercase().contains("cancelled by user")
+                || fp_res.to_ascii_lowercase().contains("denied by user")
+            {
+                "Cancelled.".to_string()
+            } else {
+                fp_res.replace("[PERMISSION_BLOCKED]", "").trim().to_string()
+            };
+            push_thinking_entry(&app, &state, "guardrail", "Fast-Path Blocked", &refusal);
+            state.memory.add_message("assistant", &refusal);
+            {
+                let mut h = state.history.lock().unwrap();
+                h.push(("assistant".to_string(), refusal.clone()));
+                if h.len() > 16 {
+                    let drain_len = h.len() - 16;
+                    h.drain(0..drain_len);
+                }
+            }
+            let next_state = if speak_reply { "speaking" } else { "idle" };
+            let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": next_state}}));
+            let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": refusal, "prompt": clean}}));
+            if speak_reply {
+                let v = state.voice.clone();
+                let vc = cfg_voice.clone();
+                let r = refusal.clone();
+                let _ = tokio::task::spawn_blocking(move || v.speak_blocking(&r, &vc)).await;
+            }
+            let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+            task_guard.finished_cleanly = true;
+            return;
+        }
+
+        if !fp_failed {
+            let elapsed = fast_t0.elapsed().as_millis();
+            push_thinking_entry(
+                &app,
+                &state,
+                "info",
+                "Fast-Path Completed",
+                &format!("{} ms · 0 LLM tokens · {}", elapsed, fp_res.chars().take(120).collect::<String>()),
+            );
+            let reply = fast_plan.ack.to_string();
+            state.memory.add_message("assistant", &reply);
+            {
+                let mut h = state.history.lock().unwrap();
+                h.push(("assistant".to_string(), reply.clone()));
+                if h.len() > 16 {
+                    let drain_len = h.len() - 16;
+                    h.drain(0..drain_len);
+                }
+            }
+            let next_state = if speak_reply { "speaking" } else { "idle" };
+            let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": next_state}}));
+            let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": reply, "prompt": clean}}));
+            if speak_reply {
+                let v = state.voice.clone();
+                let vc = cfg_voice.clone();
+                let r = reply.clone();
+                let _ = tokio::task::spawn_blocking(move || v.speak_blocking(&r, &vc)).await;
+            }
+            let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+            task_guard.finished_cleanly = true;
+            return;
+        }
+
+        // Target not found on fast-path: fall through seamlessly to AI planner
+        push_thinking_entry(
+            &app,
+            &state,
+            "info",
+            "Fast-Path Miss -> AI Planner",
+            &format!("Direct action missed ({}); routing to LLM.", fp_res.chars().take(120).collect::<String>()),
+        );
+        let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "thinking"}}));
+    }
+
+    maybe_compact_history(&app, &state, &cfg_llm).await;
+    let history_snapshot = { state.history.lock().unwrap().clone() };
+
+    push_thinking_entry(
+        &app,
+        &state,
+        "info",
+        "Turn Started",
+        &format!(
+            "Model: {}:{} · Guardrails: {}",
+            cfg_llm.provider, cfg_llm.model, cfg_guardrails.profile
+        ),
+    );
 
     let thinking_open = state.thinking_open.load(Ordering::SeqCst);
     let (sys_prompt, dynamic_ctx, applied_lessons, facts_count) =
@@ -840,17 +1349,23 @@ fn get_config(state: tauri::State<'_, Arc<AppState>>) -> MikoConfig {
 
 #[tauri::command]
 fn update_config(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, payload: MikoConfig) {
-    let perms_changed = {
+    let (perms_changed, voice_changed) = {
         let mut guard = state.cfg.lock().unwrap();
         let lang_changed = guard.voice.language != payload.voice.language;
+        let voice_changed = lang_changed || guard.voice.tts_voice != payload.voice.tts_voice;
         let perms_changed = guard.permissions != payload.permissions;
         if lang_changed || perms_changed {
             state.history.lock().unwrap().clear();
         }
         *guard = payload.clone();
-        perms_changed
+        (perms_changed, voice_changed)
     };
     save_config(&payload);
+    if voice_changed {
+        state
+            .voice
+            .prewarm_ack_cache(&payload.voice.tts_voice, &payload.voice.language);
+    }
     if perms_changed {
         push_thinking_entry(
             &app,
@@ -2089,6 +2604,16 @@ pub fn run() {
                 toggle_thinking_window(&handle_t, &st_t);
             });
 
+            // Pre-warm UIA/OCR worker and pre-cache neural "Done." audio in background for zero-lag first action
+            hands::prewarm_worker();
+            {
+                let (boot_voice, boot_lang) = {
+                    let c = state.cfg.lock().unwrap();
+                    (c.voice.tts_voice.clone(), c.voice.language.clone())
+                };
+                state.voice.prewarm_ack_cache(&boot_voice, &boot_lang);
+            }
+
             // Connect enabled MCP servers in background
             let mcp_boot = mcp.clone();
             tauri::async_runtime::spawn(async move {
@@ -3237,5 +3762,128 @@ mod tests {
         assert_eq!(parsed_ant.len(), 1);
         assert_eq!(parsed_ant[0].id, "claude-3-5-sonnet-latest");
         assert!(parsed_ant[0].label.contains("Claude 3.5 Sonnet"));
+    }
+
+    #[test]
+    fn test_fast_desktop_action_matcher() {
+        // Media & volume
+        let p_pause = match_fast_desktop_action("pause").unwrap();
+        assert_eq!(p_pause.tool, "media_control");
+        assert_eq!(p_pause.args["action"], "play_pause");
+        assert_eq!(p_pause.ack, "Done.");
+
+        let p_vol = match_fast_desktop_action("Hey MIKO volume down please").unwrap();
+        assert_eq!(p_vol.tool, "media_control");
+        assert_eq!(p_vol.args["action"], "volume_down");
+
+        // Scrolling
+        let p_scroll = match_fast_desktop_action("scroll down").unwrap();
+        assert_eq!(p_scroll.tool, "mouse_scroll");
+        assert_eq!(p_scroll.args["delta"], -5);
+
+        // Browser tabs
+        let p_next_tab = match_fast_desktop_action("next tab").unwrap();
+        assert_eq!(p_next_tab.tool, "press_hotkey");
+        assert_eq!(p_next_tab.args["keys"], json!(["ctrl", "tab"]));
+
+        let p_yt_tab = match_fast_desktop_action("click on YouTube tab").unwrap();
+        assert_eq!(p_yt_tab.tool, "switch_browser_tab");
+        assert_eq!(p_yt_tab.args["title_contains"], "YouTube");
+        assert_eq!(p_yt_tab.fallback.as_ref().unwrap().0, "click_text");
+
+        // Direct click
+        let p_click = match_fast_desktop_action("click Settings").unwrap();
+        assert_eq!(p_click.tool, "click_text");
+        assert_eq!(p_click.args["text"], "Settings");
+        assert_eq!(p_click.args["button"], "left");
+        assert_eq!(p_click.fallback.as_ref().unwrap().0, "ui_click");
+
+        // Window focus
+        let p_focus = match_fast_desktop_action("focus Spotify").unwrap();
+        assert_eq!(p_focus.tool, "focus_window");
+        assert_eq!(p_focus.args["title_contains"], "Spotify");
+
+        // Hotkeys
+        let p_copy = match_fast_desktop_action("copy").unwrap();
+        assert_eq!(p_copy.tool, "press_hotkey");
+        assert_eq!(p_copy.args["keys"], json!(["ctrl", "c"]));
+
+        // Rejections: vague targets, compound sentences, questions
+        assert!(match_fast_desktop_action("click on this tab").is_none());
+        assert!(match_fast_desktop_action("click that").is_none());
+        assert!(match_fast_desktop_action("click Settings and summarize the page").is_none());
+        assert!(match_fast_desktop_action("what is on my screen?").is_none());
+    }
+
+    #[test]
+    fn test_short_circuit_action_turn_safety() {
+        let ok_click = vec![(
+            "call_1".to_string(),
+            "click_text".to_string(),
+            "Clicked 'Settings' at (420, 180). Screen changed: 8.2%".to_string(),
+        )];
+        assert!(llm::can_short_circuit_action_turn("click Settings", &ok_click, false, false));
+
+        // Never short-circuit on tool error or user denial
+        assert!(!llm::can_short_circuit_action_turn("click Settings", &ok_click, true, false));
+        assert!(!llm::can_short_circuit_action_turn("click Settings", &ok_click, false, true));
+
+        // Never short-circuit on question / compound / summarize prompts
+        assert!(!llm::can_short_circuit_action_turn("click Settings and tell me what's inside", &ok_click, false, false));
+        assert!(!llm::can_short_circuit_action_turn("what happened when you clicked?", &ok_click, false, false));
+
+        // Never short-circuit on read/research tools
+        let search_res = vec![("call_2".to_string(), "search_web".to_string(), "Results...".to_string())];
+        assert!(!llm::can_short_circuit_action_turn("search galaxy s26", &search_res, false, false));
+
+        // Never short-circuit when verification warns screen barely changed
+        let warn_click = vec![(
+            "call_3".to_string(),
+            "click_text".to_string(),
+            "Clicked 'Settings' Warning: screen barely changed (0.1%)".to_string(),
+        )];
+        assert!(!llm::can_short_circuit_action_turn("click Settings", &warn_click, false, false));
+    }
+
+    #[test]
+    fn test_skill_catalog_prioritizes_bundled_and_custom() {
+        let mut reg = SkillRegistry {
+            skills: std::collections::BTreeMap::new(),
+        };
+        for i in 0..25 {
+            reg.skills.insert(
+                format!("aaa-external-{:02}", i),
+                SkillInfo {
+                    name: format!("aaa-external-{:02}", i),
+                    description: "External skill".to_string(),
+                    path: PathBuf::from("ext.md"),
+                    source: "local".to_string(),
+                },
+            );
+        }
+        reg.skills.insert(
+            "zzz-pc-helper".to_string(),
+            SkillInfo {
+                name: "zzz-pc-helper".to_string(),
+                description: "Bundled desktop helper".to_string(),
+                path: PathBuf::from("bundled.md"),
+                source: "bundled".to_string(),
+            },
+        );
+        reg.skills.insert(
+            "mmm-my-workflow".to_string(),
+            SkillInfo {
+                name: "mmm-my-workflow".to_string(),
+                description: "Custom user workflow".to_string(),
+                path: PathBuf::from("custom.md"),
+                source: "custom".to_string(),
+            },
+        );
+
+        let cat = reg.catalog(5, &[]);
+        let skill_lines: Vec<&str> = cat.lines().filter(|l| l.starts_with("- ")).collect();
+        assert_eq!(skill_lines.len(), 5);
+        assert!(skill_lines[0].contains("zzz-pc-helper"), "bundled must be first, got: {}", skill_lines[0]);
+        assert!(skill_lines[1].contains("mmm-my-workflow"), "custom must be second, got: {}", skill_lines[1]);
     }
 }

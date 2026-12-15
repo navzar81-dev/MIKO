@@ -1,6 +1,6 @@
 {
   "name": "miko-rust",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "license": "Apache-2.0",
   "description": "MIKO - Pure Rust (Tauri v2) floating notch AI assistant",
   "scripts": {
