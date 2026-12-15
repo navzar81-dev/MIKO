@@ -1,19 +1,19 @@
 # MIKO Project Summary & Architecture Guide
 
-**Version:** `1.5.0` (Pure Rust + Tauri v2 Edition)  
+**Version:** `1.5.1` (Pure Rust + Tauri v2 Edition)  
 **Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
 **Website Companion Directory:** `C:\Users\User\Software Projects\miko-assistant\website`  
-**Status:** `v1.5.0` production-built (`3.65 MiB` / `3,831,980` bytes signed NSIS installer), tested (`56 passed; 0 failed`), tagged (`v1.5.0`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
+**Status:** `v1.5.1` production-built (`3.66 MiB` / `3,837,081` bytes signed NSIS installer), tested (`57 passed; 0 failed`), tagged (`v1.5.1`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
 
 ---
 
 ## 1. Project Overview & Live Links
 
-**MIKO** is an ultra-lightweight (`3.65 MiB` / `3,831,980` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
+**MIKO** is an ultra-lightweight (`3.66 MiB` / `3,837,081` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
 
-- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.5.0`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
+- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.5.1`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
 - **Live Website & Auto-Updater (Cloudflare Pages):** https://miko-assistant.pages.dev (`https://miko-assistant.pages.dev/updates/latest.json`)
-  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `67ae1c7b-1b0b-468b-9339-811c19ca6c3c`)
+  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `2cc99510-1158-40cf-9e63-6963c35eb80a`)
   - **Cloudflare Account ID:** `16ce5291fa2973025e9e59f160030258` (`navzar81@gmail.com`)
 - **License:** Apache License, Version 2.0 (`LICENSE`)
 - **Legal & EULA:** `TERMS.md`, `website/terms.html`, and bundled NSIS `EULA.txt` (`bundle.licenseFile: "../EULA.txt"`)
@@ -39,7 +39,7 @@
   - `skills.rs` — Bundled & custom Markdown skills loader (`%USERPROFILE%\.miko-rust\custom_skills/`)
 - **`ui/` (14 Vanilla HTML/CSS/JS Frontend Files)**
   - `index.html`, `styles.css`, `app.js` — Floating pill (`124×64`), startup countdown `#boot-badge`, drag-resizable Bento Companion Drawer (5 edge/corner handles + double-click reset), live `.msg.assistant.streaming` bubble, scrollable 3-step Setup Wizard with live API-key Model Picker + 15s Test Connection, Stop button (`stop_task`), 👍/👎 feedback, quick settings
-  - `dashboard.html`, `dashboard.css`, `dashboard.js` — 9-tab, 4-group Nordic Slate & Sage Control Center (`Overview`, `Memory & History`, `Usage & Cost`, `Connectors & MCP`, `Skills & Playbooks`, `Schedules`, `Permissions & Safety`, `Learning & Guardrails`, `Brain, Voice & UI`), signed auto-updater controls, `#dash-toast` feedback
+  - `dashboard.html`, `dashboard.css`, `dashboard.js` — 10-tab, 4-group Nordic Slate & Sage Control Center (`Overview`, `Memory & History`, `Usage & Cost`, `Connectors & MCP`, `Skills & Playbooks`, `Schedules`, `Permissions & Safety`, `Learning & Guardrails`, `Brain, Voice & UI`, `Appearance` with 12 glossy 3D capsule colorways & live state previews), signed auto-updater controls, `#dash-toast` feedback
   - `connectors-catalog.js`, `connector-icons.js` — 111 curated MCP connectors (99 Hermes + 11 Local/Desktop + Gmail) with 76 offline SVG brand logos
   - `permission.html`, `permission.css`, `permission.js` — Custom frameless Ask-Permission popup with plain-English layman labels and risk color coding
   - `thinking.html`, `thinking.css`, `thinking.js` — Magnetically docked, height-synced right/left Live Thinking Trace panel (`Ctrl+Shift+T`)
@@ -50,9 +50,9 @@
 
 ### B. Companion Website (`miko-assistant/website/`)
 - `index.html`, `styles.css`, `app.js`, `terms.html`
-- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.5.0`)
+- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.5.1`)
 - `assets/` — Theme-synced `1080×1080` H.264 looping launch videos & posters (Dark & Light)
-- `downloads/MIKO_1.5.0_x64-setup.exe` (`3.65 MiB` / `3,831,980` bytes; prior `1.0.0`–`1.4.6` installers archived in `downloads/`)
+- `downloads/MIKO_1.5.1_x64-setup.exe` (`3.66 MiB` / `3,837,081` bytes; prior `1.0.0`–`1.5.0` installers archived in `downloads/`)
 
 ### C. Runtime User Data & Local Install (Outside Repo)
 - **User Data (`%USERPROFILE%\.miko-rust\`):** `config.json`, `miko_memory.db`, `custom_skills/`, `voice_debug.log`, `last_click_debug.jpg`

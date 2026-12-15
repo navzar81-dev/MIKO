@@ -74,6 +74,7 @@ impl Default for VoiceConfig {
 pub struct UIConfig {
     pub notch_y_offset: i32,
     pub theme_mode: String,
+    pub pill_theme: String,
     pub drawer_width: u32,
     pub drawer_height: u32,
 }
@@ -83,6 +84,7 @@ impl Default for UIConfig {
         Self {
             notch_y_offset: 6,
             theme_mode: "dark".to_string(),
+            pill_theme: "obsidian".to_string(),
             drawer_width: 460,
             drawer_height: 398,
         }

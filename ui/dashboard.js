@@ -76,6 +76,8 @@ function applyTheme(mode) {
   const isLight = mode === "light";
   document.body.classList.toggle("theme-light", isLight);
   document.getElementById("dash-theme-btn").textContent = isLight ? "☀️ Light Mode" : "🌙 Dark Mode";
+  document.getElementById("app-theme-dark")?.classList.toggle("primary", !isLight);
+  document.getElementById("app-theme-light")?.classList.toggle("primary", isLight);
 }
 
 function showUpdateBanner(info) {
@@ -147,6 +149,9 @@ listen("miko-event", (e) => {
   if (e.payload?.event === "config_updated" && e.payload.data) {
     currentConfig = e.payload.data;
     applyTheme(currentConfig.ui?.theme_mode || "dark");
+    if (!document.getElementById("tab-appearance")?.classList.contains("hidden")) {
+      renderAppearanceTab();
+    }
   }
   if (e.payload?.event === "update_available" && e.payload.data) {
     showUpdateBanner(e.payload.data);
@@ -189,6 +194,7 @@ async function activateTab(tab) {
   if (tab === "skills") await loadSkills();
   if (tab === "learning") await loadLearningTab();
   if (tab === "settings") await loadSettingsTab();
+  if (tab === "appearance") await loadAppearanceTab();
 }
 
 document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -1717,6 +1723,131 @@ document.getElementById("btn-create-sched")?.addEventListener("click", async () 
     document.getElementById("sched-prompt").value = "";
     showToast(`Schedule "${name}" created`);
     await loadSchedules();
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+// Appearance Tab (12 3D Glossy Capsule Colorways + Interface/Position)
+const PILL_THEMES = [
+  { id: "obsidian", name: "Obsidian Slate", tag: "Default", desc: "Deep smoked charcoal with crisp glacier-white eyes.", light: false },
+  { id: "sapphire", name: "Midnight Sapphire", tag: "Deep Blue", desc: "Rich navy glass shell with soft ice-blue glow.", light: false },
+  { id: "emerald", name: "Emerald Forest", tag: "Botanical", desc: "Lustrous deep emerald with mint-lit eyes.", light: false },
+  { id: "pearl", name: "Arctic Pearl", tag: "Light", desc: "Ceramic white capsule with high-contrast slate eyes.", light: true },
+  { id: "titanium", name: "Champagne Titanium", tag: "Light", desc: "Warm brushed titanium sheen with charcoal eyes.", light: true },
+  { id: "amethyst", name: "Cosmic Amethyst", tag: "Violet", desc: "Velvet ultraviolet glass with lilac eye luminance.", light: false },
+  { id: "coral", name: "Sunset Coral", tag: "Warm", desc: "Crimson-coral ceramic with warm apricot glow.", light: false },
+  { id: "copper", name: "Copper Ember", tag: "Metallic", desc: "Burnished bronze-copper with amber-gold eyes.", light: false },
+  { id: "teal", name: "Ocean Teal", tag: "Aqua", desc: "Deep lagoon teal with bright cyan eyes.", light: false },
+  { id: "sakura", name: "Sakura Quartz", tag: "Light", desc: "Soft rose-quartz glaze with deep berry eyes.", light: true },
+  { id: "cyber", name: "Cyber Indigo", tag: "Neon", desc: "Electric indigo shell with neon cyan eyes.", light: false },
+  { id: "sage", name: "Sage Ceramic", tag: "Calm", desc: "Muted eucalyptus ceramic with soft frost eyes.", light: false },
+];
+
+let appearancePreviewState = "idle";
+
+function renderAppearanceTab() {
+  const grid = document.getElementById("pill-theme-grid");
+  if (!grid) return;
+  const activeId = currentConfig?.ui?.pill_theme || "obsidian";
+  grid.className = `pill-theme-grid preview-state-${appearancePreviewState}`;
+  grid.innerHTML = PILL_THEMES.map((t) => {
+    const isActive = t.id === activeId;
+    const stageCls = t.light ? "pill-stage stage-for-light" : "pill-stage";
+    const pillCls = `preview-pill pill-theme-${t.id}${t.light ? " pill-light" : ""}`;
+    return `<button type="button" class="pill-theme-card${isActive ? " active" : ""}" data-pill-theme="${escapeHtml(t.id)}">
+      <div class="${stageCls}">
+        <div class="${pillCls}">
+          <div class="preview-eyes">
+            <span class="preview-eye"></span>
+            <span class="preview-eye"></span>
+          </div>
+        </div>
+      </div>
+      <div class="pill-theme-meta">
+        <span class="pill-theme-name">${escapeHtml(t.name)}</span>
+        <span class="pill-theme-tag">${isActive ? "Active" : escapeHtml(t.tag)}</span>
+      </div>
+      <div class="pill-theme-desc">${escapeHtml(t.desc)}</div>
+    </button>`;
+  }).join("");
+
+  grid.querySelectorAll(".pill-theme-card").forEach((card) => {
+    card.addEventListener("click", async () => {
+      const nextId = card.dataset.pillTheme;
+      const meta = PILL_THEMES.find((x) => x.id === nextId);
+      if (!meta) return;
+      try {
+        currentConfig = await invoke("get_config");
+        currentConfig.ui = currentConfig.ui || {};
+        currentConfig.ui.pill_theme = nextId;
+        await invoke("update_config", { payload: currentConfig });
+        renderAppearanceTab();
+        showToast(`MIKO capsule set to ${meta.name}`);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+  });
+
+  const yInp = document.getElementById("app-y-offset");
+  if (yInp) yInp.value = currentConfig?.ui?.notch_y_offset ?? 6;
+  applyTheme(currentConfig?.ui?.theme_mode || "dark");
+}
+
+async function loadAppearanceTab() {
+  currentConfig = await invoke("get_config");
+  renderAppearanceTab();
+}
+
+document.querySelectorAll("#app-state-pills .cat-pill").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    appearancePreviewState = btn.dataset.state || "idle";
+    document.querySelectorAll("#app-state-pills .cat-pill").forEach((b) => {
+      b.classList.toggle("active", b.dataset.state === appearancePreviewState);
+    });
+    const grid = document.getElementById("pill-theme-grid");
+    if (grid) grid.className = `pill-theme-grid preview-state-${appearancePreviewState}`;
+  });
+});
+
+async function setDashboardThemeMode(mode) {
+  applyTheme(mode);
+  currentConfig = await invoke("get_config");
+  if (!currentConfig) return;
+  currentConfig.ui.theme_mode = mode;
+  await invoke("set_theme", { mode });
+  await invoke("update_config", { payload: currentConfig });
+  showToast(`Interface theme set to ${mode === "light" ? "Light" : "Dark"} Mode`);
+}
+
+document.getElementById("app-theme-dark")?.addEventListener("click", () => setDashboardThemeMode("dark"));
+document.getElementById("app-theme-light")?.addEventListener("click", () => setDashboardThemeMode("light"));
+
+document.getElementById("btn-app-save-offset")?.addEventListener("click", async () => {
+  try {
+    currentConfig = await invoke("get_config");
+    currentConfig.ui.notch_y_offset = Number(document.getElementById("app-y-offset").value) || 6;
+    await invoke("update_config", { payload: currentConfig });
+    showToast(`Notch Y-Offset saved (${currentConfig.ui.notch_y_offset}px)`);
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+document.getElementById("btn-app-snap")?.addEventListener("click", async () => {
+  try {
+    await invoke("snap_to_notch");
+    showToast("MIKO snapped below the camera notch");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+document.getElementById("btn-app-reset-drawer")?.addEventListener("click", async () => {
+  try {
+    await invoke("resize_drawer", { width: 460, height: 398, x: null, save: true });
+    showToast("Drawer size reset to default (460×398)");
   } catch (err) {
     showToast(String(err), true);
   }

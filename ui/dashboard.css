@@ -864,3 +864,377 @@ body.theme-light .connector-logo.mono {
   transform: translateY(-1px);
 }
 
+/* Appearance Tab: 12 Glossy 3D Capsule Colorways */
+@property --dash-orbit-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+.pill-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 14px;
+}
+
+.pill-theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  cursor: pointer;
+  text-align: left;
+  color: var(--text-primary);
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.pill-theme-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+}
+
+.pill-theme-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.pill-stage {
+  height: 92px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 40%, rgba(148, 163, 184, 0.12), rgba(2, 6, 23, 0.55));
+  border: 1px solid var(--border);
+}
+
+body.theme-light .pill-stage {
+  background: radial-gradient(circle at 50% 40%, rgba(15, 23, 42, 0.05), rgba(15, 23, 42, 0.13));
+}
+
+.pill-stage.stage-for-light {
+  background: radial-gradient(circle at 50% 40%, rgba(30, 41, 59, 0.88), rgba(15, 23, 42, 0.96));
+}
+
+.pill-theme-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pill-theme-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pill-theme-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+}
+
+.pill-theme-card.active .pill-theme-tag {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.pill-theme-desc {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.preview-pill {
+  --pill-bg: radial-gradient(circle at 50% 18%, #252b36 0%, #12161e 55%, #090b10 100%);
+  --pill-border: rgba(255, 255, 255, 0.16);
+  --pill-gloss: rgba(255, 255, 255, 0.26);
+  --pill-top-shine: rgba(255, 255, 255, 0.28);
+  --pill-bottom-shade: rgba(0, 0, 0, 0.85);
+  --eye-bg: #f8fafc;
+  --eye-glow: rgba(248, 250, 252, 0.55);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100px;
+  height: 52px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  border: 1px solid var(--pill-border);
+  box-shadow:
+    inset 0 2px 4px var(--pill-top-shine),
+    inset 0 -7px 12px var(--pill-bottom-shade),
+    0 8px 18px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+}
+
+.preview-pill::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 14px;
+  right: 14px;
+  height: 15px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--pill-gloss) 0%, rgba(255, 255, 255, 0) 100%);
+  pointer-events: none;
+}
+
+.preview-eyes {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  z-index: 1;
+}
+
+.preview-eye {
+  width: 11px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--eye-bg);
+  box-shadow: 0 0 10px var(--eye-glow);
+  animation: dash-eye-blink 4.8s infinite, dash-eye-drift 6s ease-in-out infinite;
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+
+/* 12 Capsule Colorway Tokens */
+.preview-pill.pill-theme-obsidian {
+  --pill-bg: radial-gradient(circle at 50% 18%, #252b36 0%, #12161e 55%, #090b10 100%);
+  --pill-border: rgba(255, 255, 255, 0.16);
+  --eye-bg: #f8fafc;
+  --eye-glow: rgba(248, 250, 252, 0.55);
+}
+.preview-pill.pill-theme-sapphire {
+  --pill-bg: radial-gradient(circle at 50% 18%, #284b8c 0%, #102045 55%, #071026 100%);
+  --pill-border: rgba(147, 197, 253, 0.34);
+  --eye-bg: #e0f2fe;
+  --eye-glow: rgba(56, 189, 248, 0.75);
+}
+.preview-pill.pill-theme-emerald {
+  --pill-bg: radial-gradient(circle at 50% 18%, #157355 0%, #093b2c 55%, #041e16 100%);
+  --pill-border: rgba(110, 231, 183, 0.35);
+  --eye-bg: #d1fae5;
+  --eye-glow: rgba(52, 211, 153, 0.8);
+}
+.preview-pill.pill-theme-pearl {
+  --pill-bg: radial-gradient(circle at 50% 16%, #ffffff 0%, #e2e8f0 60%, #cbd5e1 100%);
+  --pill-border: rgba(15, 23, 42, 0.18);
+  --pill-gloss: rgba(255, 255, 255, 0.85);
+  --pill-top-shine: rgba(255, 255, 255, 0.95);
+  --pill-bottom-shade: rgba(71, 85, 105, 0.38);
+  --eye-bg: #0f172a;
+  --eye-glow: rgba(15, 23, 42, 0.22);
+}
+.preview-pill.pill-theme-titanium {
+  --pill-bg: radial-gradient(circle at 50% 18%, #f5efe6 0%, #c7bfb2 58%, #8f877b 100%);
+  --pill-border: rgba(255, 250, 240, 0.55);
+  --pill-gloss: rgba(255, 255, 255, 0.65);
+  --pill-top-shine: rgba(255, 255, 255, 0.75);
+  --pill-bottom-shade: rgba(41, 37, 36, 0.5);
+  --eye-bg: #1c1917;
+  --eye-glow: rgba(28, 25, 23, 0.25);
+}
+.preview-pill.pill-theme-amethyst {
+  --pill-bg: radial-gradient(circle at 50% 18%, #6b3fa0 0%, #341957 55%, #190a2e 100%);
+  --pill-border: rgba(216, 180, 254, 0.34);
+  --eye-bg: #f3e8ff;
+  --eye-glow: rgba(192, 132, 252, 0.8);
+}
+.preview-pill.pill-theme-coral {
+  --pill-bg: radial-gradient(circle at 50% 18%, #e05a47 0%, #8f2424 58%, #470d12 100%);
+  --pill-border: rgba(253, 164, 175, 0.38);
+  --eye-bg: #fff7ed;
+  --eye-glow: rgba(251, 146, 60, 0.75);
+}
+.preview-pill.pill-theme-copper {
+  --pill-bg: radial-gradient(circle at 50% 18%, #b86b2b 0%, #5c2e0e 58%, #291205 100%);
+  --pill-border: rgba(253, 230, 138, 0.35);
+  --eye-bg: #fef3c7;
+  --eye-glow: rgba(245, 158, 11, 0.78);
+}
+.preview-pill.pill-theme-teal {
+  --pill-bg: radial-gradient(circle at 50% 18%, #127a8a 0%, #093e4a 56%, #041d24 100%);
+  --pill-border: rgba(103, 232, 249, 0.36);
+  --eye-bg: #cffafe;
+  --eye-glow: rgba(34, 211, 238, 0.82);
+}
+.preview-pill.pill-theme-sakura {
+  --pill-bg: radial-gradient(circle at 50% 18%, #fce7f3 0%, #f5b6cf 58%, #c97b9b 100%);
+  --pill-border: rgba(255, 255, 255, 0.65);
+  --pill-gloss: rgba(255, 255, 255, 0.72);
+  --pill-top-shine: rgba(255, 255, 255, 0.82);
+  --pill-bottom-shade: rgba(131, 24, 67, 0.42);
+  --eye-bg: #4c0519;
+  --eye-glow: rgba(159, 18, 57, 0.28);
+}
+.preview-pill.pill-theme-cyber {
+  --pill-bg: radial-gradient(circle at 50% 18%, #3b3fa8 0%, #1b1b59 56%, #0b0a29 100%);
+  --pill-border: rgba(129, 140, 248, 0.42);
+  --eye-bg: #67e8f9;
+  --eye-glow: rgba(34, 211, 238, 0.9);
+}
+.preview-pill.pill-theme-sage {
+  --pill-bg: radial-gradient(circle at 50% 18%, #6a8a78 0%, #3d5749 58%, #213229 100%);
+  --pill-border: rgba(187, 247, 208, 0.3);
+  --eye-bg: #f0fdf4;
+  --eye-glow: rgba(167, 243, 208, 0.65);
+}
+
+/* Preview State Rings & Eye Overrides */
+.preview-state-listening .preview-pill,
+.preview-state-thinking .preview-pill,
+.preview-state-speaking .preview-pill,
+.preview-state-acting .preview-pill {
+  border-color: transparent;
+  box-shadow:
+    inset 0 2px 4px var(--pill-top-shine),
+    inset 0 -7px 12px var(--pill-bottom-shade),
+    0 8px 18px rgba(0, 0, 0, 0.42),
+    0 0 16px var(--dash-orbit-glow, rgba(52, 211, 153, 0.34));
+}
+
+.preview-state-listening .preview-pill::after,
+.preview-state-thinking .preview-pill::after,
+.preview-state-speaking .preview-pill::after,
+.preview-state-acting .preview-pill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--dash-orbit-angle),
+    var(--dash-orbit-faint) 0deg 220deg,
+    var(--dash-orbit-mid) 280deg,
+    var(--dash-orbit-color) 335deg,
+    var(--dash-orbit-tip) 360deg
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: dash-orbit-spin 1.3s linear infinite;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.preview-state-listening {
+  --dash-orbit-color: #34d399;
+  --dash-orbit-tip: #a7f3d0;
+  --dash-orbit-mid: rgba(52, 211, 153, 0.55);
+  --dash-orbit-faint: rgba(52, 211, 153, 0.12);
+  --dash-orbit-glow: rgba(52, 211, 153, 0.34);
+}
+.preview-state-listening .preview-eye {
+  background: #d1fae5;
+  box-shadow: 0 0 14px rgba(52, 211, 153, 0.85);
+}
+.preview-state-listening .preview-pill.pill-light .preview-eye {
+  background: #047857;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.55);
+}
+
+.preview-state-thinking {
+  --dash-orbit-color: #fbbf24;
+  --dash-orbit-tip: #fde68a;
+  --dash-orbit-mid: rgba(251, 191, 36, 0.55);
+  --dash-orbit-faint: rgba(251, 191, 36, 0.12);
+  --dash-orbit-glow: rgba(251, 191, 36, 0.32);
+}
+.preview-state-thinking .preview-eye {
+  background: #fef3c7;
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.8);
+  animation: dash-eye-think 0.9s ease-in-out infinite alternate;
+}
+.preview-state-thinking .preview-pill.pill-light .preview-eye {
+  background: #b45309;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.55);
+}
+
+.preview-state-speaking {
+  --dash-orbit-color: #38bdf8;
+  --dash-orbit-tip: #bae6fd;
+  --dash-orbit-mid: rgba(56, 189, 248, 0.55);
+  --dash-orbit-faint: rgba(56, 189, 248, 0.12);
+  --dash-orbit-glow: rgba(56, 189, 248, 0.34);
+}
+.preview-state-speaking .preview-eye {
+  background: #e0f2fe;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.85);
+  animation: dash-eye-speak 0.45s ease-in-out infinite alternate;
+}
+.preview-state-speaking .preview-pill.pill-light .preview-eye {
+  background: #0369a1;
+  box-shadow: 0 0 10px rgba(14, 165, 233, 0.55);
+}
+
+.preview-state-acting {
+  --dash-orbit-color: #fb7185;
+  --dash-orbit-tip: #fda4af;
+  --dash-orbit-mid: rgba(251, 113, 133, 0.55);
+  --dash-orbit-faint: rgba(251, 113, 133, 0.12);
+  --dash-orbit-glow: rgba(251, 113, 133, 0.36);
+}
+.preview-state-acting .preview-eye {
+  background: #ffe4e6;
+  box-shadow: 0 0 14px rgba(251, 113, 133, 0.85);
+}
+.preview-state-acting .preview-pill.pill-light .preview-eye {
+  background: #be123c;
+  box-shadow: 0 0 10px rgba(244, 63, 94, 0.55);
+}
+
+.appearance-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  align-items: flex-end;
+}
+
+.appearance-ctrl-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.appearance-ctrl-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+@keyframes dash-orbit-spin {
+  to { --dash-orbit-angle: 360deg; }
+}
+
+@keyframes dash-eye-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.12); }
+}
+
+@keyframes dash-eye-drift {
+  0%, 100% { translate: 0 0; }
+  35% { translate: 2px -1px; }
+  70% { translate: -2px 1px; }
+}
+
+@keyframes dash-eye-think {
+  from { transform: translateX(-3px) scaleY(0.85); }
+  to { transform: translateX(3px) scaleY(1.05); }
+}
+
+@keyframes dash-eye-speak {
+  from { transform: scaleY(0.75); }
+  to { transform: scaleY(1.15); }
+}
+
+

@@ -1,7 +1,7 @@
 # Terms and Conditions of Use — MIKO
 
 **Effective Date:** December 15, 2026  
-**Latest Software Version:** v1.5.0  
+**Latest Software Version:** v1.5.1  
 **Project:** MIKO (Rust / Tauri v2 Desktop Companion)  
 **Repository:** https://github.com/navzar81-dev/MIKO  
 
@@ -10,7 +10,7 @@ By downloading, installing, compiling, or using **MIKO** ("the Software"), you (
 ---
 
 ## 1. Relationship to the Apache License 2.0
-The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.5.0** — `MIKO_1.5.0_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
+The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.5.1** — `MIKO_1.5.1_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
 
 ---
 

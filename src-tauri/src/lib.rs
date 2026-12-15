@@ -4356,6 +4356,24 @@ mod tests {
     }
 
     #[test]
+    fn ui_config_pill_theme_defaults_and_roundtrips() {
+        let legacy: config::UIConfig =
+            serde_json::from_str(r#"{"notch_y_offset": 8, "theme_mode": "light"}"#)
+                .expect("legacy UIConfig deserialization failed");
+        assert_eq!(legacy.pill_theme, "obsidian");
+        assert_eq!(legacy.notch_y_offset, 8);
+        assert_eq!(legacy.theme_mode, "light");
+
+        let custom = config::UIConfig {
+            pill_theme: "sapphire".to_string(),
+            ..Default::default()
+        };
+        let serialized = serde_json::to_string(&custom).expect("serialize UIConfig");
+        let parsed: config::UIConfig = serde_json::from_str(&serialized).expect("parse UIConfig");
+        assert_eq!(parsed.pill_theme, "sapphire");
+    }
+
+    #[test]
     #[ignore]
     fn test_live_onnx_silero_vad_and_openwakeword() {
         let rt = tokio::runtime::Runtime::new().unwrap();

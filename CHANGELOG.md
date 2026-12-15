@@ -5,6 +5,11 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-15
+
+### Added
+- **12 Glossy 3D Capsule Colorways & Dashboard `System -> Appearance` Tab (`config.rs`, `styles.css`, `index.html`, `app.js`, `dashboard.html`, `dashboard.css`, `dashboard.js`)**: Adds 12 animated 3D glossy capsule shades (`Obsidian Slate`, `Midnight Sapphire`, `Emerald Forest`, `Arctic Pearl`, `Champagne Titanium`, `Cosmic Amethyst`, `Sunset Coral`, `Copper Ember`, `Ocean Teal`, `Sakura Quartz`, `Cyber Indigo`, and `Sage Ceramic`) persisted via `UIConfig.pill_theme` (`"obsidian"` default). Introduces a dedicated **System -> Appearance** Dashboard tab with live interactive state previews (`Idle`, `Listening`, `Thinking`, `Speaking`, `Acting`), instant one-click apply to the floating MIKO pill, Dark/Light mode & Notch Y-Offset controls, high-contrast active-state eye colors for light ceramic/pearl/titanium/sakura shells, and a synced **Capsule Shade** selector with live preview in Quick Settings.
+
 ## [1.5.0] - 2026-12-15
 
 ### Added

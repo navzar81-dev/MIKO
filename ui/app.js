@@ -140,6 +140,32 @@ function setBtnIcon(btn, symbolId) {
   if (useEl) useEl.setAttribute("href", symbolId);
 }
 
+const VALID_PILL_THEMES = new Set([
+  "obsidian",
+  "sapphire",
+  "emerald",
+  "pearl",
+  "titanium",
+  "amethyst",
+  "coral",
+  "copper",
+  "teal",
+  "sakura",
+  "cyber",
+  "sage",
+]);
+const LIGHT_PILL_THEMES = new Set(["pearl", "titanium", "sakura"]);
+
+function applyPillTheme(themeId) {
+  if (!notchPill) return;
+  const id = VALID_PILL_THEMES.has(themeId) ? themeId : "obsidian";
+  Array.from(notchPill.classList)
+    .filter((c) => c.startsWith("pill-theme-"))
+    .forEach((c) => notchPill.classList.remove(c));
+  notchPill.classList.add(`pill-theme-${id}`);
+  notchPill.classList.toggle("pill-light", LIGHT_PILL_THEMES.has(id));
+}
+
 function applyTheme(mode) {
   themeMode = mode === "light" ? "light" : "dark";
   document.body.classList.toggle("theme-light", themeMode === "light");
@@ -283,6 +309,7 @@ async function init() {
   currentConfig = await invoke("get_config");
   ttsReplyEnabled = Boolean(currentConfig.voice?.tts_enabled ?? true);
   applyTheme(currentConfig.ui?.theme_mode || "dark");
+  applyPillTheme(currentConfig.ui?.pill_theme || "obsidian");
   syncTtsButton();
   try {
     const boot = await invoke("get_boot_status");
@@ -381,6 +408,7 @@ listen("miko-event", (e) => {
     ttsReplyEnabled = Boolean(currentConfig.voice?.tts_enabled ?? true);
     syncTtsButton();
     applyTheme(currentConfig.ui?.theme_mode || "dark");
+    applyPillTheme(currentConfig.ui?.pill_theme || "obsidian");
     refreshStatus();
   } else if (event === "toggle_hotkey") {
     setExpanded(!expanded);
@@ -677,6 +705,11 @@ document.getElementById("btn-settings").addEventListener("click", async () => {
   document.getElementById("cfg-baseurl").value = currentConfig.llm.base_url || "";
   document.getElementById("cfg-wake-phrases").value = (currentConfig.voice.wake_phrases || []).join(", ");
   document.getElementById("cfg-y-offset").value = currentConfig.ui.notch_y_offset ?? 6;
+  const pillThemeSel = document.getElementById("cfg-pill-theme");
+  if (pillThemeSel) {
+    const pt = VALID_PILL_THEMES.has(currentConfig.ui?.pill_theme) ? currentConfig.ui.pill_theme : "obsidian";
+    pillThemeSel.value = pt;
+  }
   const lang = currentConfig.voice.language || "en-US";
   document.getElementById("cfg-language").value = lang;
   const rateSel = document.getElementById("cfg-tts-rate");
@@ -710,6 +743,10 @@ document.getElementById("btn-settings").addEventListener("click", async () => {
 
 document.getElementById("cfg-language")?.addEventListener("change", (e) => {
   populateDrawerVoiceSelect("cfg-tts-voice", e.target.value, "");
+});
+
+document.getElementById("cfg-pill-theme")?.addEventListener("change", (e) => {
+  applyPillTheme(e.target.value);
 });
 
 document.getElementById("btn-cfg-install-local")?.addEventListener("click", async () => {
@@ -765,6 +802,7 @@ document.getElementById("cfg-apikey")?.addEventListener("blur", () => {
 });
 
 document.getElementById("btn-cancel-settings").addEventListener("click", () => {
+  applyPillTheme(currentConfig?.ui?.pill_theme || "obsidian");
   settingsView.classList.add("hidden");
   chatView.classList.remove("hidden");
 });
@@ -791,6 +829,8 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
     .map((s) => s.trim())
     .filter(Boolean);
   currentConfig.ui.notch_y_offset = Number(document.getElementById("cfg-y-offset").value) || 6;
+  currentConfig.ui.pill_theme = document.getElementById("cfg-pill-theme")?.value || "obsidian";
+  applyPillTheme(currentConfig.ui.pill_theme);
   currentConfig.voice.language = document.getElementById("cfg-language").value || "en-US";
   currentConfig.voice.tts_voice = document.getElementById("cfg-tts-voice").value || "en-US-JennyNeural";
   currentConfig.voice.tts_rate = Number(document.getElementById("cfg-tts-rate")?.value ?? 8);

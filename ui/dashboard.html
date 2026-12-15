@@ -36,6 +36,12 @@
     <symbol id="ico-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
       <line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="currentColor"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="currentColor"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2" fill="currentColor"/>
     </symbol>
+    <symbol id="ico-palette" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 5-5 9 9 0 0 0-9-4z"/>
+      <circle cx="7.5" cy="10.5" r="1" fill="currentColor"/>
+      <circle cx="10.5" cy="7.5" r="1" fill="currentColor"/>
+      <circle cx="14.5" cy="7.5" r="1" fill="currentColor"/>
+    </symbol>
   </svg>
   <div class="layout">
     <aside class="sidebar">
@@ -60,10 +66,11 @@
 
         <div class="nav-group">System</div>
         <button class="nav-item" data-tab="settings"><span class="nav-left"><svg class="nav-ico"><use href="#ico-settings"/></svg>Brain, Voice &amp; UI</span></button>
+        <button class="nav-item" data-tab="appearance"><span class="nav-left"><svg class="nav-ico"><use href="#ico-palette"/></svg>Appearance</span></button>
       </nav>
       <div class="sb-footer">
         <div class="sb-version-row">
-          <span id="dash-version" class="version-pill">v1.5.0</span>
+          <span id="dash-version" class="version-pill">v1.5.1</span>
           <button id="btn-check-update" class="update-check-btn">Check Updates</button>
         </div>
         <button id="dash-theme-btn" class="theme-btn">🌙 Dark Mode</button>
@@ -548,6 +555,53 @@
             </div>
           </div>
           <div id="d-save-status" class="muted-text" style="margin-top:8px;"></div>
+        </div>
+      </section>
+
+      <!-- Appearance -->
+      <section id="tab-appearance" class="tab-panel hidden">
+        <div class="panel-head">
+          <h1>Appearance</h1>
+          <div class="cat-pills" id="app-state-pills" role="group" aria-label="Preview MIKO state">
+            <button type="button" class="cat-pill active" data-state="idle">Idle</button>
+            <button type="button" class="cat-pill" data-state="listening">Listening</button>
+            <button type="button" class="cat-pill" data-state="thinking">Thinking</button>
+            <button type="button" class="cat-pill" data-state="speaking">Speaking</button>
+            <button type="button" class="cat-pill" data-state="acting">Acting</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-title">MIKO Capsule Shade</div>
+          <p class="muted-text" style="margin-bottom:14px;">Choose MIKO's 3D glossy capsule shade. Click any style to apply live to your floating pill.</p>
+          <div id="pill-theme-grid" class="pill-theme-grid preview-state-idle"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Interface &amp; Pill Position</div>
+          <div class="appearance-controls-row">
+            <div class="appearance-ctrl-group">
+              <div class="appearance-ctrl-label">Dashboard &amp; Drawer Theme</div>
+              <div class="row" style="gap:8px;">
+                <button id="app-theme-dark" type="button">🌙 Dark Mode</button>
+                <button id="app-theme-light" type="button">☀️ Light Mode</button>
+              </div>
+            </div>
+            <div class="appearance-ctrl-group">
+              <div class="appearance-ctrl-label">Notch Y-Offset (px)</div>
+              <div class="row" style="gap:8px;">
+                <input id="app-y-offset" type="number" min="0" max="120" value="6" style="width:84px;" />
+                <button id="btn-app-save-offset" type="button" class="primary">Save Offset</button>
+              </div>
+            </div>
+            <div class="appearance-ctrl-group">
+              <div class="appearance-ctrl-label">Window Layout</div>
+              <div class="row" style="gap:8px; flex-wrap:wrap;">
+                <button id="btn-app-snap" type="button">Snap to Notch</button>
+                <button id="btn-app-reset-drawer" type="button">Reset Drawer Size</button>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </main>
