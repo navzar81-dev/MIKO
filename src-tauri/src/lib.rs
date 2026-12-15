@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use skills::{SkillInfo, SkillRegistry};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WindowEvent};
@@ -50,6 +50,8 @@ pub struct AppState {
     pub thinking_log: Mutex<Vec<Value>>,
     pub next_thinking_id: AtomicU64,
     pub last_user_prompt: Mutex<String>,
+    pub barge_in_prompt: Arc<Mutex<Option<String>>>,
+    pub barge_in_stop_only: Arc<AtomicBool>,
 }
 
 #[derive(Serialize)]
@@ -601,8 +603,23 @@ pub fn match_fast_desktop_action(raw: &str) -> Option<FastActionPlan> {
         "new tab" | "open new tab" | "open a new tab" => {
             return Some(plan("press_hotkey", json!({"keys": ["ctrl", "t"]}), None));
         }
-        "close tab" | "close this tab" | "close current tab" | "close the current tab" => {
-            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "w"]}), None));
+        "close tab"
+        | "close this tab"
+        | "close current tab"
+        | "close the current tab"
+        | "close active tab"
+        | "close the active tab"
+        | "close browser tab"
+        | "close this browser tab"
+        | "close current browser tab"
+        | "close the current browser tab"
+        | "close active browser tab"
+        | "close the active browser tab" => {
+            return Some(plan(
+                "close_browser_tab",
+                json!({"title_contains": "__active__"}),
+                None,
+            ));
         }
         "reopen tab" | "reopen closed tab" | "reopen last tab" => {
             return Some(plan(
@@ -774,12 +791,134 @@ fn is_fast_path_miss_or_error(res: &str) -> bool {
         || lower.starts_with("blocked")
         || lower.starts_with("tool error")
         || lower.contains("failed:")
+        || lower.contains("aborted")
+        || lower.contains("did not receive")
+        || lower.contains("could not")
+        || lower.contains("unable to")
         || lower.contains("no matching")
         || lower.contains("not found")
         || lower.contains("could not find")
         || lower.contains("no browser tab")
+        || lower.contains("no open browser tab")
+        || lower.contains("no visible window")
         || lower.contains("no window")
+        || lower.contains("multiple open browser tabs")
         || lower.contains("timed out")
+}
+
+async fn speak_with_barge_in(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    reply: &str,
+    cfg_voice: &config::VoiceConfig,
+    cfg_llm: &LLMConfig,
+) {
+    if !cfg_voice.tts_enabled {
+        return;
+    }
+    if let Ok(mut bp) = state.barge_in_prompt.lock() {
+        *bp = None;
+    }
+    state.barge_in_stop_only.store(false, Ordering::SeqCst);
+
+    let watcher = if cfg_voice.voice_barge_in && reply.trim().len() > 16 {
+        let app_b = app.clone();
+        let st_b = state.clone();
+        let vc_b = cfg_voice.clone();
+        let llm_b = cfg_llm.clone();
+        Some(tauri::async_runtime::spawn(async move {
+            // Brief settle delay so initial speaker burst doesn't self-trigger
+            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            let lang = if vc_b.language.trim().is_empty() {
+                "en-US".to_string()
+            } else {
+                vc_b.language.clone()
+            };
+            while st_b.voice.is_speaking.load(Ordering::SeqCst)
+                && !st_b.abort_actions.load(Ordering::SeqCst)
+            {
+                let v = st_b.voice.clone();
+                let thresh = vc_b.mic_energy_threshold;
+                let pcm = tokio::task::spawn_blocking(move || v.listen_barge_in_chunk(2, thresh))
+                    .await
+                    .unwrap_or_default();
+                if pcm.is_empty() || !st_b.voice.is_speaking.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let spoken = voice::transcribe_pcm_16k(&pcm, &lang, &llm_b).await;
+                if spoken.is_empty() || !st_b.voice.is_speaking.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let active_spoken = st_b
+                    .voice
+                    .active_spoken_text
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                match voice::classify_barge_in(&spoken, &active_spoken, &vc_b.wake_phrases) {
+                    voice::BargeInAction::Ignore => {
+                        st_b.voice.log_diag(&format!("Barge-in ignored (echo/noise): '{}'", spoken));
+                    }
+                    voice::BargeInAction::StopOnly => {
+                        st_b.voice.log_diag(&format!("BARGE-IN STOP: '{}'", spoken));
+                        st_b.barge_in_stop_only.store(true, Ordering::SeqCst);
+                        st_b.voice.stop_speaking();
+                        push_thinking_entry(
+                            &app_b,
+                            &st_b,
+                            "info",
+                            "Voice Interrupted",
+                            &format!("Stopped speaking on '{}'", spoken),
+                        );
+                        let _ = app_b.emit("miko-event", json!({"event": "barge_in", "data": {"action": "stop"}}));
+                        break;
+                    }
+                    voice::BargeInAction::InterruptWithPrompt(new_cmd) => {
+                        st_b.voice.log_diag(&format!("BARGE-IN PROMPT: '{}' -> '{}'", spoken, new_cmd));
+                        if let Ok(mut bp) = st_b.barge_in_prompt.lock() {
+                            *bp = Some(new_cmd.clone());
+                        }
+                        st_b.voice.stop_speaking();
+                        push_thinking_entry(
+                            &app_b,
+                            &st_b,
+                            "info",
+                            "Voice Interrupted",
+                            &format!("New command while speaking: '{}'", new_cmd),
+                        );
+                        let _ = app_b.emit(
+                            "miko-event",
+                            json!({"event": "barge_in", "data": {"action": "prompt", "text": new_cmd}}),
+                        );
+                        break;
+                    }
+                }
+            }
+        }))
+    } else {
+        None
+    };
+
+    let v = state.voice.clone();
+    let vc = cfg_voice.clone();
+    let r = reply.to_string();
+    let _ = tokio::task::spawn_blocking(move || v.speak_blocking(&r, &vc)).await;
+
+    if let Some(w) = watcher {
+        w.abort();
+    }
+
+    // If user interrupted a typed/drawer spoken reply (not already in conversation loop),
+    // seamlessly hand off into conversation mode with their new command (or listening state).
+    if !state.conv_running.load(Ordering::SeqCst) {
+        let queued = state.barge_in_prompt.lock().ok().and_then(|mut g| g.take());
+        if let Some(cmd) = queued {
+            start_conv_task(app.clone(), state.clone(), cmd);
+        } else if state.barge_in_stop_only.swap(false, Ordering::SeqCst) {
+            VoiceEngine::play_wake_chime();
+            start_conv_task(app.clone(), state.clone(), String::new());
+        }
+    }
 }
 
 async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, speak_reply: bool) {
@@ -986,10 +1125,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
             let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": next_state}}));
             let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": reply, "prompt": clean}}));
             if speak_reply {
-                let v = state.voice.clone();
-                let vc = cfg_voice.clone();
-                let r = reply.clone();
-                let _ = tokio::task::spawn_blocking(move || v.speak_blocking(&r, &vc)).await;
+                speak_with_barge_in(&app, &state, &reply, &cfg_voice, &cfg_llm).await;
             }
             let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
             task_guard.finished_cleanly = true;
@@ -1212,10 +1348,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
             let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": next_state}}));
             let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": reply, "prompt": clean}}));
             if speak_reply {
-                let v = state.voice.clone();
-                let vc = cfg_voice.clone();
-                let r = reply.clone();
-                let _ = tokio::task::spawn_blocking(move || v.speak_blocking(&r, &vc)).await;
+                speak_with_barge_in(&app, &state, &reply, &cfg_voice, &cfg_llm).await;
             }
 
             let trace_summary = learning::TurnTraceSummary {
@@ -1766,6 +1899,17 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
         }
         let mut empty_cycles: u8 = 0;
         while state.voice.in_conversation.load(Ordering::SeqCst) {
+            // If the user interrupted MIKO mid-speech with a new command, run it immediately
+            if let Some(interrupted_cmd) = state.barge_in_prompt.lock().ok().and_then(|mut g| g.take()) {
+                empty_cycles = 0;
+                let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": interrupted_cmd}}));
+                run_prompt_cancellable(app.clone(), state.clone(), interrupted_cmd, true).await;
+                continue;
+            }
+            if state.barge_in_stop_only.swap(false, Ordering::SeqCst) {
+                empty_cycles = 0;
+            }
+
             let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
             let (thresh, lang, llm_cfg, voice_cfg) = {
                 let c = state.cfg.lock().unwrap();
@@ -1778,7 +1922,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
             if !state.voice.in_conversation.load(Ordering::SeqCst) {
                 break;
             }
-            let cmd = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
+            let mut cmd = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
             if cmd.is_empty() {
                 empty_cycles += 1;
                 if empty_cycles >= 3 {
@@ -1787,6 +1931,15 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 continue;
             }
             empty_cycles = 0;
+            // If user repeats the wake phrase during the follow-up window, strip it cleanly
+            let (re_woke, rem) = match_wake_phrase(&cmd, &voice_cfg.wake_phrases);
+            if re_woke {
+                if rem.trim().is_empty() {
+                    VoiceEngine::play_wake_chime();
+                    continue;
+                }
+                cmd = rem;
+            }
             let norm = normalize_phrase(&cmd);
             if ["stop listening", "go to sleep", "bye miko", "sleep miko"]
                 .iter()
@@ -2504,6 +2657,8 @@ pub fn run() {
         thinking_log: Mutex::new(Vec::new()),
         next_thinking_id: AtomicU64::new(0),
         last_user_prompt: Mutex::new(String::new()),
+        barge_in_prompt: Arc::new(Mutex::new(None)),
+        barge_in_stop_only: Arc::new(AtomicBool::new(false)),
     });
 
     tauri::Builder::default()
@@ -2649,10 +2804,17 @@ pub fn run() {
                 );
             });
 
-            // Background wake-word loop (zero-gap persistent buffer + instant chime)
+            // Background wake-word loop (zero-gap continuous capture + non-blocking concurrent STT)
             let app_wake = app.handle().clone();
             let st_wake = state.clone();
             tauri::async_runtime::spawn(async move {
+                struct InFlightGuard(Arc<AtomicUsize>);
+                impl Drop for InFlightGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let stt_in_flight = Arc::new(AtomicUsize::new(0));
                 loop {
                     let (wake_on, in_conv, speaking, thresh, lang, wake_phrases, llm_cfg) = {
                         let c = st_wake.cfg.lock().unwrap();
@@ -2681,19 +2843,36 @@ pub fn run() {
                     if pcm.is_empty() {
                         continue;
                     }
-                    let txt = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
-                    if !txt.is_empty() {
+                    // Dispatch STT asynchronously (up to 2 concurrent) so the mic listener resumes with zero blind gap
+                    if stt_in_flight.load(Ordering::SeqCst) >= 2 {
+                        continue;
+                    }
+                    stt_in_flight.fetch_add(1, Ordering::SeqCst);
+                    let inflight_c = stt_in_flight.clone();
+                    let app_t = app_wake.clone();
+                    let st_t = st_wake.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _guard = InFlightGuard(inflight_c);
+                        let txt = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
+                        if txt.is_empty() {
+                            return;
+                        }
+                        if st_t.voice.in_conversation.load(Ordering::SeqCst)
+                            || st_t.voice.is_speaking.load(Ordering::SeqCst)
+                        {
+                            return;
+                        }
                         let (matched, rem) = match_wake_phrase(&txt, &wake_phrases);
                         if matched {
-                            st_wake.voice.log_diag(&format!("WAKE MATCH: '{}' -> rem='{}'", txt, rem));
+                            st_t.voice.log_diag(&format!("WAKE MATCH: '{}' -> rem='{}'", txt, rem));
                             VoiceEngine::play_wake_chime();
-                            let _ = app_wake.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
-                            let _ = app_wake.emit("miko-event", json!({"event": "wake", "data": {"remainder": rem}}));
-                            start_conv_task(app_wake.clone(), st_wake.clone(), rem);
+                            let _ = app_t.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
+                            let _ = app_t.emit("miko-event", json!({"event": "wake", "data": {"remainder": rem}}));
+                            start_conv_task(app_t, st_t, rem);
                         } else {
-                            st_wake.voice.log_diag(&format!("Wake miss (pcm={} samples): '{}'", pcm.len(), txt));
+                            st_t.voice.log_diag(&format!("Wake miss (pcm={} samples): '{}'", pcm.len(), txt));
                         }
-                    }
+                    });
                 }
             });
 
@@ -3885,5 +4064,90 @@ mod tests {
         assert_eq!(skill_lines.len(), 5);
         assert!(skill_lines[0].contains("zzz-pc-helper"), "bundled must be first, got: {}", skill_lines[0]);
         assert!(skill_lines[1].contains("mmm-my-workflow"), "custom must be second, got: {}", skill_lines[1]);
+    }
+
+    #[test]
+    fn test_wake_phrase_real_log_aliases() {
+        let phrases = vec![
+            "hey miko".to_string(),
+            "miko wake up".to_string(),
+            "wake up buddy".to_string(),
+        ];
+        assert_eq!(voice::match_wake_phrase("Amigo", &phrases), (true, "".to_string()));
+        assert_eq!(voice::match_wake_phrase("Premi ko", &phrases), (true, "".to_string()));
+        assert_eq!(voice::match_wake_phrase("Army ko wake up", &phrases), (true, "".to_string()));
+        assert_eq!(voice::match_wake_phrase("Mimi ko", &phrases), (true, "".to_string()));
+        assert_eq!(
+            voice::match_wake_phrase("chemical can you click on filings please", &phrases),
+            (true, "can you click on filings please".to_string())
+        );
+        assert_eq!(voice::match_wake_phrase("make a wake up", &phrases), (true, "".to_string()));
+        assert_eq!(voice::match_wake_phrase("wake up me go", &phrases), (true, "".to_string()));
+
+        // Negative guardrails: casual sentences must NOT false-trigger
+        assert_eq!(voice::match_wake_phrase("he is my amigo from college", &phrases).0, false);
+        assert_eq!(voice::match_wake_phrase("chemical engineering textbook", &phrases).0, false);
+    }
+
+    #[test]
+    fn test_barge_in_classifier_echo_and_interrupt() {
+        let phrases = vec!["hey miko".to_string(), "miko wake up".to_string()];
+        let spoken = "The Samsung Galaxy S26 Ultra features a 200 megapixel camera and Snapdragon processor.";
+
+        // Echo of MIKO's own speech must be ignored
+        assert_eq!(
+            voice::classify_barge_in("Galaxy S26 Ultra features a 200 megapixel camera", spoken, &phrases),
+            voice::BargeInAction::Ignore
+        );
+
+        // Explicit stop / wake-only -> StopOnly
+        assert_eq!(voice::classify_barge_in("stop", spoken, &phrases), voice::BargeInAction::StopOnly);
+        assert_eq!(voice::classify_barge_in("wait", spoken, &phrases), voice::BargeInAction::StopOnly);
+        assert_eq!(voice::classify_barge_in("hey miko", spoken, &phrases), voice::BargeInAction::StopOnly);
+
+        // Wake or interrupt + new command -> InterruptWithPrompt
+        assert_eq!(
+            voice::classify_barge_in("hey miko open Spotify", spoken, &phrases),
+            voice::BargeInAction::InterruptWithPrompt("open spotify".to_string())
+        );
+        assert_eq!(
+            voice::classify_barge_in("wait close YouTube tab", spoken, &phrases),
+            voice::BargeInAction::InterruptWithPrompt("close youtube tab".to_string())
+        );
+        assert_eq!(
+            voice::classify_barge_in("actually open Notepad", spoken, &phrases),
+            voice::BargeInAction::InterruptWithPrompt("open notepad".to_string())
+        );
+
+        // Distinct non-echo human speech (>= 2 content words, < 35% overlap) -> InterruptWithPrompt
+        assert_eq!(
+            voice::classify_barge_in("check weather in Dubai", spoken, &phrases),
+            voice::BargeInAction::InterruptWithPrompt("check weather in Dubai".to_string())
+        );
+    }
+
+    #[test]
+    fn test_close_active_tab_fast_path_and_aborted_error_safety() {
+        let p_active = match_fast_desktop_action("close the active browser tab").unwrap();
+        assert_eq!(p_active.tool, "close_browser_tab");
+        assert_eq!(p_active.args["title_contains"], "__active__");
+
+        let p_this = match_fast_desktop_action("close this tab").unwrap();
+        assert_eq!(p_this.tool, "close_browser_tab");
+        assert_eq!(p_this.args["title_contains"], "__active__");
+
+        let aborted_msg = "Browser window did not receive keyboard focus; aborted closing tab to avoid closing the wrong window.";
+        assert!(is_fast_path_miss_or_error(aborted_msg));
+        let aborted_batch = vec![(
+            "call_1".to_string(),
+            "close_browser_tab".to_string(),
+            aborted_msg.to_string(),
+        )];
+        assert!(!llm::can_short_circuit_action_turn(
+            "close the active browser tab",
+            &aborted_batch,
+            false,
+            false
+        ));
     }
 }

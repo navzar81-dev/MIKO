@@ -1,17 +1,17 @@
 # MIKO Project Summary & Architecture Guide
 
-**Version:** `1.4.5` (Pure Rust + Tauri v2 Edition)  
+**Version:** `1.4.6` (Pure Rust + Tauri v2 Edition)  
 **Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
 **Website Companion Directory:** `C:\Users\User\Software Projects\miko-assistant\website`  
-**Status:** `v1.4.5` production-built (`3.58 MiB` / `3,754,044` bytes signed NSIS installer), tested (`49 passed; 0 failed`), tagged (`v1.4.5`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
+**Status:** `v1.4.6` production-built (`3.59 MiB` / `3,767,986` bytes signed NSIS installer), tested (`52 passed; 0 failed`), tagged (`v1.4.6`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
 
 ---
 
 ## 1. Project Overview & Live Links
 
-**MIKO** is an ultra-lightweight (`3.58 MiB` / `3,754,044` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
+**MIKO** is an ultra-lightweight (`3.59 MiB` / `3,767,986` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
 
-- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.4.5`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
+- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.4.6`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
 - **Live Website & Auto-Updater (Cloudflare Pages):** https://miko-assistant.pages.dev (`https://miko-assistant.pages.dev/updates/latest.json`)
   - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `67ae1c7b-1b0b-468b-9339-811c19ca6c3c`)
   - **Cloudflare Account ID:** `16ce5291fa2973025e9e59f160030258` (`navzar81@gmail.com`)
@@ -50,9 +50,9 @@
 
 ### B. Companion Website (`miko-assistant/website/`)
 - `index.html`, `styles.css`, `app.js`, `terms.html`
-- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.4.5`)
+- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.4.6`)
 - `assets/` — Theme-synced `1080×1080` H.264 looping launch videos & posters (Dark & Light)
-- `downloads/MIKO_1.4.5_x64-setup.exe` (`3.58 MiB` / `3,754,044` bytes; prior `1.0.0`–`1.4.4` installers archived in `downloads/`)
+- `downloads/MIKO_1.4.6_x64-setup.exe` (`3.59 MiB` / `3,767,986` bytes; prior `1.0.0`–`1.4.5` installers archived in `downloads/`)
 
 ### C. Runtime User Data & Local Install (Outside Repo)
 - **User Data (`%USERPROFILE%\.miko-rust\`):** `config.json`, `miko_memory.db`, `custom_skills/`, `voice_debug.log`, `last_click_debug.jpg`
@@ -66,7 +66,7 @@
 - **Windows / Input / Automation:** `windows-sys 0.59` (`Win32_UI_WindowsAndMessaging`, `Win32_Foundation`, `Win32_UI_Input_KeyboardAndMouse`), `xcap 0.3`, `image 0.25` (`jpeg`, `png`), `sysinfo 0.33`, `arboard 3`
 - **Networking & Storage:** `tokio 1`, `reqwest 0.12` (`json`, `rustls-tls`), `rustls 0.23` (`ring`), `rusqlite 0.32` (`bundled` with SQLite FTS5), `serde` / `serde_json`, `chrono 0.4`, `base64 0.22`
 - **Audio & Voice:** `cpal 0.15`, `hound 3.5`, `rodio 0.20`, `msedge-tts 0.4`, `tts 0.26` (WinRT `SpeechSynthesizer` + PowerShell SAPI fallback)
-- **Release Profile:** `strip = true`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `opt-level = "s"` (`3.58 MiB` installer)
+- **Release Profile:** `strip = true`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `opt-level = "s"` (`3.59 MiB` installer)
 - **Frontend:** Vanilla HTML/CSS/JS (zero bundler; offline-ready)
 
 ---
@@ -75,7 +75,8 @@
 
 | Version | Commit | Highlights |
 | :--- | :--- | :--- |
-| **`v1.4.5`** | `HEAD` | Zero-LLM real-time desktop action fast-path (media, scroll, tabs, direct OCR/UIA click, focus, hotkeys) with full Dashboard permission & audit enforcement, pre-cached neural `"Done."` TTS ack (`<15ms`), LLM single-action turn short-circuit, boot pre-warmed UIA/OCR worker, fast lossless OCR PNG encoding, detached click debug snapshots, 350ms conversation endpointing, and lean prioritized skill catalog (`bundled` -> `custom` -> top 20) |
+| **`v1.4.6`** | `HEAD` | Zero-delay concurrent wake detection (non-blocking async STT, 50ms ring slicing, rolling ambient floor, real-log phonetic aliases), echo-aware Voice Interrupt / Barge-In while speaking (`voice_barge_in` Dashboard toggle), zero-focus UIA `close_browser_tab` + active-tab fast-path + upgraded foreground focus fallback, and strict `"Error: "` propagation preventing false `"Done."` on aborted actions |
+| **`v1.4.5`** | `aa21208` | Zero-LLM real-time desktop action fast-path (media, scroll, tabs, direct OCR/UIA click, focus, hotkeys) with full Dashboard permission & audit enforcement, pre-cached neural `"Done."` TTS ack (`<15ms`), LLM single-action turn short-circuit, boot pre-warmed UIA/OCR worker, fast lossless OCR PNG encoding, detached click debug snapshots, 350ms conversation endpointing, and lean prioritized skill catalog (`bundled` -> `custom` -> top 20) |
 | **`v1.4.4`** | `3764b4c` | Gemini `503`/`429` exponential backoff retry + fail-fast clean error messages, `gemini-3.5-flash-lite` default & ranked Model Picker, consecutive turn coalescing, endless-thinking loop fix (`TaskRunningGuard` idle guarantee, isolated voice stop-watcher, bounded 24s/25s timeouts, capped Gemini 3.x thinking), and drag-resizable Bento Drawer with persisted dimensions + Thinking panel sync |
 | **`v1.4.3`** | `486c1be` | Live API-key Model Picker dropdown (`list_provider_models`) across Setup, Quick Settings, and Dashboard + 15s bounded `test_connection` with latency readout |
 | **`v1.4.2`** | `7160999` | Persistent zero-gap WASAPI mic capture (`start_mic_capture`), `50ms` wake endpointing, expanded phonetic/Levenshtein wake matching, instant two-tone chime, idle timeout (~18s), and startup countdown badge (`#boot-badge`) |
@@ -93,7 +94,7 @@
 
 Run from inside `C:\Users\User\Software Projects\miko-rust`:
 
-1. **Rust Unit Tests (`49 passed; 0 failed`):**
+1. **Rust Unit Tests (`52 passed; 0 failed`):**
    ```powershell
    cargo test --manifest-path src-tauri\Cargo.toml --offline --release
    ```
@@ -101,7 +102,7 @@ Run from inside `C:\Users\User\Software Projects\miko-rust`:
    ```powershell
    .\scripts\bump-version.ps1 -Version <X.Y.Z>
    ```
-3. **Build Signed Windows NSIS Installer (`3.58 MiB`):**
+3. **Build Signed Windows NSIS Installer (`3.59 MiB`):**
    ```powershell
    $env:TAURI_SIGNING_PRIVATE_KEY = [System.IO.File]::ReadAllText("C:\Users\User\.miko-rust\miko-updater.key")
    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""

@@ -13,10 +13,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, ShowWindow, SM_CXSCREEN,
-    SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SW_RESTORE,
+    BringWindowToTop, EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+    ShowWindow, SwitchToThisWindow, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOW,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -97,24 +97,35 @@ fn bring_hwnd_to_foreground(hwnd: HWND) -> bool {
         if GetForegroundWindow() == hwnd {
             return true;
         }
-        ShowWindow(hwnd, SW_RESTORE);
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
     }
-    std::thread::sleep(Duration::from_millis(60));
+    std::thread::sleep(Duration::from_millis(50));
     if unsafe { GetForegroundWindow() == hwnd } {
         return true;
     }
-    // Brief Alt tap helps Windows release foreground lock to another desktop window
+    // Brief Alt tap + SwitchToThisWindow helps Windows release foreground lock reliably
     let _ = send_inputs(&[
         key_input(0x12, 0, 0),
         key_input(0x12, 0, KEYEVENTF_KEYUP),
     ]);
     unsafe {
-        ShowWindow(hwnd, SW_RESTORE);
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        SwitchToThisWindow(hwnd, 1);
+        BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
     }
-    for _ in 0..3 {
-        std::thread::sleep(Duration::from_millis(60));
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(50));
         if unsafe { GetForegroundWindow() == hwnd } {
             return true;
         }
@@ -908,6 +919,111 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           $resp.out = $lines -join "`n"
         }
       }
+    } elseif ($op -eq 'close_tab') {
+      $needle = "$($req.needle)".Trim().ToLower()
+      $fgHwnd = 0L
+      try { $fgHwnd = [long]$req.fg_hwnd } catch {}
+      $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
+      $btnCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+      $isActiveMode = ($needle -eq '' -or $needle -in @('__active__', 'active', 'current', 'this', 'this tab', 'active tab', 'current tab'))
+      $exact = $null
+      $matches = @()
+      if ($isActiveMode) {
+        $browserWins = @()
+        foreach ($w in $wins) {
+          $wt = $w.Current.Name
+          if (-not $wt) { continue }
+          if ($wt.ToLower() -match 'edge|chrome|brave|firefox|opera|vivaldi') {
+            $browserWins += $w
+          }
+        }
+        $targetWin = $null
+        if ($fgHwnd -ne 0) {
+          foreach ($bw in $browserWins) {
+            if (([IntPtr]$bw.Current.NativeWindowHandle).ToInt64() -eq $fgHwnd) {
+              $targetWin = $bw; break
+            }
+          }
+        }
+        if (-not $targetWin) {
+          foreach ($bw in $browserWins) {
+            if (-not $bw.Current.IsOffscreen) { $targetWin = $bw; break }
+          }
+        }
+        if (-not $targetWin -and $browserWins.Count -gt 0) { $targetWin = $browserWins[0] }
+        if ($targetWin) {
+          $tabs = $targetWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+          foreach ($t in $tabs) {
+            $isSel = $false
+            try {
+              $pat = $t.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+              $isSel = [bool]$pat.Current.IsSelected
+            } catch {}
+            if ($isSel) {
+              $exact = [PSCustomObject]@{ Tab = $t; Win = $targetWin; Name = $t.Current.Name }
+              break
+            }
+          }
+          if (-not $exact -and $tabs.Count -gt 0) {
+            $exact = [PSCustomObject]@{ Tab = $tabs[0]; Win = $targetWin; Name = $tabs[0].Current.Name }
+          }
+        }
+      } else {
+        foreach ($w in $wins) {
+          $wt = $w.Current.Name
+          if (-not $wt) { continue }
+          if ($wt.ToLower() -notmatch 'edge|chrome|brave|firefox|opera|vivaldi') { continue }
+          $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+          foreach ($t in $tabs) {
+            $n = $t.Current.Name
+            if ($n -and $n.ToLower().Contains($needle)) {
+              $matches += [PSCustomObject]@{ Tab = $t; Win = $w; Name = $n }
+            }
+          }
+        }
+        if ($matches.Count -gt 0) {
+          $exact = $matches | Where-Object { $_.Name.ToLower() -eq $needle } | Select-Object -First 1
+          if (-not $exact -and $matches.Count -eq 1) { $exact = $matches[0] }
+        }
+      }
+      $resp.ok = $true
+      if ($exact) {
+        $hwnd = [IntPtr]$exact.Win.Current.NativeWindowHandle
+        $closedViaUia = $false
+        try {
+          $btns = $exact.Tab.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+          $closeBtn = $null
+          foreach ($b in $btns) {
+            $bn = "$($b.Current.Name)".ToLower()
+            if ($bn -match 'close') { $closeBtn = $b; break }
+          }
+          if (-not $closeBtn -and $btns.Count -eq 1) { $closeBtn = $btns[0] }
+          if ($closeBtn) {
+            $inv = $closeBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $inv.Invoke()
+            $closedViaUia = $true
+          }
+        } catch {}
+        if ($closedViaUia) {
+          $resp.out = "CLOSED|$($hwnd.ToInt64())|$($exact.Name)"
+        } else {
+          try {
+            $pat = $exact.Tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            $pat.Select()
+          } catch {}
+          $resp.out = "NEED_HOTKEY|$($hwnd.ToInt64())|$($exact.Name)"
+        }
+      } elseif ($matches.Count -gt 1) {
+        $i = 1
+        $lines = @('MULTIPLE')
+        foreach ($m in ($matches | Select-Object -First 15)) {
+          $lines += "  [$i] $($m.Name)"
+          $i++
+        }
+        $resp.out = $lines -join "`n"
+      } else {
+        $resp.out = 'NOT_FOUND'
+      }
     } elseif ($op -eq 'ui_inspect') {
       $target = "$($req.target)".ToLower()
       $query = "$($req.query)".ToLower()
@@ -1365,18 +1481,58 @@ pub fn navigate_browser_tab(title_contains: &str, url: &str) -> Result<String, S
     Ok(format!("Navigated existing '{}' tab to {}.", title_contains, target_url))
 }
 
-/// Closes an open browser tab matching `title_contains` using Ctrl+W.
+/// Closes an open browser tab matching `title_contains` (or the active browser tab when empty / `"active"` / `"__active__"`).
+/// Uses zero-focus UIA Close-button Invoke first, falling back to foreground activation + Ctrl+W if needed.
 pub fn close_browser_tab(title_contains: &str) -> Result<String, String> {
-    let hwnd = match switch_browser_tab_inner(title_contains)? {
+    let needle = title_contains.trim();
+    let fg_hwnd = unsafe { GetForegroundWindow() as isize };
+    if let Ok(res) = run_warm_uia(json!({
+        "op": "close_tab",
+        "needle": needle,
+        "fg_hwnd": fg_hwnd
+    })) {
+        if let Some(rest) = res.strip_prefix("CLOSED|") {
+            let mut parts = rest.splitn(2, '|');
+            let _hwnd = parts.next();
+            let tab_name = parts.next().unwrap_or(needle).trim();
+            return Ok(format!("Closed browser tab '{}'.", tab_name));
+        }
+        if let Some(rest) = res.strip_prefix("NEED_HOTKEY|") {
+            let mut parts = rest.splitn(2, '|');
+            let hwnd_val = parts.next().and_then(|s| s.trim().parse::<isize>().ok()).unwrap_or(0);
+            let tab_name = parts.next().unwrap_or(needle).trim();
+            if hwnd_val == 0
+                || !bring_hwnd_to_foreground(hwnd_val as HWND)
+                || unsafe { GetForegroundWindow() as isize != hwnd_val }
+            {
+                return Err("Error: Browser window did not receive keyboard focus; aborted closing tab to avoid closing the wrong window.".to_string());
+            }
+            wait_ms(90);
+            press_hotkey(&["ctrl".to_string(), "w".to_string()])?;
+            return Ok(format!("Closed browser tab '{}'.", tab_name));
+        }
+        if let Some(rest) = res.strip_prefix("MULTIPLE\n") {
+            return Ok(format!(
+                "Multiple open browser tabs match '{}':\n{}\nAsk the user which tab to close.",
+                title_contains, rest
+            ));
+        }
+        if res.trim() == "NOT_FOUND" {
+            return Err(format!("Error: No open browser tab matched '{}'.", title_contains));
+        }
+    }
+
+    // Fallback if warm UIA worker was unavailable
+    let hwnd = match switch_browser_tab_inner(needle)? {
         SwitchTabOutcome::Selected { hwnd, .. } => hwnd,
         SwitchTabOutcome::Multiple(msg) => return Ok(msg),
     };
     if !bring_hwnd_to_foreground(hwnd as HWND)
         || unsafe { GetForegroundWindow() as isize != hwnd }
     {
-        return Err("Browser window did not receive keyboard focus; aborted closing tab to avoid closing the wrong window.".to_string());
+        return Err("Error: Browser window did not receive keyboard focus; aborted closing tab to avoid closing the wrong window.".to_string());
     }
-    wait_ms(120);
+    wait_ms(90);
     press_hotkey(&["ctrl".to_string(), "w".to_string()])?;
     Ok(format!("Closed browser tab matching '{}'.", title_contains))
 }

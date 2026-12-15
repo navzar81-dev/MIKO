@@ -160,7 +160,7 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "close_browser_tab",
-            "description": "Close an open browser tab matching title_contains.",
+            "description": "Close an open browser tab matching title_contains, or pass empty string / 'active' to close the currently active browser tab.",
             "parameters": {"type": "object", "properties": {"title_contains": {"type": "string"}}, "required": ["title_contains"]}
         }),
         json!({
@@ -235,6 +235,18 @@ pub type PermissionAskFn = Arc<
         + Send
         + Sync,
 >;
+
+fn format_tool_err(e: String) -> String {
+    let low = e.trim().to_ascii_lowercase();
+    if low.starts_with("error")
+        || low.starts_with("[permission_blocked]")
+        || low.starts_with("blocked")
+    {
+        e
+    } else {
+        format!("Error: {}", e)
+    }
+}
 
 fn clip_detail(s: &str, max: usize) -> String {
     let clean = s.trim();
@@ -1263,7 +1275,7 @@ async fn execute_tool_inner(
             tokio::task::spawn_blocking(move || hands::find_text_on_screen(&q, reg.as_deref()))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
-                .unwrap_or_else(|e| e)
+                .unwrap_or_else(format_tool_err)
         }
         "click_text" => {
             let txt = args["text"].as_str().unwrap_or("").to_string();
@@ -1276,7 +1288,7 @@ async fn execute_tool_inner(
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
-            .unwrap_or_else(|e| e)
+            .unwrap_or_else(format_tool_err)
         }
         "locate_on_screen" => {
             let target = args["target"].as_str().unwrap_or("").to_string();
@@ -1287,14 +1299,14 @@ async fn execute_tool_inner(
             let src = args["source"].as_str().map(|s| s.to_string());
             hands::play_music(&query, src.as_deref(), allow_launch)
                 .await
-                .unwrap_or_else(|e| e)
+                .unwrap_or_else(format_tool_err)
         }
         "media_control" => {
             let action = args["action"].as_str().unwrap_or("").to_string();
             tokio::task::spawn_blocking(move || hands::media_control(&action))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
-                .unwrap_or_else(|e| e)
+                .unwrap_or_else(format_tool_err)
         }
         "list_windows" => tokio::task::spawn_blocking(|| {
             let wins = hands::list_windows();
@@ -1317,7 +1329,7 @@ async fn execute_tool_inner(
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
-            .unwrap_or_else(|e| e)
+            .unwrap_or_else(format_tool_err)
         }
         "wait_ms" => {
             let ms = args["ms"].as_u64().unwrap_or(500);
@@ -1339,7 +1351,7 @@ async fn execute_tool_inner(
             tokio::task::spawn_blocking(move || hands::switch_browser_tab(&tc))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
-                .unwrap_or_else(|e| e)
+                .unwrap_or_else(format_tool_err)
         }
         "navigate_browser_tab" => {
             let tc = args["title_contains"].as_str().unwrap_or("").to_string();
@@ -1347,14 +1359,14 @@ async fn execute_tool_inner(
             tokio::task::spawn_blocking(move || hands::navigate_browser_tab(&tc, &url))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
-                .unwrap_or_else(|e| e)
+                .unwrap_or_else(format_tool_err)
         }
         "close_browser_tab" => {
             let tc = args["title_contains"].as_str().unwrap_or("").to_string();
             tokio::task::spawn_blocking(move || hands::close_browser_tab(&tc))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
-                .unwrap_or_else(|e| e)
+                .unwrap_or_else(format_tool_err)
         }
         "ui_inspect" => {
             let wt = args["window_title"].as_str().map(|s| s.to_string());
@@ -1369,7 +1381,7 @@ async fn execute_tool_inner(
             tokio::task::spawn_blocking(move || hands::ui_click(wt.as_deref(), &cn))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
-                .unwrap_or_else(|e| e)
+                .unwrap_or_else(format_tool_err)
         }
         "mouse_click" => {
             let x = args["x"].as_i64().unwrap_or(0) as i32;
@@ -1380,14 +1392,14 @@ async fn execute_tool_inner(
             tokio::task::spawn_blocking(move || hands::mouse_click(x, y, &btn, sw, sh))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
-                .unwrap_or_else(|e| e)
+                .unwrap_or_else(format_tool_err)
         }
         "mouse_scroll" => {
             let delta = args["delta"].as_i64().unwrap_or(0) as i32;
             tokio::task::spawn_blocking(move || hands::mouse_scroll(delta))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
-                .unwrap_or_else(|e| e)
+                .unwrap_or_else(format_tool_err)
         }
         "type_text" => {
             let wt = args["window_title"].as_str().map(|s| s.to_string());
@@ -1402,7 +1414,7 @@ async fn execute_tool_inner(
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
-            .unwrap_or_else(|e| e)
+            .unwrap_or_else(format_tool_err)
         }
         "press_hotkey" => {
             let wt = args["window_title"].as_str().map(|s| s.to_string());
@@ -1419,7 +1431,7 @@ async fn execute_tool_inner(
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
-            .unwrap_or_else(|e| e)
+            .unwrap_or_else(format_tool_err)
         }
         "word_write_draft" => {
             let title = args["title"].as_str().unwrap_or("").to_string();
@@ -1429,7 +1441,7 @@ async fn execute_tool_inner(
             tokio::task::spawn_blocking(move || hands::word_write_draft(&title, &content, sp.as_deref(), append, allow_launch))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
-                .unwrap_or_else(|e| e)
+                .unwrap_or_else(format_tool_err)
         }
         "create_schedule" => {
             let name = args["name"].as_str().unwrap_or("").trim();

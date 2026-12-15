@@ -5,6 +5,13 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.6] - 2026-12-15
+
+### Added
+- **Zero-Delay Concurrent Wake Detection (`voice.rs`, `lib.rs`)**: Dispatches wake-phrase STT asynchronously (up to 2 in-flight) while keeping the continuous WASAPI ring buffer reading in 50ms slices without draining unread audio, persists the rolling ambient noise floor across listens, tightens wake endpointing (`2.4s` max / `200ms` silence), expands real-log phonetic wake aliases (`amigo`, `premi ko`, `army ko`, `mimi ko`, `chemical <cmd>`, `make a wake up`, `wake up me go`), and strips repeated wake phrases cleanly inside conversation follow-ups.
+- **Echo-Aware Voice Interrupt / Barge-In While Speaking (`voice.rs`, `lib.rs`, `config.rs`, `dashboard.html`, `dashboard.js`)**: Listens for human interruptions during TTS playback (after a 450ms settle grace period) while filtering out MIKO's own speaker echo via token overlap against `active_spoken_text`. Saying `"stop"`/`"wait"`/`"hey miko"` cuts off speech within ~40ms and switches immediately to listening; speaking a new command mid-sentence (e.g. `"hey miko open Spotify"`, `"wait close YouTube"`, or distinct non-echo speech) interrupts speech and executes the new request immediately. Includes a new **Voice Interrupt** toggle in **Dashboard -> Brain, Voice & UI** (`voice_barge_in`, default `true`).
+- **Zero-Focus UIA Tab Closing & Honest Tool Error Reporting (`hands.rs`, `tools.rs`, `llm.rs`, `lib.rs`)**: Adds direct Windows UI Automation `close_tab` (invoking the tab's Close button via `InvokePattern` without needing keyboard focus, supporting both named tabs and `"__active__"` / `"active"` / `""` active browser tab), upgrades `bring_hwnd_to_foreground` (`IsIconic` + `SW_SHOW` + `SwitchToThisWindow` + `BringWindowToTop`) as a reliable fallback, routes `"close the active browser tab"` / `"close this tab"` on the zero-LLM fast-path, prefixes all `hands::*` `Err` returns in `tools.rs` with `"Error: "`, and hardens `classify_tool_outcome` / `can_short_circuit_action_turn` so MIKO never falsely says `"Done."` when an action aborts or fails.
+
 ## [1.4.5] - 2026-12-15
 
 ### Added

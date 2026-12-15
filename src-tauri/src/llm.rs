@@ -464,7 +464,13 @@ fn classify_tool_outcome(name: &str, result: &str) -> (bool, bool, String) {
         && (lower.starts_with("error")
             || lower.starts_with("blocked")
             || lower.starts_with("tool error")
-            || lower.contains("failed:"));
+            || lower.contains("failed:")
+            || lower.contains("aborted")
+            || lower.contains("did not receive")
+            || lower.contains("could not")
+            || lower.contains("unable to")
+            || lower.contains("no open browser tab")
+            || lower.contains("no visible window"));
     let clipped: String = result.trim().chars().take(180).collect();
     let summary = if is_perm_blocked {
         format!("{}: {}", name, clipped)
@@ -893,6 +899,13 @@ pub fn can_short_circuit_action_turn(
             || lower_res.contains("not found")
             || lower_res.contains("no ocr")
             || lower_res.contains("no browser tab")
+            || lower_res.contains("no open browser tab")
+            || lower_res.contains("no visible window")
+            || lower_res.contains("aborted")
+            || lower_res.contains("did not receive")
+            || lower_res.contains("could not")
+            || lower_res.contains("unable to")
+            || lower_res.contains("windows kept the current window focused")
             || lower_res.contains("error")
             || lower_res.contains("failed")
             || lower_res.contains("[permission_blocked]")

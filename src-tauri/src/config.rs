@@ -36,6 +36,7 @@ pub struct VoiceConfig {
     pub tts_voice: String,
     pub language: String,
     pub mic_energy_threshold: i32,
+    pub voice_barge_in: bool,
 }
 
 impl Default for VoiceConfig {
@@ -51,6 +52,7 @@ impl Default for VoiceConfig {
             tts_voice: "en-US-JennyNeural".to_string(),
             language: "en-US".to_string(),
             mic_energy_threshold: 120,
+            voice_barge_in: true,
         }
     }
 }

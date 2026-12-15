@@ -2,12 +2,12 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.4.5%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Installer](https://img.shields.io/badge/Installer-v1.4.6%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
 **Website & Windows Installer:** https://miko-assistant.pages.dev
 
-**MIKO** is an ultra-lightweight (**3.58 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, a **drag-resizable Bento Companion Drawer**, **zero-LLM real-time desktop actions & pre-cached neural `"Done."` voice acks (<15ms)**, zero-gap hands-free neural voice, **SQLite FTS5 memory & session auto-compaction**, a **Token Usage & Cost Analytics Dashboard**, a **Proactive Local Scheduler with Wake Catch-Up**, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
+**MIKO** is an ultra-lightweight (**3.59 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot, orbiting state borders, a **drag-resizable Bento Companion Drawer**, **zero-delay concurrent wake detection & echo-aware voice barge-in while speaking**, **zero-LLM real-time desktop actions & pre-cached neural `"Done."` voice acks (<15ms)**, **SQLite FTS5 memory & session auto-compaction**, a **Token Usage & Cost Analytics Dashboard**, a **Proactive Local Scheduler with Wake Catch-Up**, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
 
 <p align="center">
   <img src="docs/screenshots/website-hero.png" alt="MIKO Floating Pill Companion Showcase" width="820" />
@@ -17,9 +17,9 @@
 
 ## Why Rust + Tauri v2?
 
-| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.4.5`) |
+| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.4.6`) |
 |---|---|---|
-| **Installer Size** | ~353 MB | **3.58 MB** (~99× smaller) |
+| **Installer Size** | ~353 MB | **3.59 MB** (~98× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
 | **Startup & RAM** | Heavy multi-process | Instant launch, minimal memory |
 | **Security & Control** | Direct tool execution | 5-Layer Cross-Tool Guardrails + 3-Tier Permissions Gate + SQLite Audit Log |
@@ -177,7 +177,7 @@ npm install
 # 2. Run in development mode
 npm run dev
 
-# 3. Run Rust unit tests (49 passed; 0 failed)
+# 3. Run Rust unit tests (52 passed; 0 failed)
 cargo test --manifest-path src-tauri\Cargo.toml --offline --release
 
 # 4. Build standalone signed Windows NSIS installer
@@ -185,7 +185,7 @@ npx tauri build -- --offline
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.4.5_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.4.6_x64-setup.exe`
 
 ---
 
@@ -207,8 +207,8 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.4.5`)
+## Versioning & Signed Auto-Updates (`v1.4.6`)
 
-- **Latest (`v1.4.5`)**: Zero-LLM real-time desktop action fast-path (`media_control`, `mouse_scroll`, browser tab switching/closing, direct `click_text` + `ui_click` fallback, `focus_window`, common hotkeys) with full Dashboard Permissions & SQLite audit enforcement and seamless AI-planner fallback on miss; pre-cached neural `"Done."` voice ack (`<15ms` audio start) and concise 1–3 word action replies; LLM single-action turn short-circuit (`can_short_circuit_action_turn`); pre-warmed Windows UIA/WinRT OCR worker at boot, fast lossless OCR PNG encoding, detached click debug snapshots, persistent STT HTTP client, faster 350ms conversation endpointing, and lean prioritized skill catalog (`bundled` -> `custom` -> top 20).
-- **Previously (`v1.4.0` – `v1.4.4`)**: Gemini 503/429 retry backoff, ranked Model Picker, endless-thinking loop fixes, and drag-resizable Bento Drawer (`v1.4.4`); Live API-key Model Picker + 15s connection test timeout (`v1.4.3`); persistent zero-gap WASAPI mic capture, 50ms wake endpointing, rising wake chime, and readiness countdown badge (`v1.4.2`); 4-tier cutoff-proof web research, temporal grounding, and 3-tier resilient TTS (`v1.4.1`); Token Usage & Cost Analytics Dashboard, FTS5 memory search & compaction, Proactive Local Scheduler, Approval-Gated Auto-Skill Drafting, and 4-group Dashboard sidebar (`v1.4.0`). See [CHANGELOG.md](CHANGELOG.md) for the complete history.
+- **Latest (`v1.4.6`)**: Zero-delay concurrent wake detection (non-blocking async wake STT, 50ms ring slicing with zero dropped audio, persistent ambient noise floor, real-log phonetic aliases); echo-aware **Voice Interrupt / Barge-In** while MIKO is speaking (cuts off TTS within ~40ms on stop/wake/new speech while filtering MIKO's own speaker echo, with Dashboard toggle); zero-focus UIA `close_browser_tab` (direct Close-button `InvokePattern` + active tab support + stronger foreground focus fallback); and strict `"Error: "` propagation so MIKO never falsely says `"Done."` on aborted actions.
+- **Previously (`v1.4.0` – `v1.4.5`)**: Zero-LLM real-time desktop actions & pre-cached neural `"Done."` (`v1.4.5`); Gemini 503/429 retry backoff, ranked Model Picker, endless-thinking loop fixes, and drag-resizable Bento Drawer (`v1.4.4`); Live API-key Model Picker + 15s connection test timeout (`v1.4.3`); persistent zero-gap WASAPI mic capture & readiness countdown badge (`v1.4.2`); 4-tier cutoff-proof web research & 3-tier resilient TTS (`v1.4.1`); Token Usage Analytics, FTS5 search, Proactive Scheduler & Auto-Skill Drafting (`v1.4.0`). See [CHANGELOG.md](CHANGELOG.md) for the complete history.
 - **Signed Auto-Updater (`tauri-plugin-updater`)**: Checks `https://miko-assistant.pages.dev/updates/latest.json` on startup and on demand via Minisign signature verification before installing updates cleanly in passive mode.

@@ -1126,6 +1126,7 @@ async function loadSettingsTab() {
   document.getElementById("d-y-offset").value = currentConfig.ui.notch_y_offset ?? 6;
   document.getElementById("d-tts").checked = Boolean(currentConfig.voice.tts_enabled);
   document.getElementById("d-wake").checked = Boolean(currentConfig.voice.wake_enabled);
+  document.getElementById("d-barge-in").checked = currentConfig.voice.voice_barge_in !== false;
   refreshDashModels(false);
 }
 
@@ -1228,6 +1229,7 @@ document.getElementById("btn-dash-save-cfg").addEventListener("click", async () 
   currentConfig.ui.notch_y_offset = Number(document.getElementById("d-y-offset").value) || 6;
   currentConfig.voice.tts_enabled = document.getElementById("d-tts").checked;
   currentConfig.voice.wake_enabled = document.getElementById("d-wake").checked;
+  currentConfig.voice.voice_barge_in = document.getElementById("d-barge-in").checked;
   await invoke("update_config", { payload: currentConfig });
   document.getElementById("d-save-status").textContent = "Settings saved.";
   showToast("Settings saved");

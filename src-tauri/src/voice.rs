@@ -73,12 +73,71 @@ pub fn match_wake_phrase(transcript: &str, wake_phrases: &[String]) -> (bool, St
     if norm.is_empty() {
         return (false, String::new());
     }
-    let phonetic = norm
+
+    // Handle leading standalone "amigo" (frequent Google STT mishearing of "Hey MIKO")
+    // without triggering mid-sentence phrases like "he is my amigo".
+    if norm == "amigo" {
+        return (true, String::new());
+    }
+    if let Some(rem) = norm.strip_prefix("amigo ") {
+        return (true, rem.trim().to_string());
+    }
+
+    // Handle leading "chemical ..." mishearing of "Hey MIKO ..." only when followed by a command/question starter
+    if norm == "chemical" {
+        return (true, String::new());
+    }
+    if let Some(rest) = norm.strip_prefix("chemical ") {
+        let first_after = rest.split_whitespace().next().unwrap_or("");
+        if matches!(
+            first_after,
+            "can"
+                | "could"
+                | "please"
+                | "open"
+                | "click"
+                | "close"
+                | "play"
+                | "pause"
+                | "scroll"
+                | "switch"
+                | "focus"
+                | "what"
+                | "how"
+                | "wake"
+                | "are"
+                | "stop"
+                | "wait"
+                | "tell"
+                | "search"
+                | "check"
+        ) {
+            return (true, rest.trim().to_string());
+        }
+    }
+
+    // Replace whole-token "hemic" before phrase replacements so it never matches inside "chemical"
+    let token_fixed = norm
+        .split_whitespace()
+        .map(|w| if w == "hemic" { "hey miko" } else { w })
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let phonetic = token_fixed
         .replace("hemi ko", "hey miko")
         .replace("hemiko", "hey miko")
         .replace("hemico", "hey miko")
         .replace("himiko", "hey miko")
         .replace("heymiko", "hey miko")
+        .replace("premi ko", "hey miko")
+        .replace("premiko", "hey miko")
+        .replace("army ko", "miko")
+        .replace("armiko", "miko")
+        .replace("mimi ko", "hey miko")
+        .replace("mimiko", "hey miko")
+        .replace("make a wake up", "miko wake up")
+        .replace("wake up me go", "miko wake up")
+        .replace("wake up miko", "miko wake up")
         .replace("hey micro", "hey miko")
         .replace("hey miguel", "hey miko")
         .replace("hey mico", "hey miko")
@@ -87,8 +146,9 @@ pub fn match_wake_phrase(transcript: &str, wake_phrases: &[String]) -> (bool, St
         .replace("hey niko", "hey miko")
         .replace("hey myko", "hey miko")
         .replace("hey amigo", "hey miko")
+        .replace("hi amigo", "hey miko")
+        .replace("ok amigo", "hey miko")
         .replace("hey mika", "hey miko")
-        .replace("hemic", "hey miko")
         .replace("hi miko", "hey miko")
         .replace("high miko", "hey miko")
         .replace("i miko", "hey miko")
@@ -134,6 +194,185 @@ pub fn match_wake_phrase(transcript: &str, wake_phrases: &[String]) -> (bool, St
     }
 
     (false, String::new())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BargeInAction {
+    Ignore,
+    StopOnly,
+    InterruptWithPrompt(String),
+}
+
+fn is_stopword(w: &str) -> bool {
+    w.len() <= 1
+        || matches!(
+            w,
+            "a" | "an"
+                | "the"
+                | "is"
+                | "are"
+                | "was"
+                | "were"
+                | "to"
+                | "of"
+                | "in"
+                | "on"
+                | "at"
+                | "for"
+                | "and"
+                | "or"
+                | "it"
+                | "its"
+                | "you"
+                | "your"
+                | "me"
+                | "my"
+                | "we"
+                | "this"
+                | "that"
+                | "be"
+                | "as"
+                | "by"
+                | "with"
+        )
+}
+
+fn strip_leading_interrupt_filler(s: &str) -> String {
+    let mut cur = s.trim().to_string();
+    for pfx in [
+        "stop talking ",
+        "stop speaking ",
+        "hold on ",
+        "never mind ",
+        "excuse me ",
+        "be quiet ",
+        "shut up ",
+        "hey wait ",
+        "stop ",
+        "wait ",
+        "cancel ",
+        "abort ",
+        "quiet ",
+        "pause ",
+        "actually ",
+    ] {
+        if cur.to_ascii_lowercase().starts_with(pfx) {
+            cur = cur[pfx.len()..].trim().to_string();
+        }
+    }
+    let low = cur.to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "stop"
+            | "wait"
+            | "hold on"
+            | "cancel"
+            | "abort"
+            | "quiet"
+            | "shut up"
+            | "be quiet"
+            | "stop talking"
+            | "stop speaking"
+            | "never mind"
+            | "excuse me"
+            | "pause"
+            | "actually"
+    ) {
+        return String::new();
+    }
+    cur
+}
+
+/// Classifies a microphone transcript captured while MIKO is speaking, rejecting acoustic echo
+/// of `spoken_reply` while allowing instant human barge-in (stop or new command).
+pub fn classify_barge_in(
+    transcript: &str,
+    spoken_reply: &str,
+    wake_phrases: &[String],
+) -> BargeInAction {
+    let norm = normalize_phrase(transcript);
+    if norm.is_empty() {
+        return BargeInAction::Ignore;
+    }
+
+    // 1. Explicit wake phrase while MIKO is talking -> always interrupt immediately
+    let (woke, rem) = match_wake_phrase(transcript, wake_phrases);
+    if woke {
+        let cleaned_rem = strip_leading_interrupt_filler(&rem);
+        return if cleaned_rem.is_empty() {
+            BargeInAction::StopOnly
+        } else {
+            BargeInAction::InterruptWithPrompt(cleaned_rem)
+        };
+    }
+
+    // 2. Explicit hard interrupt commands at start of utterance
+    let hard_prefixes = [
+        "stop talking",
+        "stop speaking",
+        "shut up",
+        "be quiet",
+        "hold on",
+        "never mind",
+        "excuse me",
+        "hey wait",
+        "stop",
+        "wait",
+        "cancel",
+        "abort",
+        "quiet",
+    ];
+    for kw in hard_prefixes {
+        if norm == kw {
+            return BargeInAction::StopOnly;
+        }
+        if let Some(after) = norm.strip_prefix(&format!("{} ", kw)) {
+            let cleaned = strip_leading_interrupt_filler(after);
+            return if cleaned.is_empty() {
+                BargeInAction::StopOnly
+            } else {
+                BargeInAction::InterruptWithPrompt(cleaned)
+            };
+        }
+    }
+
+    // 3. Soft interrupt prefixes ("actually ...", "pause ...") — require a non-empty command or no echo
+    for kw in ["actually", "pause"] {
+        if let Some(after) = norm.strip_prefix(&format!("{} ", kw)) {
+            let cleaned = after.trim().to_string();
+            if !cleaned.is_empty() {
+                return BargeInAction::InterruptWithPrompt(cleaned);
+            }
+        }
+    }
+
+    // 4. Echo-overlap check for natural mid-sentence interruption
+    let spoken_norm = normalize_phrase(spoken_reply);
+    let spoken_tokens: std::collections::HashSet<&str> = spoken_norm
+        .split_whitespace()
+        .filter(|w| !is_stopword(w))
+        .collect();
+    let cand_tokens: Vec<&str> = norm
+        .split_whitespace()
+        .filter(|w| !is_stopword(w))
+        .collect();
+
+    if cand_tokens.len() < 2 {
+        return BargeInAction::Ignore;
+    }
+    if spoken_tokens.is_empty() {
+        return BargeInAction::InterruptWithPrompt(transcript.trim().to_string());
+    }
+    let matched = cand_tokens
+        .iter()
+        .filter(|t| spoken_tokens.contains(**t))
+        .count();
+    let overlap_ratio = matched as f32 / cand_tokens.len() as f32;
+    if overlap_ratio < 0.35 {
+        BargeInAction::InterruptWithPrompt(transcript.trim().to_string())
+    } else {
+        BargeInAction::Ignore
+    }
 }
 
 pub fn pick_tts_voice(text: &str, default_voice: &str, cfg_lang: &str) -> String {
@@ -279,8 +518,10 @@ pub struct VoiceEngine {
     pub is_speaking: Arc<AtomicBool>,
     pub mic_ready: Arc<AtomicBool>,
     pub mic_device_name: Arc<Mutex<String>>,
+    pub active_spoken_text: Arc<Mutex<String>>,
     mic_started: Arc<AtomicBool>,
     mic_pcm: Arc<Mutex<Vec<i16>>>,
+    ambient_noise_floor: Arc<Mutex<f32>>,
     stop_flag: Arc<AtomicBool>,
 }
 
@@ -291,8 +532,10 @@ impl VoiceEngine {
             is_speaking: Arc::new(AtomicBool::new(false)),
             mic_ready: Arc::new(AtomicBool::new(false)),
             mic_device_name: Arc::new(Mutex::new(String::new())),
+            active_spoken_text: Arc::new(Mutex::new(String::new())),
             mic_started: Arc::new(AtomicBool::new(false)),
             mic_pcm: Arc::new(Mutex::new(Vec::with_capacity(32_000))),
+            ambient_noise_floor: Arc::new(Mutex::new(35.0)),
             stop_flag: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -479,6 +722,12 @@ impl VoiceEngine {
         if clean.is_empty() {
             return;
         }
+        if let Ok(mut s) = self.active_spoken_text.lock() {
+            *s = clean.clone();
+        }
+        if let Ok(mut ring) = self.mic_pcm.lock() {
+            ring.clear();
+        }
         self.is_speaking.store(true, Ordering::SeqCst);
         self.stop_flag.store(false, Ordering::SeqCst);
 
@@ -496,6 +745,12 @@ impl VoiceEngine {
             log_voice_diag("All 3 TTS tiers (Edge, WinRT, SAPI) failed to speak.");
         }
         self.is_speaking.store(false, Ordering::SeqCst);
+        if let Ok(mut s) = self.active_spoken_text.lock() {
+            s.clear();
+        }
+        if let Ok(mut ring) = self.mic_pcm.lock() {
+            ring.clear();
+        }
     }
 
     fn play_winrt_tts(&self, text: &str) -> bool {
@@ -690,6 +945,79 @@ impl VoiceEngine {
         self.listen_from_ring(max_wait_secs, threshold_cfg, false)
     }
 
+    pub fn listen_barge_in_chunk(&self, max_wait_secs: u64, threshold_cfg: i32) -> Vec<i16> {
+        if !self.mic_ready.load(Ordering::SeqCst) || !self.is_speaking.load(Ordering::SeqCst) {
+            return vec![];
+        }
+        if let Ok(mut ring) = self.mic_pcm.lock() {
+            // Keep at most 200ms pre-roll when entering barge-in capture
+            let keep = 3200.min(ring.len());
+            let drain_n = ring.len().saturating_sub(keep);
+            if drain_n > 0 {
+                ring.drain(0..drain_n);
+            }
+        }
+        let mut pre_roll: VecDeque<Vec<i16>> = VecDeque::with_capacity(5);
+        let mut voiced: Vec<i16> = Vec::new();
+        let mut speech_started = false;
+        let mut silent_blocks = 0;
+        let min_floor = if threshold_cfg > 0 {
+            (threshold_cfg as f32 * 0.45).clamp(85.0, 220.0)
+        } else {
+            105.0
+        };
+        let max_voiced_samples = 16_000 * 2 + 3200; // 2.2s max barge-in snippet
+        let silent_limit = 5; // 250ms silence closes barge-in snippet
+        let start = Instant::now();
+
+        while start.elapsed() < Duration::from_secs(max_wait_secs) {
+            if !self.is_speaking.load(Ordering::SeqCst) || self.stop_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            let chunk: Vec<i16> = {
+                let Ok(mut ring) = self.mic_pcm.lock() else {
+                    std::thread::sleep(Duration::from_millis(30));
+                    continue;
+                };
+                if ring.len() >= 800 {
+                    ring.drain(0..800).collect()
+                } else {
+                    drop(ring);
+                    std::thread::sleep(Duration::from_millis(40));
+                    continue;
+                }
+            };
+            let rms = compute_rms(&chunk);
+            if !speech_started {
+                if pre_roll.len() == 4 {
+                    pre_roll.pop_front();
+                }
+                pre_roll.push_back(chunk);
+                if rms >= min_floor {
+                    speech_started = true;
+                    for p in pre_roll.drain(..) {
+                        voiced.extend_from_slice(&p);
+                    }
+                }
+            } else {
+                voiced.extend_from_slice(&chunk);
+                if rms < min_floor * 0.75 {
+                    silent_blocks += 1;
+                } else {
+                    silent_blocks = 0;
+                }
+                if silent_blocks >= silent_limit || voiced.len() >= max_voiced_samples {
+                    break;
+                }
+            }
+        }
+        if speech_started && voiced.len() >= 4000 {
+            voiced
+        } else {
+            vec![]
+        }
+    }
+
     fn listen_from_ring(&self, max_wait_secs: u64, threshold_cfg: i32, wake_mode: bool) -> Vec<i16> {
         if !self.mic_started.load(Ordering::SeqCst) {
             self.start_mic_capture(|_, _| {});
@@ -704,12 +1032,17 @@ impl VoiceEngine {
             return vec![];
         }
 
-        // Drain stale buffered audio from before this listen window, keeping last 250ms pre-roll on wake mode
+        // In conversation mode, clear stale audio before listening.
+        // In wake mode, NEVER drop fresh unread audio spoken during STT — only cap backlog at 3.0s.
         if let Ok(mut ring) = self.mic_pcm.lock() {
-            let keep = if wake_mode { 4000.min(ring.len()) } else { 0 };
-            let drain_n = ring.len().saturating_sub(keep);
-            if drain_n > 0 {
-                ring.drain(0..drain_n);
+            if wake_mode {
+                let max_keep = 48_000usize;
+                if ring.len() > max_keep {
+                    let drop_n = ring.len() - max_keep;
+                    ring.drain(0..drop_n);
+                }
+            } else {
+                ring.clear();
             }
         }
 
@@ -717,8 +1050,11 @@ impl VoiceEngine {
         let mut voiced: Vec<i16> = Vec::new();
         let mut speech_started = false;
         let mut silent_blocks = 0;
-        let mut noise_floor = 0.0_f32;
-        let mut noise_samples = 0u32;
+        let mut noise_floor = self
+            .ambient_noise_floor
+            .lock()
+            .map(|f| *f)
+            .unwrap_or(35.0);
 
         let min_floor = if wake_mode {
             if threshold_cfg > 0 {
@@ -731,28 +1067,31 @@ impl VoiceEngine {
         } else {
             42.0
         };
-        let max_voiced_samples = if wake_mode { 16_000 * 3 + 3200 } else { 16_000 * 8 };
-        let silent_limit = if wake_mode { 5 } else { 7 }; // 250ms for wake, 350ms for conversation
+        let max_voiced_samples = if wake_mode { 16_000 * 2 + 6_400 } else { 16_000 * 8 }; // 2.4s wake, 8s conv
+        let silent_limit = if wake_mode { 4 } else { 7 }; // 200ms for wake, 350ms for conversation
         let start = Instant::now();
 
         while start.elapsed() < Duration::from_secs(max_wait_secs) {
             if self.is_speaking.load(Ordering::SeqCst) {
-                if let Ok(mut ring) = self.mic_pcm.lock() {
-                    ring.clear();
-                }
                 if speech_started {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(60));
                 continue;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            // Drain in 50ms (800-sample) slices so unread buffered audio endpoints cleanly without drops
             let chunk: Vec<i16> = {
-                let Ok(mut ring) = self.mic_pcm.lock() else { continue };
-                if ring.is_empty() {
+                let Ok(mut ring) = self.mic_pcm.lock() else {
+                    std::thread::sleep(Duration::from_millis(30));
+                    continue;
+                };
+                if ring.len() >= 800 {
+                    ring.drain(0..800).collect()
+                } else {
+                    drop(ring);
+                    std::thread::sleep(Duration::from_millis(45));
                     continue;
                 }
-                std::mem::take(&mut *ring)
             };
             let rms = compute_rms(&chunk);
             if !speech_started {
@@ -761,19 +1100,13 @@ impl VoiceEngine {
                 }
                 pre_roll.push_back(chunk);
 
-                // Only adapt ambient floor from relatively quiet chunks so instant speech triggers right away
+                // Smoothly adapt ambient floor from quiet chunks and persist across listen calls
                 let quiet_cap = min_floor * 2.2;
                 if rms < quiet_cap {
-                    if noise_samples == 0 {
-                        noise_floor = rms;
-                    } else {
-                        noise_floor = 0.85 * noise_floor + 0.15 * rms;
+                    noise_floor = 0.88 * noise_floor + 0.12 * rms;
+                    if let Ok(mut saved) = self.ambient_noise_floor.lock() {
+                        *saved = noise_floor;
                     }
-                    noise_samples += 1;
-                } else if noise_samples == 0 {
-                    // First chunk already contains active speech — seed baseline conservatively
-                    noise_floor = min_floor * 0.6;
-                    noise_samples = 1;
                 }
 
                 let eff_floor = noise_floor.min(min_floor * 1.8);
