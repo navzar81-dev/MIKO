@@ -1,7 +1,7 @@
 # Terms and Conditions of Use — MIKO
 
 **Effective Date:** December 15, 2026  
-**Latest Software Version:** v1.4.6  
+**Latest Software Version:** v1.5.0  
 **Project:** MIKO (Rust / Tauri v2 Desktop Companion)  
 **Repository:** https://github.com/navzar81-dev/MIKO  
 
@@ -10,7 +10,7 @@ By downloading, installing, compiling, or using **MIKO** ("the Software"), you (
 ---
 
 ## 1. Relationship to the Apache License 2.0
-The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.4.6** — `MIKO_1.4.6_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
+The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.5.0** — `MIKO_1.5.0_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
 
 ---
 
@@ -71,7 +71,8 @@ You agree to indemnify and hold harmless the developers and contributors of MIKO
 
 | Version | Release Date | Installer / Tag | Highlights |
 |---|---|---|---|
-| **v1.4.6 (Current)** | December 15, 2026 | `MIKO_1.4.6_x64-setup.exe` | Zero-delay concurrent wake detection, echo-aware Voice Interrupt / Barge-In while speaking, zero-focus UIA browser tab closing & honest tool error reporting |
+| **v1.5.0 (Current)** | December 15, 2026 | `MIKO_1.5.0_x64-setup.exe` | Local offline Silero VAD + openWakeWord ONNX with personal `"Hey MIKO"` voice enrollment, 18-language dynamic neural voice pickers & Speech Speed/Pitch customization |
+| **v1.4.6** | December 15, 2026 | `MIKO_1.4.6_x64-setup.exe` | Zero-delay concurrent wake detection, echo-aware Voice Interrupt / Barge-In while speaking, zero-focus UIA browser tab closing & honest tool error reporting |
 | **v1.4.5** | December 15, 2026 | `MIKO_1.4.5_x64-setup.exe` | Zero-LLM real-time desktop action fast-path, pre-cached neural `"Done."` TTS ack (`<15ms`), LLM single-action short-circuit, pre-warmed UIA/OCR worker, fast lossless OCR PNG encoding & lean prioritized skill catalog |
 | **v1.4.4** | December 8, 2026 | `MIKO_1.4.4_x64-setup.exe` | Gemini `503`/`429` exponential backoff retry + clean errors, `gemini-3.5-flash-lite` default & ranked Model Picker, endless-thinking loop fixes, and drag-resizable Bento Drawer with persisted size |
 | **v1.4.3** | December 8, 2026 | `MIKO_1.4.3_x64-setup.exe` | Live API-key Model Picker dropdown across Setup, Quick Settings & Dashboard + 15s bounded Connection Test |

@@ -197,29 +197,54 @@
             Voice Language
             <select id="cfg-language">
               <option value="en-US">English (US)</option>
+              <option value="en-GB">English (UK)</option>
+              <option value="en-IN">English (India)</option>
+              <option value="en-AU">English (Australia)</option>
               <option value="hi-IN">Hindi (hi-IN)</option>
-              <option value="ar-AE">Arabic (ar-AE)</option>
-              <option value="es-ES">Spanish (es-ES)</option>
+              <option value="ar-AE">Arabic (UAE)</option>
+              <option value="ar-SA">Arabic (Saudi)</option>
+              <option value="es-ES">Spanish (Spain)</option>
+              <option value="es-MX">Spanish (Mexico)</option>
               <option value="fr-FR">French (fr-FR)</option>
               <option value="de-DE">German (de-DE)</option>
+              <option value="it-IT">Italian (it-IT)</option>
+              <option value="pt-BR">Portuguese (Brazil)</option>
               <option value="ja-JP">Japanese (ja-JP)</option>
+              <option value="ko-KR">Korean (ko-KR)</option>
+              <option value="zh-CN">Chinese (Mandarin)</option>
+              <option value="ru-RU">Russian (ru-RU)</option>
+              <option value="tr-TR">Turkish (tr-TR)</option>
             </select>
           </label>
           <label>
             Voice Model
             <div style="display:flex;gap:4px;">
               <select id="cfg-tts-voice" style="flex:1;">
+                <option value="en-US-AvaNeural">Ava (US · Warm &amp; Natural)</option>
                 <option value="en-US-JennyNeural">Jenny (US · Energetic)</option>
-                <option value="en-US-AnaNeural">Ana (US · Extra Bubbly)</option>
-                <option value="en-US-AvaNeural">Ava (US · Warm)</option>
-                <option value="en-US-AriaNeural">Aria (US · Natural)</option>
-                <option value="en-GB-SoniaNeural">Sonia (UK · British)</option>
-                <option value="en-AU-NatashaNeural">Natasha (AU · Australian)</option>
-                <option value="en-US-GuyNeural">Guy (US · Male)</option>
+                <option value="en-US-AriaNeural">Aria (US · Expressive)</option>
                 <option value="en-US-AndrewNeural">Andrew (US · Warm Male)</option>
               </select>
               <button id="btn-test-voice" type="button" class="icon-chip-btn" title="Preview selected voice" aria-label="Preview selected voice"><svg class="ico ico-sm"><use href="#i-play"></use></svg></button>
             </div>
+          </label>
+          <label>
+            Voice Speed
+            <select id="cfg-tts-rate">
+              <option value="-10">Slow (-10%)</option>
+              <option value="0">Normal (0%)</option>
+              <option value="8" selected>Crisp (+8%)</option>
+              <option value="18">Fast (+18%)</option>
+              <option value="28">Turbo (+28%)</option>
+            </select>
+          </label>
+          <label>
+            Wake Engine
+            <select id="cfg-wake-engine">
+              <option value="hybrid">Hybrid (Local VAD + Wake)</option>
+              <option value="local">Local Offline Only</option>
+              <option value="cloud">Cloud STT Only</option>
+            </select>
           </label>
           <label class="checkbox-row">
             <input id="cfg-tts" type="checkbox" checked />
@@ -229,6 +254,18 @@
             <input id="cfg-wake-enabled" type="checkbox" checked />
             Wake Word Listener
           </label>
+          <label class="checkbox-row">
+            <input id="cfg-barge-in" type="checkbox" checked />
+            Voice Interrupt (Barge-In)
+          </label>
+          <label class="checkbox-row">
+            <input id="cfg-local-vad" type="checkbox" checked />
+            Local Neural VAD (Silero)
+          </label>
+          <div class="full" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;border-radius:8px;background:rgba(148,163,184,0.08);font-size:11px;">
+            <span id="cfg-local-voice-status" style="opacity:0.85;">Local Voice Pack: Checking...</span>
+            <button id="btn-cfg-install-local" type="button" style="padding:3px 8px;font-size:11px;">Install (~4.5 MB)</button>
+          </div>
         </div>
         <div class="settings-footer">
           <div>
@@ -290,16 +327,30 @@
             <span id="setup-mic-status" class="setup-status">Click to detect mic</span>
           </div>
           <div class="setup-fields">
+            <select id="setup-language">
+              <option value="en-US">English (US)</option>
+              <option value="en-GB">English (UK)</option>
+              <option value="en-IN">English (India)</option>
+              <option value="en-AU">English (Australia)</option>
+              <option value="hi-IN">Hindi (hi-IN)</option>
+              <option value="ar-AE">Arabic (UAE)</option>
+              <option value="ar-SA">Arabic (Saudi)</option>
+              <option value="es-ES">Spanish (Spain)</option>
+              <option value="es-MX">Spanish (Mexico)</option>
+              <option value="fr-FR">French (fr-FR)</option>
+              <option value="de-DE">German (de-DE)</option>
+              <option value="it-IT">Italian (it-IT)</option>
+              <option value="pt-BR">Portuguese (Brazil)</option>
+              <option value="ja-JP">Japanese (ja-JP)</option>
+              <option value="ko-KR">Korean (ko-KR)</option>
+              <option value="zh-CN">Chinese (Mandarin)</option>
+              <option value="ru-RU">Russian (ru-RU)</option>
+              <option value="tr-TR">Turkish (tr-TR)</option>
+            </select>
             <div style="display:flex;gap:6px;">
               <select id="setup-voice" style="flex:1;">
+                <option value="en-US-AvaNeural">Ava (US · Warm &amp; Natural)</option>
                 <option value="en-US-JennyNeural">Jenny (US · Energetic)</option>
-                <option value="en-US-AnaNeural">Ana (US · Extra Bubbly)</option>
-                <option value="en-US-AvaNeural">Ava (US · Warm)</option>
-                <option value="en-US-AriaNeural">Aria (US · Natural)</option>
-                <option value="en-GB-SoniaNeural">Sonia (UK · British)</option>
-                <option value="en-AU-NatashaNeural">Natasha (AU · Australian)</option>
-                <option value="en-US-GuyNeural">Guy (US · Male)</option>
-                <option value="en-US-AndrewNeural">Andrew (US · Warm Male)</option>
               </select>
               <button id="btn-setup-preview-voice" type="button" class="icon-chip-btn" title="Preview voice" aria-label="Preview voice"><svg class="ico ico-sm"><use href="#i-play"></use></svg></button>
             </div>

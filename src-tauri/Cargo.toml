@@ -1,6 +1,6 @@
 [package]
 name = "miko-rust"
-version = "1.4.6"
+version = "1.5.0"
 description = "MIKO - Pure Rust floating notch AI assistant"
 authors = ["MIKO Contributors"]
 license = "Apache-2.0"
@@ -35,6 +35,7 @@ tts = "0.26"
 msedge-tts = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-17"] }
 
 [profile.release]
 strip = true

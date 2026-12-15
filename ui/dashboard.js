@@ -1120,14 +1120,83 @@ async function loadSettingsTab() {
   syncDashModelSelect([], currentConfig.llm.model || "");
   document.getElementById("d-search-provider").value = currentConfig.search?.provider || "auto";
   document.getElementById("d-search-apikey").value = currentConfig.search?.api_key || "";
-  document.getElementById("d-lang").value = currentConfig.voice.language || "en-US";
-  document.getElementById("d-voice").value = currentConfig.voice.tts_voice || "en-US-JennyNeural";
+  const lang = currentConfig.voice.language || "en-US";
+  document.getElementById("d-lang").value = lang;
+  const rateVal = Number(currentConfig.voice.tts_rate ?? 8);
+  const pitchVal = Number(currentConfig.voice.tts_pitch ?? 4);
+  document.getElementById("d-tts-rate").value = rateVal;
+  document.getElementById("d-tts-rate-val").textContent = `${rateVal >= 0 ? "+" : ""}${rateVal}%`;
+  document.getElementById("d-tts-pitch").value = pitchVal;
+  document.getElementById("d-tts-pitch-val").textContent = `${pitchVal >= 0 ? "+" : ""}${pitchVal} Hz`;
   document.getElementById("d-wake-phrases").value = (currentConfig.voice.wake_phrases || []).join(", ");
   document.getElementById("d-y-offset").value = currentConfig.ui.notch_y_offset ?? 6;
   document.getElementById("d-tts").checked = Boolean(currentConfig.voice.tts_enabled);
   document.getElementById("d-wake").checked = Boolean(currentConfig.voice.wake_enabled);
   document.getElementById("d-barge-in").checked = currentConfig.voice.voice_barge_in !== false;
+  document.getElementById("d-local-vad").checked = currentConfig.voice.local_vad_enabled !== false;
+  document.getElementById("d-wake-engine").value = currentConfig.voice.wake_engine || "hybrid";
+  document.getElementById("d-local-wake-model").value = currentConfig.voice.local_wake_model || "enrolled_miko";
+  const sensVal = Number(currentConfig.voice.local_wake_sensitivity ?? 0.55);
+  document.getElementById("d-wake-sensitivity").value = sensVal.toFixed(2);
+  document.getElementById("d-wake-sens-val").textContent = sensVal.toFixed(2);
+  populateDashVoiceSelect(lang, currentConfig.voice.tts_voice || "en-US-JennyNeural");
+  refreshDashLocalVoiceStatus();
   refreshDashModels(false);
+}
+
+async function populateDashVoiceSelect(language, preferredVoice) {
+  const sel = document.getElementById("d-voice");
+  if (!sel) return;
+  try {
+    const [langVoices, allVoices] = await Promise.all([
+      invoke("list_tts_voices", { language }),
+      invoke("list_tts_voices", { language: "all" }),
+    ]);
+    sel.innerHTML = "";
+    const langGroup = document.createElement("optgroup");
+    langGroup.label = `Voices for ${language}`;
+    const seen = new Set();
+    for (const v of langVoices || []) {
+      const o = document.createElement("option");
+      o.value = v.id;
+      o.textContent = v.label;
+      langGroup.appendChild(o);
+      seen.add(v.id);
+    }
+    if (langGroup.children.length) sel.appendChild(langGroup);
+
+    const otherGroup = document.createElement("optgroup");
+    otherGroup.label = "Other Languages & Accents";
+    for (const v of (allVoices || []).slice(0, 80)) {
+      if (seen.has(v.id)) continue;
+      const o = document.createElement("option");
+      o.value = v.id;
+      o.textContent = v.label;
+      otherGroup.appendChild(o);
+      seen.add(v.id);
+    }
+    if (otherGroup.children.length) sel.appendChild(otherGroup);
+
+    if (preferredVoice && seen.has(preferredVoice)) {
+      sel.value = preferredVoice;
+    } else if (langVoices && langVoices.length) {
+      sel.value = langVoices[0].id;
+    }
+  } catch (_) {}
+}
+
+async function refreshDashLocalVoiceStatus() {
+  const el = document.getElementById("d-local-voice-status");
+  if (!el) return;
+  try {
+    const st = await invoke("get_local_voice_status");
+    const ortTxt = st.ort_available ? "ONNX Runtime: Ready" : "ONNX Runtime: Missing";
+    const vadTxt = st.silero_vad_ready ? "Silero VAD: Ready" : "Silero VAD: Not installed";
+    const owwTxt = st.oww_backbone_ready ? "openWakeWord: Ready" : "openWakeWord: Not installed";
+    el.textContent = `${ortTxt} · ${vadTxt} · ${owwTxt} · Enrolled Samples: ${st.enrolled_samples}/5`;
+  } catch (err) {
+    el.textContent = `Status check failed: ${err}`;
+  }
 }
 
 document.getElementById("d-model-select")?.addEventListener("change", (e) => {
@@ -1209,8 +1278,74 @@ document.getElementById("btn-dash-test-conn")?.addEventListener("click", async (
   }
 });
 
+document.getElementById("d-lang")?.addEventListener("change", (e) => {
+  populateDashVoiceSelect(e.target.value, "");
+});
+document.getElementById("d-tts-rate")?.addEventListener("input", (e) => {
+  const v = Number(e.target.value);
+  document.getElementById("d-tts-rate-val").textContent = `${v >= 0 ? "+" : ""}${v}%`;
+});
+document.getElementById("d-tts-pitch")?.addEventListener("input", (e) => {
+  const v = Number(e.target.value);
+  document.getElementById("d-tts-pitch-val").textContent = `${v >= 0 ? "+" : ""}${v} Hz`;
+});
+document.getElementById("d-wake-sensitivity")?.addEventListener("input", (e) => {
+  document.getElementById("d-wake-sens-val").textContent = Number(e.target.value).toFixed(2);
+});
+
+document.getElementById("btn-dash-download-local")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-dash-download-local");
+  const stEl = document.getElementById("d-local-voice-status");
+  btn.disabled = true;
+  stEl.textContent = "Downloading Silero VAD + openWakeWord ONNX models...";
+  try {
+    const preset = document.getElementById("d-local-wake-model").value;
+    await invoke("download_local_voice_models", { preset });
+    await refreshDashLocalVoiceStatus();
+    showToast("Local ONNX voice models installed & activated");
+  } catch (err) {
+    stEl.textContent = `Download failed: ${err}`;
+    showToast(`Model download failed: ${err}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("btn-dash-enroll-wake")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-dash-enroll-wake");
+  const stEl = document.getElementById("d-local-voice-status");
+  btn.disabled = true;
+  stEl.textContent = "Listening for 1.8s — say 'Hey MIKO' clearly now...";
+  try {
+    const label = (document.getElementById("d-wake-phrases").value.split(",")[0] || "Hey MIKO").trim();
+    const st = await invoke("enroll_local_wake_sample", { label });
+    await refreshDashLocalVoiceStatus();
+    showToast(`Enrolled voice sample (${st.enrolled_samples}/5)`);
+  } catch (err) {
+    stEl.textContent = `Enrollment failed: ${err}`;
+    showToast(`Enrollment error: ${err}`);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("btn-dash-clear-enroll")?.addEventListener("click", async () => {
+  try {
+    await invoke("clear_local_wake_samples");
+    await refreshDashLocalVoiceStatus();
+    showToast("Cleared enrolled wake samples");
+  } catch (err) {
+    showToast(`Clear failed: ${err}`);
+  }
+});
+
 document.getElementById("d-test-voice").addEventListener("click", () => {
-  invoke("test_voice", { ttsVoice: document.getElementById("d-voice").value });
+  invoke("test_voice", {
+    ttsVoice: document.getElementById("d-voice").value,
+    language: document.getElementById("d-lang").value,
+    ttsRate: Number(document.getElementById("d-tts-rate").value),
+    ttsPitch: Number(document.getElementById("d-tts-pitch").value),
+  });
 });
 
 document.getElementById("btn-dash-save-cfg").addEventListener("click", async () => {
@@ -1225,11 +1360,17 @@ document.getElementById("btn-dash-save-cfg").addEventListener("click", async () 
   };
   currentConfig.voice.language = document.getElementById("d-lang").value;
   currentConfig.voice.tts_voice = document.getElementById("d-voice").value;
+  currentConfig.voice.tts_rate = Number(document.getElementById("d-tts-rate").value);
+  currentConfig.voice.tts_pitch = Number(document.getElementById("d-tts-pitch").value);
   currentConfig.voice.wake_phrases = document.getElementById("d-wake-phrases").value.split(",").map((s) => s.trim()).filter(Boolean);
   currentConfig.ui.notch_y_offset = Number(document.getElementById("d-y-offset").value) || 6;
   currentConfig.voice.tts_enabled = document.getElementById("d-tts").checked;
   currentConfig.voice.wake_enabled = document.getElementById("d-wake").checked;
   currentConfig.voice.voice_barge_in = document.getElementById("d-barge-in").checked;
+  currentConfig.voice.local_vad_enabled = document.getElementById("d-local-vad").checked;
+  currentConfig.voice.wake_engine = document.getElementById("d-wake-engine").value || "hybrid";
+  currentConfig.voice.local_wake_model = document.getElementById("d-local-wake-model").value || "enrolled_miko";
+  currentConfig.voice.local_wake_sensitivity = Number(document.getElementById("d-wake-sensitivity").value) || 0.55;
   await invoke("update_config", { payload: currentConfig });
   document.getElementById("d-save-status").textContent = "Settings saved.";
   showToast("Settings saved");

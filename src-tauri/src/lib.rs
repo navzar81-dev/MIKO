@@ -8,6 +8,7 @@ mod memory;
 mod scheduler;
 mod skills;
 mod tools;
+mod vad_wake;
 mod voice;
 
 use chrono::Local;
@@ -839,7 +840,8 @@ async fn speak_with_barge_in(
             {
                 let v = st_b.voice.clone();
                 let thresh = vc_b.mic_energy_threshold;
-                let pcm = tokio::task::spawn_blocking(move || v.listen_barge_in_chunk(2, thresh))
+                let use_vad = vc_b.local_vad_enabled;
+                let pcm = tokio::task::spawn_blocking(move || v.listen_barge_in_chunk(2, thresh, use_vad))
                     .await
                     .unwrap_or_default();
                 if pcm.is_empty() || !st_b.voice.is_speaking.load(Ordering::SeqCst) {
@@ -1482,22 +1484,38 @@ fn get_config(state: tauri::State<'_, Arc<AppState>>) -> MikoConfig {
 
 #[tauri::command]
 fn update_config(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, payload: MikoConfig) {
-    let (perms_changed, voice_changed) = {
+    let (perms_changed, voice_changed, local_models_changed) = {
         let mut guard = state.cfg.lock().unwrap();
         let lang_changed = guard.voice.language != payload.voice.language;
-        let voice_changed = lang_changed || guard.voice.tts_voice != payload.voice.tts_voice;
+        let voice_changed = lang_changed
+            || guard.voice.tts_voice != payload.voice.tts_voice
+            || guard.voice.tts_rate != payload.voice.tts_rate
+            || guard.voice.tts_pitch != payload.voice.tts_pitch;
+        let local_models_changed = guard.voice.local_wake_model != payload.voice.local_wake_model
+            || guard.voice.wake_engine != payload.voice.wake_engine
+            || guard.voice.local_vad_enabled != payload.voice.local_vad_enabled;
         let perms_changed = guard.permissions != payload.permissions;
         if lang_changed || perms_changed {
             state.history.lock().unwrap().clear();
         }
         *guard = payload.clone();
-        (perms_changed, voice_changed)
+        (perms_changed, voice_changed, local_models_changed)
     };
     save_config(&payload);
     if voice_changed {
-        state
-            .voice
-            .prewarm_ack_cache(&payload.voice.tts_voice, &payload.voice.language);
+        state.voice.prewarm_ack_cache(
+            &payload.voice.tts_voice,
+            &payload.voice.language,
+            payload.voice.tts_rate,
+            payload.voice.tts_pitch,
+        );
+    }
+    if local_models_changed {
+        let v = state.voice.clone();
+        let wm = payload.voice.local_wake_model.clone();
+        std::thread::spawn(move || {
+            v.reload_local_models(&wm);
+        });
     }
     if perms_changed {
         push_thinking_entry(
@@ -1787,7 +1805,13 @@ fn calibrate_mic(state: tauri::State<'_, Arc<AppState>>) -> Value {
 }
 
 #[tauri::command]
-fn test_voice(state: tauri::State<'_, Arc<AppState>>, tts_voice: Option<String>) {
+fn test_voice(
+    state: tauri::State<'_, Arc<AppState>>,
+    tts_voice: Option<String>,
+    language: Option<String>,
+    tts_rate: Option<i32>,
+    tts_pitch: Option<i32>,
+) {
     let v = state.voice.clone();
     let mut vc = state.cfg.lock().unwrap().voice.clone();
     if let Some(chosen) = tts_voice {
@@ -1795,10 +1819,78 @@ fn test_voice(state: tauri::State<'_, Arc<AppState>>, tts_voice: Option<String>)
             vc.tts_voice = chosen;
         }
     }
+    if let Some(lang) = language {
+        if !lang.trim().is_empty() {
+            vc.language = lang;
+        }
+    }
+    if let Some(rate) = tts_rate {
+        vc.tts_rate = rate.clamp(-30, 40);
+    }
+    if let Some(pitch) = tts_pitch {
+        vc.tts_pitch = pitch.clamp(-20, 20);
+    }
+    let greeting = voice::sample_greeting_for_language(&vc.language);
     vc.tts_enabled = true;
     std::thread::spawn(move || {
-        v.speak_blocking("Hi! This is how I sound as MIKO.", &vc);
+        v.speak_blocking(greeting, &vc);
     });
+}
+
+#[tauri::command]
+async fn list_tts_voices(language: Option<String>) -> Vec<voice::VoiceOption> {
+    tokio::task::spawn_blocking(move || voice::list_tts_voices(language.as_deref()))
+        .await
+        .unwrap_or_else(|_| voice::curated_tts_voices())
+}
+
+#[tauri::command]
+fn get_local_voice_status() -> vad_wake::LocalVoiceStatus {
+    vad_wake::get_local_voice_status()
+}
+
+#[tauri::command]
+async fn download_local_voice_models(
+    state: tauri::State<'_, Arc<AppState>>,
+    preset: Option<String>,
+) -> Result<vad_wake::LocalVoiceStatus, String> {
+    let status = vad_wake::download_local_voice_models(preset.as_deref()).await?;
+    let wm = preset
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| state.cfg.lock().unwrap().voice.local_wake_model.clone());
+    let v = state.voice.clone();
+    let _ = tokio::task::spawn_blocking(move || v.reload_local_models(&wm)).await;
+    Ok(status)
+}
+
+#[tauri::command]
+async fn enroll_local_wake_sample(
+    state: tauri::State<'_, Arc<AppState>>,
+    label: Option<String>,
+) -> Result<vad_wake::LocalVoiceStatus, String> {
+    let v = state.voice.clone();
+    let lbl = label.unwrap_or_else(|| "Hey MIKO".to_string());
+    let pcm = tokio::task::spawn_blocking(move || v.capture_enrollment_pcm(1800))
+        .await
+        .map_err(|e| format!("Capture task failed: {}", e))??;
+    tokio::task::spawn_blocking(move || vad_wake::enroll_pcm_template(&pcm, &lbl))
+        .await
+        .map_err(|e| format!("Enrollment task failed: {}", e))??;
+    let v2 = state.voice.clone();
+    let wm = state.cfg.lock().unwrap().voice.local_wake_model.clone();
+    let _ = tokio::task::spawn_blocking(move || v2.reload_local_models(&wm)).await;
+    Ok(vad_wake::get_local_voice_status())
+}
+
+#[tauri::command]
+fn clear_local_wake_samples(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<vad_wake::LocalVoiceStatus, String> {
+    vad_wake::clear_enrolled_templates()?;
+    let v = state.voice.clone();
+    let wm = state.cfg.lock().unwrap().voice.local_wake_model.clone();
+    std::thread::spawn(move || v.reload_local_models(&wm));
+    Ok(vad_wake::get_local_voice_status())
 }
 
 #[tauri::command]
@@ -1839,12 +1931,17 @@ async fn run_prompt_cancellable(app: AppHandle, state: Arc<AppState>, text: Stri
             if st_w.voice.in_conversation.load(Ordering::SeqCst)
                 && !st_w.voice.is_speaking.load(Ordering::SeqCst)
             {
-                let (thresh, lang, llm_cfg) = {
+                let (thresh, use_vad, lang, llm_cfg) = {
                     let c = st_w.cfg.lock().unwrap();
-                    (c.voice.mic_energy_threshold, c.voice.language.clone(), c.llm.clone())
+                    (
+                        c.voice.mic_energy_threshold,
+                        c.voice.local_vad_enabled,
+                        c.voice.language.clone(),
+                        c.llm.clone(),
+                    )
                 };
                 let v = st_w.voice.clone();
-                let pcm = tokio::task::spawn_blocking(move || v.listen_utterance(2, thresh))
+                let pcm = tokio::task::spawn_blocking(move || v.listen_utterance_with_vad(2, thresh, use_vad))
                     .await
                     .unwrap_or_default();
                 if !st_w.task_running.load(Ordering::SeqCst) || st_w.abort_actions.load(Ordering::SeqCst) {
@@ -1916,7 +2013,8 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 (c.voice.mic_energy_threshold, c.voice.language.clone(), c.llm.clone(), c.voice.clone())
             };
             let v = state.voice.clone();
-            let pcm = tokio::task::spawn_blocking(move || v.listen_utterance(6, thresh))
+            let use_vad = voice_cfg.local_vad_enabled;
+            let pcm = tokio::task::spawn_blocking(move || v.listen_utterance_with_vad(6, thresh, use_vad))
                 .await
                 .unwrap_or_default();
             if !state.voice.in_conversation.load(Ordering::SeqCst) {
@@ -2759,14 +2857,26 @@ pub fn run() {
                 toggle_thinking_window(&handle_t, &st_t);
             });
 
-            // Pre-warm UIA/OCR worker and pre-cache neural "Done." audio in background for zero-lag first action
+            // Pre-warm UIA/OCR worker, neural "Done." audio, and local ONNX VAD/wake models in background
             hands::prewarm_worker();
             {
-                let (boot_voice, boot_lang) = {
+                let (boot_voice, boot_lang, boot_rate, boot_pitch, boot_wake_model) = {
                     let c = state.cfg.lock().unwrap();
-                    (c.voice.tts_voice.clone(), c.voice.language.clone())
+                    (
+                        c.voice.tts_voice.clone(),
+                        c.voice.language.clone(),
+                        c.voice.tts_rate,
+                        c.voice.tts_pitch,
+                        c.voice.local_wake_model.clone(),
+                    )
                 };
-                state.voice.prewarm_ack_cache(&boot_voice, &boot_lang);
+                state
+                    .voice
+                    .prewarm_ack_cache(&boot_voice, &boot_lang, boot_rate, boot_pitch);
+                let v_local = state.voice.clone();
+                std::thread::spawn(move || {
+                    v_local.reload_local_models(&boot_wake_model);
+                });
             }
 
             // Connect enabled MCP servers in background
@@ -2816,63 +2926,82 @@ pub fn run() {
                 }
                 let stt_in_flight = Arc::new(AtomicUsize::new(0));
                 loop {
-                    let (wake_on, in_conv, speaking, thresh, lang, wake_phrases, llm_cfg) = {
+                    let (voice_cfg, in_conv, speaking, llm_cfg) = {
                         let c = st_wake.cfg.lock().unwrap();
                         (
-                            c.voice.wake_enabled,
+                            c.voice.clone(),
                             st_wake.voice.in_conversation.load(Ordering::SeqCst),
                             st_wake.voice.is_speaking.load(Ordering::SeqCst),
-                            c.voice.mic_energy_threshold,
-                            if c.voice.language.trim().is_empty() {
-                                "en-US".to_string()
-                            } else {
-                                c.voice.language.clone()
-                            },
-                            c.voice.wake_phrases.clone(),
                             c.llm.clone(),
                         )
                     };
-                    if !wake_on || in_conv || speaking {
+                    if !voice_cfg.wake_enabled || in_conv || speaking {
                         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
                         continue;
                     }
                     let v = st_wake.voice.clone();
-                    let pcm = tokio::task::spawn_blocking(move || v.listen_wake_utterance(6, thresh))
-                        .await
-                        .unwrap_or_default();
-                    if pcm.is_empty() {
-                        continue;
-                    }
-                    // Dispatch STT asynchronously (up to 2 concurrent) so the mic listener resumes with zero blind gap
-                    if stt_in_flight.load(Ordering::SeqCst) >= 2 {
-                        continue;
-                    }
-                    stt_in_flight.fetch_add(1, Ordering::SeqCst);
-                    let inflight_c = stt_in_flight.clone();
-                    let app_t = app_wake.clone();
-                    let st_t = st_wake.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _guard = InFlightGuard(inflight_c);
-                        let txt = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
-                        if txt.is_empty() {
-                            return;
-                        }
-                        if st_t.voice.in_conversation.load(Ordering::SeqCst)
-                            || st_t.voice.is_speaking.load(Ordering::SeqCst)
-                        {
-                            return;
-                        }
-                        let (matched, rem) = match_wake_phrase(&txt, &wake_phrases);
-                        if matched {
-                            st_t.voice.log_diag(&format!("WAKE MATCH: '{}' -> rem='{}'", txt, rem));
+                    let vc_for_wake = voice_cfg.clone();
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        v.listen_local_or_hybrid_wake(6, &vc_for_wake)
+                    })
+                    .await
+                    .unwrap_or(voice::WakeCaptureOutcome::None);
+
+                    match outcome {
+                        voice::WakeCaptureOutcome::None => continue,
+                        voice::WakeCaptureOutcome::LocalWakeTriggered { model, score } => {
+                            if st_wake.voice.in_conversation.load(Ordering::SeqCst)
+                                || st_wake.voice.is_speaking.load(Ordering::SeqCst)
+                            {
+                                continue;
+                            }
+                            st_wake.voice.log_diag(&format!(
+                                "LOCAL WAKE MATCH (model='{}', score={:.3})",
+                                model, score
+                            ));
                             VoiceEngine::play_wake_chime();
-                            let _ = app_t.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
-                            let _ = app_t.emit("miko-event", json!({"event": "wake", "data": {"remainder": rem}}));
-                            start_conv_task(app_t, st_t, rem);
-                        } else {
-                            st_t.voice.log_diag(&format!("Wake miss (pcm={} samples): '{}'", pcm.len(), txt));
+                            let _ = app_wake.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
+                            let _ = app_wake.emit("miko-event", json!({"event": "wake", "data": {"remainder": "", "source": "local_onnx"}}));
+                            start_conv_task(app_wake.clone(), st_wake.clone(), String::new());
                         }
-                    });
+                        voice::WakeCaptureOutcome::SpeechForStt(pcm) => {
+                            if pcm.is_empty() || stt_in_flight.load(Ordering::SeqCst) >= 2 {
+                                continue;
+                            }
+                            stt_in_flight.fetch_add(1, Ordering::SeqCst);
+                            let inflight_c = stt_in_flight.clone();
+                            let app_t = app_wake.clone();
+                            let st_t = st_wake.clone();
+                            let lang = if voice_cfg.language.trim().is_empty() {
+                                "en-US".to_string()
+                            } else {
+                                voice_cfg.language.clone()
+                            };
+                            let wake_phrases = voice_cfg.wake_phrases.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _guard = InFlightGuard(inflight_c);
+                                let txt = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
+                                if txt.is_empty() {
+                                    return;
+                                }
+                                if st_t.voice.in_conversation.load(Ordering::SeqCst)
+                                    || st_t.voice.is_speaking.load(Ordering::SeqCst)
+                                {
+                                    return;
+                                }
+                                let (matched, rem) = match_wake_phrase(&txt, &wake_phrases);
+                                if matched {
+                                    st_t.voice.log_diag(&format!("WAKE MATCH: '{}' -> rem='{}'", txt, rem));
+                                    VoiceEngine::play_wake_chime();
+                                    let _ = app_t.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
+                                    let _ = app_t.emit("miko-event", json!({"event": "wake", "data": {"remainder": rem}}));
+                                    start_conv_task(app_t, st_t, rem);
+                                } else {
+                                    st_t.voice.log_diag(&format!("Wake miss (pcm={} samples): '{}'", pcm.len(), txt));
+                                }
+                            });
+                        }
+                    }
                 }
             });
 
@@ -3013,6 +3142,11 @@ pub fn run() {
             detect_ollama,
             calibrate_mic,
             test_voice,
+            list_tts_voices,
+            get_local_voice_status,
+            download_local_voice_models,
+            enroll_local_wake_sample,
+            clear_local_wake_samples,
             toggle_conversation,
             set_expanded,
             get_window_bounds,
@@ -4149,5 +4283,114 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn test_voice_config_phase1_defaults_and_legacy_compat() {
+        let legacy_raw = r#"{"assistant_name":"MIKO","voice":{"tts_voice":"en-US-AvaNeural","language":"en-US"}}"#;
+        let cfg: MikoConfig = serde_json::from_str(legacy_raw).unwrap();
+        assert_eq!(cfg.voice.tts_voice, "en-US-AvaNeural");
+        assert_eq!(cfg.voice.tts_rate, 8);
+        assert_eq!(cfg.voice.tts_pitch, 4);
+        assert_eq!(cfg.voice.wake_engine, "hybrid");
+        assert!(cfg.voice.local_vad_enabled);
+        assert_eq!(cfg.voice.local_wake_model, "enrolled_miko");
+        assert!((cfg.voice.local_wake_sensitivity - 0.55).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_pick_tts_voice_respects_user_choice_and_script_fallback() {
+        // Respects user's chosen male Hindi voice when language is hi-IN
+        assert_eq!(
+            voice::pick_tts_voice("Namaste MIKO", "hi-IN-MadhurNeural", "hi-IN"),
+            "hi-IN-MadhurNeural"
+        );
+        // Respects user's chosen male Hindi voice even on Devanagari text
+        assert_eq!(
+            voice::pick_tts_voice("नमस्ते मीको", "hi-IN-MadhurNeural", "hi-IN"),
+            "hi-IN-MadhurNeural"
+        );
+        // Auto-switches to Hindi voice only if user picked English voice but reply is Devanagari
+        assert_eq!(
+            voice::pick_tts_voice("नमस्ते मीको", "en-US-AvaNeural", "en-US"),
+            "hi-IN-SwaraNeural"
+        );
+        // Respects British voice when user chose en-GB-RyanNeural
+        assert_eq!(
+            voice::pick_tts_voice("Hello there", "en-GB-RyanNeural", "en-US"),
+            "en-GB-RyanNeural"
+        );
+    }
+
+    #[test]
+    fn test_curated_voices_cover_all_supported_languages() {
+        let curated = voice::curated_tts_voices();
+        for lang in [
+            "en-US", "en-GB", "en-IN", "en-AU", "hi-IN", "ar-AE", "ar-SA", "es-ES", "es-MX",
+            "fr-FR", "de-DE", "it-IT", "pt-BR", "ja-JP", "ko-KR", "zh-CN", "ru-RU", "tr-TR",
+        ] {
+            let count = curated.iter().filter(|v| v.locale == lang).count();
+            assert!(count >= 2, "expected >= 2 curated voices (F+M) for {}, got {}", lang, count);
+        }
+    }
+
+    #[test]
+    fn test_wake_embedding_cosine_similarity_and_threshold() {
+        let mut frame_a = [0.0f32; 96];
+        frame_a[0] = 3.0;
+        frame_a[1] = 4.0;
+        let norm_a = vad_wake::l2_normalize(&frame_a);
+        let tpl = vad_wake::WakeTemplate {
+            label: "Hey MIKO".to_string(),
+            frames: vec![norm_a.clone(); 16],
+        };
+        let matching_win = vec![frame_a; 16];
+        let sim_hi = vad_wake::score_embedding_window(&matching_win, &[tpl.clone()]);
+        assert!(sim_hi > 0.99, "expected ~1.0 similarity, got {}", sim_hi);
+
+        let mut frame_orth = [0.0f32; 96];
+        frame_orth[2] = 1.0;
+        let orth_win = vec![frame_orth; 16];
+        let sim_lo = vad_wake::score_embedding_window(&orth_win, &[tpl]);
+        assert!(sim_lo < 0.05, "expected ~0.0 similarity, got {}", sim_lo);
+    }
+
+    #[test]
+    #[ignore]
+    fn test_live_onnx_silero_vad_and_openwakeword() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let st = rt
+            .block_on(vad_wake::download_local_voice_models(None))
+            .expect("download_local_voice_models failed");
+        println!("LocalVoiceStatus: {:?}", st);
+        assert!(st.ort_available, "expected System32 onnxruntime.dll");
+        assert!(st.silero_vad_ready);
+        assert!(st.oww_backbone_ready);
+
+        let mut vad = vad_wake::SileroVad::load().expect("SileroVad::load failed");
+        let silence = vec![0i16; 512];
+        let t0 = std::time::Instant::now();
+        let mut max_sil_p = 0.0f32;
+        for _ in 0..10 {
+            let p = vad.speech_prob(&silence);
+            if p > max_sil_p {
+                max_sil_p = p;
+            }
+        }
+        let vad_ms = t0.elapsed().as_secs_f64() * 1000.0 / 10.0;
+        println!("SileroVad silence max_prob={:.4}, avg={:.2}ms/frame", max_sil_p, vad_ms);
+        assert!(max_sil_p < 0.2, "expected silence prob < 0.2, got {}", max_sil_p);
+
+        let mut oww = vad_wake::OpenWakeWordEngine::load("enrolled_miko")
+            .expect("OpenWakeWordEngine::load failed");
+        // 2.0s of 440Hz test wave at 16kHz
+        let pcm: Vec<i16> = (0..32_000)
+            .map(|i| (((i as f32) * 440.0 * 2.0 * std::f32::consts::PI / 16000.0).sin() * 4000.0) as i16)
+            .collect();
+        let t1 = std::time::Instant::now();
+        let embeds = oww.compute_embeddings_for_pcm(&pcm);
+        let oww_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        println!("OpenWakeWord produced {} embeddings in {:.1}ms ({:.2}ms/frame)", embeds.len(), oww_ms, oww_ms / embeds.len().max(1) as f64);
+        assert!(embeds.len() >= 16, "expected >= 16 embeddings, got {}", embeds.len());
     }
 }

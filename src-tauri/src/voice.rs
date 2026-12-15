@@ -1,5 +1,7 @@
 use crate::config::VoiceConfig;
+use crate::vad_wake::{OpenWakeWordEngine, SileroVad};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 #[cfg(windows)]
@@ -375,24 +377,234 @@ pub fn classify_barge_in(
     }
 }
 
-pub fn pick_tts_voice(text: &str, default_voice: &str, cfg_lang: &str) -> String {
+#[derive(Debug, Clone, Serialize)]
+pub struct VoiceOption {
+    pub id: String,
+    pub label: String,
+    pub locale: String,
+    pub gender: String,
+}
+
+pub fn curated_tts_voices() -> Vec<VoiceOption> {
+    let entries: &[(&str, &str, &str, &str)] = &[
+        // English (US)
+        ("en-US-AvaNeural", "Ava (US · Warm & Natural)", "en-US", "Female"),
+        ("en-US-JennyNeural", "Jenny (US · Energetic)", "en-US", "Female"),
+        ("en-US-AriaNeural", "Aria (US · Expressive)", "en-US", "Female"),
+        ("en-US-AnaNeural", "Ana (US · Bright)", "en-US", "Female"),
+        ("en-US-AndrewNeural", "Andrew (US · Warm Male)", "en-US", "Male"),
+        ("en-US-GuyNeural", "Guy (US · Natural Male)", "en-US", "Male"),
+        ("en-US-BrianNeural", "Brian (US · Casual Male)", "en-US", "Male"),
+        // English (UK)
+        ("en-GB-SoniaNeural", "Sonia (UK · British)", "en-GB", "Female"),
+        ("en-GB-LibbyNeural", "Libby (UK · Warm)", "en-GB", "Female"),
+        ("en-GB-RyanNeural", "Ryan (UK · Male)", "en-GB", "Male"),
+        // English (India)
+        ("en-IN-NeerjaNeural", "Neerja (India · Natural)", "en-IN", "Female"),
+        ("en-IN-PrabhatNeural", "Prabhat (India · Male)", "en-IN", "Male"),
+        // English (Australia)
+        ("en-AU-NatashaNeural", "Natasha (AU · Natural)", "en-AU", "Female"),
+        ("en-AU-WilliamNeural", "William (AU · Male)", "en-AU", "Male"),
+        // Hindi
+        ("hi-IN-SwaraNeural", "Swara (Hindi · Natural)", "hi-IN", "Female"),
+        ("hi-IN-MadhurNeural", "Madhur (Hindi · Male)", "hi-IN", "Male"),
+        // Arabic (UAE & Saudi)
+        ("ar-AE-FatimaNeural", "Fatima (Arabic UAE)", "ar-AE", "Female"),
+        ("ar-AE-HamdanNeural", "Hamdan (Arabic UAE · Male)", "ar-AE", "Male"),
+        ("ar-SA-ZariyahNeural", "Zariyah (Arabic Saudi)", "ar-SA", "Female"),
+        ("ar-SA-HamedNeural", "Hamed (Arabic Saudi · Male)", "ar-SA", "Male"),
+        // Spanish
+        ("es-ES-ElviraNeural", "Elvira (Spanish · Spain)", "es-ES", "Female"),
+        ("es-ES-AlvaroNeural", "Alvaro (Spanish · Male)", "es-ES", "Male"),
+        ("es-MX-DaliaNeural", "Dalia (Spanish · Mexico)", "es-MX", "Female"),
+        ("es-MX-JorgeNeural", "Jorge (Spanish · Mexico Male)", "es-MX", "Male"),
+        // French
+        ("fr-FR-DeniseNeural", "Denise (French · Natural)", "fr-FR", "Female"),
+        ("fr-FR-HenriNeural", "Henri (French · Male)", "fr-FR", "Male"),
+        // German
+        ("de-DE-KatjaNeural", "Katja (German · Natural)", "de-DE", "Female"),
+        ("de-DE-ConradNeural", "Conrad (German · Male)", "de-DE", "Male"),
+        // Italian
+        ("it-IT-ElsaNeural", "Elsa (Italian · Natural)", "it-IT", "Female"),
+        ("it-IT-DiegoNeural", "Diego (Italian · Male)", "it-IT", "Male"),
+        // Portuguese (Brazil)
+        ("pt-BR-FranciscaNeural", "Francisca (Portuguese · BR)", "pt-BR", "Female"),
+        ("pt-BR-AntonioNeural", "Antonio (Portuguese · BR Male)", "pt-BR", "Male"),
+        // Japanese
+        ("ja-JP-NanamiNeural", "Nanami (Japanese · Natural)", "ja-JP", "Female"),
+        ("ja-JP-KeitaNeural", "Keita (Japanese · Male)", "ja-JP", "Male"),
+        // Korean
+        ("ko-KR-SunHiNeural", "SunHi (Korean · Natural)", "ko-KR", "Female"),
+        ("ko-KR-InJoonNeural", "InJoon (Korean · Male)", "ko-KR", "Male"),
+        // Chinese (Mandarin)
+        ("zh-CN-XiaoxiaoNeural", "Xiaoxiao (Mandarin · Warm)", "zh-CN", "Female"),
+        ("zh-CN-YunxiNeural", "Yunxi (Mandarin · Male)", "zh-CN", "Male"),
+        // Russian
+        ("ru-RU-SvetlanaNeural", "Svetlana (Russian · Natural)", "ru-RU", "Female"),
+        ("ru-RU-DmitryNeural", "Dmitry (Russian · Male)", "ru-RU", "Male"),
+        // Turkish
+        ("tr-TR-EmelNeural", "Emel (Turkish · Natural)", "tr-TR", "Female"),
+        ("tr-TR-AhmetNeural", "Ahmet (Turkish · Male)", "tr-TR", "Male"),
+    ];
+    entries
+        .iter()
+        .map(|(id, label, locale, gender)| VoiceOption {
+            id: (*id).to_string(),
+            label: (*label).to_string(),
+            locale: (*locale).to_string(),
+            gender: (*gender).to_string(),
+        })
+        .collect()
+}
+
+pub fn list_tts_voices(language: Option<&str>) -> Vec<VoiceOption> {
+    let curated = curated_tts_voices();
+    let mut by_id: HashMap<String, VoiceOption> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+
+    for v in &curated {
+        order.push(v.id.clone());
+        by_id.insert(v.id.clone(), v.clone());
+    }
+
+    // Merge live Microsoft Edge neural voices if available
+    if let Some(live) = cached_voices_list() {
+        for v in live {
+            let Some(short) = v.short_name.clone() else {
+                continue;
+            };
+            if by_id.contains_key(&short) {
+                continue;
+            }
+            let locale = v.locale.clone().unwrap_or_else(|| {
+                let parts: Vec<&str> = short.split('-').collect();
+                if parts.len() >= 2 {
+                    format!("{}-{}", parts[0], parts[1])
+                } else {
+                    "en-US".to_string()
+                }
+            });
+            let gender = v.gender.clone().unwrap_or_else(|| "Neutral".to_string());
+            let friendly = short
+                .rsplit('-')
+                .next()
+                .unwrap_or(&short)
+                .trim_end_matches("Neural");
+            let label = format!("{} ({} · {})", friendly, locale, gender);
+            order.push(short.clone());
+            by_id.insert(
+                short.clone(),
+                VoiceOption {
+                    id: short,
+                    label,
+                    locale,
+                    gender,
+                },
+            );
+        }
+    }
+
+    let filter_lang = language.unwrap_or("").trim().to_ascii_lowercase();
+    let mut primary = Vec::new();
+    let mut secondary = Vec::new();
+    for id in order {
+        if let Some(opt) = by_id.remove(&id) {
+            if filter_lang.is_empty() || filter_lang == "all" {
+                primary.push(opt);
+            } else {
+                let loc_low = opt.locale.to_ascii_lowercase();
+                let lang_prefix = filter_lang.split('-').next().unwrap_or(&filter_lang);
+                if loc_low == filter_lang {
+                    primary.push(opt);
+                } else if loc_low.starts_with(&format!("{}-", lang_prefix)) {
+                    secondary.push(opt);
+                }
+            }
+        }
+    }
+    primary.extend(secondary);
+    if primary.is_empty() {
+        curated
+    } else {
+        primary
+    }
+}
+
+pub fn sample_greeting_for_language(lang: &str) -> &'static str {
+    let low = lang.trim().to_ascii_lowercase();
+    if low.starts_with("hi") {
+        "नमस्ते! मैं मीको हूँ, आपकी मदद के लिए तैयार हूँ।"
+    } else if low.starts_with("ar") {
+        "مرحباً! أنا ميكو، جاهز لمساعدتك الآن."
+    } else if low.starts_with("es") {
+        "¡Hola! Soy MIKO, listo para ayudarte."
+    } else if low.starts_with("fr") {
+        "Bonjour ! Je suis MIKO, prêt à vous aider."
+    } else if low.starts_with("de") {
+        "Hallo! Ich bin MIKO und bereit, dir zu helfen."
+    } else if low.starts_with("it") {
+        "Ciao! Sono MIKO, pronto ad aiutarti."
+    } else if low.starts_with("pt") {
+        "Olá! Eu sou o MIKO, pronto para ajudar."
+    } else if low.starts_with("ja") {
+        "こんにちは！ミコです。お手伝いできます。"
+    } else if low.starts_with("ko") {
+        "안녕하세요! 미코입니다. 무엇을 도와드릴까요?"
+    } else if low.starts_with("zh") {
+        "你好！我是 MIKO，随时准备帮助你。"
+    } else if low.starts_with("ru") {
+        "Привет! Я МИКО, готов помочь тебе."
+    } else if low.starts_with("tr") {
+        "Merhaba! Ben MIKO, sana yardım etmeye hazırım."
+    } else {
+        "Hey! I'm MIKO, ready to help you right now."
+    }
+}
+
+pub fn pick_tts_voice(text: &str, chosen_voice: &str, cfg_lang: &str) -> String {
+    let chosen = chosen_voice.trim();
+    let chosen_low = chosen.to_ascii_lowercase();
+    // Auto-switch only when reply script is non-Latin and doesn't match the user's selected voice locale
     if text.chars().any(|c| ('\u{0900}'..='\u{097F}').contains(&c)) {
+        if chosen_low.starts_with("hi-") {
+            return chosen.to_string();
+        }
         return "hi-IN-SwaraNeural".to_string();
     }
     if text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c)) {
+        if chosen_low.starts_with("ar-") {
+            return chosen.to_string();
+        }
         return "ar-AE-FatimaNeural".to_string();
     }
     if text.chars().any(|c| ('\u{3040}'..='\u{30FF}').contains(&c)) {
+        if chosen_low.starts_with("ja-") {
+            return chosen.to_string();
+        }
         return "ja-JP-NanamiNeural".to_string();
+    }
+    if !chosen.is_empty() {
+        return chosen.to_string();
     }
     match cfg_lang {
         "hi-IN" => "hi-IN-SwaraNeural".to_string(),
         "ar-AE" => "ar-AE-FatimaNeural".to_string(),
+        "ar-SA" => "ar-SA-ZariyahNeural".to_string(),
         "es-ES" => "es-ES-ElviraNeural".to_string(),
+        "es-MX" => "es-MX-DaliaNeural".to_string(),
         "fr-FR" => "fr-FR-DeniseNeural".to_string(),
         "de-DE" => "de-DE-KatjaNeural".to_string(),
+        "it-IT" => "it-IT-ElsaNeural".to_string(),
+        "pt-BR" => "pt-BR-FranciscaNeural".to_string(),
         "ja-JP" => "ja-JP-NanamiNeural".to_string(),
-        _ => default_voice.to_string(),
+        "ko-KR" => "ko-KR-SunHiNeural".to_string(),
+        "zh-CN" => "zh-CN-XiaoxiaoNeural".to_string(),
+        "ru-RU" => "ru-RU-SvetlanaNeural".to_string(),
+        "tr-TR" => "tr-TR-EmelNeural".to_string(),
+        "en-GB" => "en-GB-SoniaNeural".to_string(),
+        "en-IN" => "en-IN-NeerjaNeural".to_string(),
+        "en-AU" => "en-AU-NatashaNeural".to_string(),
+        _ => "en-US-JennyNeural".to_string(),
     }
 }
 
@@ -418,9 +630,9 @@ pub fn escape_ssml(text: &str) -> String {
 }
 
 static VOICES_CACHE: Mutex<Option<Vec<msedge_tts::voice::Voice>>> = Mutex::new(None);
-static ACK_AUDIO_CACHE: OnceLock<Mutex<HashMap<(String, String), Vec<u8>>>> = OnceLock::new();
+static ACK_AUDIO_CACHE: OnceLock<Mutex<HashMap<(String, String, i32, i32), Vec<u8>>>> = OnceLock::new();
 
-fn ack_cache() -> &'static Mutex<HashMap<(String, String), Vec<u8>>> {
+fn ack_cache() -> &'static Mutex<HashMap<(String, String, i32, i32), Vec<u8>>> {
     ACK_AUDIO_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -438,10 +650,14 @@ fn stt_http_client() -> &'static reqwest::Client {
 fn synthesize_edge_bytes(
     text: &str,
     voice_short_name: &str,
+    rate: i32,
+    pitch: i32,
     stop_flag: Option<&AtomicBool>,
 ) -> Option<Vec<u8>> {
     use msedge_tts::{tts::client::connect, tts::SpeechConfig};
 
+    let clamped_rate = rate.clamp(-30, 40);
+    let clamped_pitch = pitch.clamp(-20, 20);
     let _ = rustls::crypto::ring::default_provider().install_default();
     let fallback_full_name = if let Some((locale, short)) = voice_short_name.rsplit_once('-') {
         format!("Microsoft Server Speech Text to Speech Voice ({}, {})", locale, short)
@@ -451,8 +667,8 @@ fn synthesize_edge_bytes(
     let default_speech_cfg = || SpeechConfig {
         voice_name: fallback_full_name.clone(),
         audio_format: "audio-24khz-48kbitrate-mono-mp3".to_string(),
-        pitch: 6,
-        rate: 8,
+        pitch: clamped_pitch,
+        rate: clamped_rate,
         volume: 0,
     };
 
@@ -463,8 +679,8 @@ fn synthesize_edge_bytes(
                 .find(|v| v.short_name.as_deref() == Some(voice_short_name) || v.name.contains(voice_short_name))
                 .map(|voice| {
                     let mut c = SpeechConfig::from(voice);
-                    c.rate = 8;
-                    c.pitch = 6;
+                    c.rate = clamped_rate;
+                    c.pitch = clamped_pitch;
                     c
                 })
         })
@@ -513,6 +729,12 @@ fn cached_voices_list() -> Option<Vec<msedge_tts::voice::Voice>> {
     None
 }
 
+pub enum WakeCaptureOutcome {
+    None,
+    LocalWakeTriggered { model: String, score: f32 },
+    SpeechForStt(Vec<i16>),
+}
+
 pub struct VoiceEngine {
     pub in_conversation: Arc<AtomicBool>,
     pub is_speaking: Arc<AtomicBool>,
@@ -523,6 +745,8 @@ pub struct VoiceEngine {
     mic_pcm: Arc<Mutex<Vec<i16>>>,
     ambient_noise_floor: Arc<Mutex<f32>>,
     stop_flag: Arc<AtomicBool>,
+    vad: Arc<Mutex<Option<SileroVad>>>,
+    oww: Arc<Mutex<Option<OpenWakeWordEngine>>>,
 }
 
 impl VoiceEngine {
@@ -537,7 +761,76 @@ impl VoiceEngine {
             mic_pcm: Arc::new(Mutex::new(Vec::with_capacity(32_000))),
             ambient_noise_floor: Arc::new(Mutex::new(35.0)),
             stop_flag: Arc::new(AtomicBool::new(false)),
+            vad: Arc::new(Mutex::new(None)),
+            oww: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn reload_local_models(&self, wake_model: &str) {
+        match SileroVad::load() {
+            Ok(v) => {
+                if let Ok(mut guard) = self.vad.lock() {
+                    *guard = Some(v);
+                }
+                log_voice_diag("Local Silero VAD ONNX loaded and active.");
+            }
+            Err(e) => {
+                if let Ok(mut guard) = self.vad.lock() {
+                    *guard = None;
+                }
+                log_voice_diag(&format!("Local Silero VAD inactive: {}", e));
+            }
+        }
+        match OpenWakeWordEngine::load(wake_model) {
+            Ok(eng) => {
+                let active_det = eng.has_active_detector();
+                if let Ok(mut guard) = self.oww.lock() {
+                    *guard = Some(eng);
+                }
+                log_voice_diag(&format!(
+                    "Local openWakeWord ONNX loaded (model='{}', detector_ready={}).",
+                    wake_model, active_det
+                ));
+            }
+            Err(e) => {
+                if let Ok(mut guard) = self.oww.lock() {
+                    *guard = None;
+                }
+                log_voice_diag(&format!("Local openWakeWord inactive: {}", e));
+            }
+        }
+    }
+
+    pub fn capture_enrollment_pcm(&self, duration_ms: u64) -> Result<Vec<i16>, String> {
+        if !self.mic_started.load(Ordering::SeqCst) {
+            self.start_mic_capture(|_, _| {});
+        }
+        let wait_start = Instant::now();
+        while !self.mic_ready.load(Ordering::SeqCst) && wait_start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !self.mic_ready.load(Ordering::SeqCst) {
+            return Err("Microphone is not ready yet.".to_string());
+        }
+        if let Ok(mut ring) = self.mic_pcm.lock() {
+            ring.clear();
+        }
+        let target_samples = ((duration_ms.clamp(1200, 3000) as usize) * 16) as usize;
+        let mut out = Vec::with_capacity(target_samples);
+        let start = Instant::now();
+        while out.len() < target_samples && start.elapsed() < Duration::from_millis(duration_ms + 800) {
+            std::thread::sleep(Duration::from_millis(45));
+            if let Ok(mut ring) = self.mic_pcm.lock() {
+                if !ring.is_empty() {
+                    out.extend_from_slice(&ring);
+                    ring.clear();
+                }
+            }
+        }
+        if out.len() < 16_000 {
+            return Err("Captured audio was too short — please check your microphone.".to_string());
+        }
+        Ok(out)
     }
 
     pub fn log_diag(&self, msg: &str) {
@@ -690,9 +983,11 @@ impl VoiceEngine {
             });
     }
 
-    pub fn prewarm_ack_cache(&self, tts_voice: &str, language: &str) {
+    pub fn prewarm_ack_cache(&self, tts_voice: &str, language: &str, rate: i32, pitch: i32) {
         let voice = pick_tts_voice("Done.", tts_voice, language);
-        let key = (voice.clone(), "done.".to_string());
+        let r = rate.clamp(-30, 40);
+        let p = pitch.clamp(-20, 20);
+        let key = (voice.clone(), "done.".to_string(), r, p);
         if let Ok(guard) = ack_cache().lock() {
             if guard.contains_key(&key) {
                 return;
@@ -701,11 +996,11 @@ impl VoiceEngine {
         let _ = std::thread::Builder::new()
             .name("miko-tts-prewarm".to_string())
             .spawn(move || {
-                if let Some(bytes) = synthesize_edge_bytes("Done.", &voice, None) {
+                if let Some(bytes) = synthesize_edge_bytes("Done.", &voice, r, p, None) {
                     if let Ok(mut guard) = ack_cache().lock() {
                         guard.insert(key, bytes);
                     }
-                    log_voice_diag(&format!("Pre-cached neural 'Done.' clip for {}.", voice));
+                    log_voice_diag(&format!("Pre-cached neural 'Done.' clip for {} (rate={}, pitch={}).", voice, r, p));
                 }
             });
     }
@@ -732,7 +1027,7 @@ impl VoiceEngine {
         self.stop_flag.store(false, Ordering::SeqCst);
 
         let chosen_voice = pick_tts_voice(&clean, &cfg.tts_voice, &cfg.language);
-        let played_edge = self.play_edge_tts(&clean, &chosen_voice);
+        let played_edge = self.play_edge_tts(&clean, &chosen_voice, cfg.tts_rate, cfg.tts_pitch);
         let mut played = played_edge;
 
         if !played && !self.stop_flag.load(Ordering::SeqCst) {
@@ -858,9 +1153,11 @@ impl VoiceEngine {
         }
     }
 
-    fn play_edge_tts(&self, text: &str, voice_short_name: &str) -> bool {
+    fn play_edge_tts(&self, text: &str, voice_short_name: &str, rate: i32, pitch: i32) -> bool {
         let is_short_ack = text.len() <= 36;
-        let cache_key = (voice_short_name.to_string(), text.trim().to_ascii_lowercase());
+        let r = rate.clamp(-30, 40);
+        let p = pitch.clamp(-20, 20);
+        let cache_key = (voice_short_name.to_string(), text.trim().to_ascii_lowercase(), r, p);
 
         let cached_bytes = if is_short_ack {
             ack_cache().lock().ok().and_then(|g| g.get(&cache_key).cloned())
@@ -871,12 +1168,12 @@ impl VoiceEngine {
 
         let audio_bytes = match cached_bytes {
             Some(bytes) => bytes,
-            None => match synthesize_edge_bytes(text, voice_short_name, Some(&self.stop_flag)) {
+            None => match synthesize_edge_bytes(text, voice_short_name, r, p, Some(&self.stop_flag)) {
                 Some(bytes) => {
                     if is_short_ack {
                         if let Ok(mut guard) = ack_cache().lock() {
                             if guard.len() >= 24 {
-                                guard.retain(|(_, k), _| k == "done.");
+                                guard.retain(|(_, k, _, _), _| k == "done.");
                             }
                             guard.insert(cache_key, bytes.clone());
                         }
@@ -937,27 +1234,204 @@ impl VoiceEngine {
         Ok((name, (rms * 10.0).round() / 10.0, rec))
     }
 
-    pub fn listen_wake_utterance(&self, max_wait_secs: u64, threshold_cfg: i32) -> Vec<i16> {
-        self.listen_from_ring(max_wait_secs, threshold_cfg, true)
+    fn vad_speech_prob(&self, chunk: &[i16], use_local_vad: bool) -> Option<f32> {
+        if !use_local_vad || chunk.len() < 512 {
+            return None;
+        }
+        let mut guard = self.vad.lock().ok()?;
+        let vad = guard.as_mut()?;
+        let mut max_p = 0.0f32;
+        for frame in chunk.chunks_exact(512) {
+            let p = vad.speech_prob(frame);
+            if p > max_p {
+                max_p = p;
+            }
+        }
+        Some(max_p)
     }
 
-    pub fn listen_utterance(&self, max_wait_secs: u64, threshold_cfg: i32) -> Vec<i16> {
-        self.listen_from_ring(max_wait_secs, threshold_cfg, false)
+    pub fn listen_local_or_hybrid_wake(
+        &self,
+        max_wait_secs: u64,
+        cfg: &VoiceConfig,
+    ) -> WakeCaptureOutcome {
+        if !self.mic_started.load(Ordering::SeqCst) {
+            self.start_mic_capture(|_, _| {});
+        }
+        let ready_wait_start = Instant::now();
+        while !self.mic_ready.load(Ordering::SeqCst) && ready_wait_start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !self.mic_ready.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(250));
+            return WakeCaptureOutcome::None;
+        }
+
+        if let Ok(mut ring) = self.mic_pcm.lock() {
+            let max_keep = 48_000usize;
+            if ring.len() > max_keep {
+                let drop_n = ring.len() - max_keep;
+                ring.drain(0..drop_n);
+            }
+        }
+
+        let wake_engine = cfg.wake_engine.trim().to_ascii_lowercase();
+        let use_local_wake = wake_engine != "cloud"
+            && self
+                .oww
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|e| e.has_active_detector()))
+                .unwrap_or(false);
+        let allow_stt_fallback = wake_engine != "local" || !use_local_wake;
+
+        let mut pre_roll: VecDeque<Vec<i16>> = VecDeque::with_capacity(6);
+        let mut voiced: Vec<i16> = Vec::new();
+        let mut oww_accum: Vec<i16> = Vec::with_capacity(2560);
+        let mut speech_started = false;
+        let mut silent_blocks = 0;
+        let mut noise_floor = self
+            .ambient_noise_floor
+            .lock()
+            .map(|f| *f)
+            .unwrap_or(35.0);
+
+        let min_floor = if cfg.mic_energy_threshold > 0 {
+            (cfg.mic_energy_threshold as f32 * 0.28).clamp(30.0, 80.0)
+        } else {
+            40.0
+        };
+        let max_voiced_samples = 16_000 * 2 + 6_400; // 2.4s max wake snippet
+        let silent_limit = 4; // ~200ms silence
+        let start = Instant::now();
+
+        while start.elapsed() < Duration::from_secs(max_wait_secs) {
+            if self.is_speaking.load(Ordering::SeqCst) || self.in_conversation.load(Ordering::SeqCst) {
+                if speech_started {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(60));
+                continue;
+            }
+            // 512 samples = 32ms (exact Silero VAD frame size)
+            let chunk: Vec<i16> = {
+                let Ok(mut ring) = self.mic_pcm.lock() else {
+                    std::thread::sleep(Duration::from_millis(25));
+                    continue;
+                };
+                if ring.len() >= 512 {
+                    ring.drain(0..512).collect()
+                } else {
+                    drop(ring);
+                    std::thread::sleep(Duration::from_millis(30));
+                    continue;
+                }
+            };
+
+            // Feed local openWakeWord continuously in 1280-sample (80ms) chunks
+            if use_local_wake {
+                oww_accum.extend_from_slice(&chunk);
+                while oww_accum.len() >= 1280 {
+                    let frame: Vec<i16> = oww_accum.drain(0..1280).collect();
+                    if let Ok(mut guard) = self.oww.lock() {
+                        if let Some(eng) = guard.as_mut() {
+                            if let Some((model, score)) =
+                                eng.process_chunk_1280(&frame, cfg.local_wake_sensitivity)
+                            {
+                                return WakeCaptureOutcome::LocalWakeTriggered { model, score };
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !allow_stt_fallback {
+                continue;
+            }
+
+            let vad_p = self.vad_speech_prob(&chunk, cfg.local_vad_enabled);
+            let rms = compute_rms(&chunk);
+
+            let is_speech_onset = match vad_p {
+                Some(p) => p >= 0.48,
+                None => {
+                    let quiet_cap = min_floor * 2.2;
+                    if rms < quiet_cap {
+                        noise_floor = 0.88 * noise_floor + 0.12 * rms;
+                        if let Ok(mut saved) = self.ambient_noise_floor.lock() {
+                            *saved = noise_floor;
+                        }
+                    }
+                    let eff_floor = noise_floor.min(min_floor * 1.8);
+                    let dyn_thresh = (eff_floor * 1.65 + 14.0).max(min_floor);
+                    rms >= dyn_thresh
+                }
+            };
+            let is_silence = match vad_p {
+                Some(p) => p < 0.30,
+                None => {
+                    let eff_floor = noise_floor.min(min_floor * 1.8);
+                    let silence_thresh = (eff_floor * 1.35 + 10.0).max(min_floor * 0.85);
+                    rms < silence_thresh
+                }
+            };
+
+            if !speech_started {
+                if pre_roll.len() == 6 {
+                    pre_roll.pop_front();
+                }
+                pre_roll.push_back(chunk);
+                if is_speech_onset {
+                    speech_started = true;
+                    for p in pre_roll.drain(..) {
+                        voiced.extend_from_slice(&p);
+                    }
+                }
+            } else {
+                voiced.extend_from_slice(&chunk);
+                if is_silence {
+                    silent_blocks += 1;
+                } else {
+                    silent_blocks = 0;
+                }
+                if silent_blocks >= silent_limit + 2 || voiced.len() >= max_voiced_samples {
+                    break;
+                }
+            }
+        }
+        if speech_started && allow_stt_fallback {
+            WakeCaptureOutcome::SpeechForStt(voiced)
+        } else {
+            WakeCaptureOutcome::None
+        }
     }
 
-    pub fn listen_barge_in_chunk(&self, max_wait_secs: u64, threshold_cfg: i32) -> Vec<i16> {
+    pub fn listen_utterance_with_vad(
+        &self,
+        max_wait_secs: u64,
+        threshold_cfg: i32,
+        use_local_vad: bool,
+    ) -> Vec<i16> {
+        self.listen_from_ring(max_wait_secs, threshold_cfg, false, use_local_vad)
+    }
+
+    pub fn listen_barge_in_chunk(
+        &self,
+        max_wait_secs: u64,
+        threshold_cfg: i32,
+        use_local_vad: bool,
+    ) -> Vec<i16> {
         if !self.mic_ready.load(Ordering::SeqCst) || !self.is_speaking.load(Ordering::SeqCst) {
             return vec![];
         }
         if let Ok(mut ring) = self.mic_pcm.lock() {
-            // Keep at most 200ms pre-roll when entering barge-in capture
             let keep = 3200.min(ring.len());
             let drain_n = ring.len().saturating_sub(keep);
             if drain_n > 0 {
                 ring.drain(0..drain_n);
             }
         }
-        let mut pre_roll: VecDeque<Vec<i16>> = VecDeque::with_capacity(5);
+        let mut pre_roll: VecDeque<Vec<i16>> = VecDeque::with_capacity(6);
         let mut voiced: Vec<i16> = Vec::new();
         let mut speech_started = false;
         let mut silent_blocks = 0;
@@ -967,7 +1441,7 @@ impl VoiceEngine {
             105.0
         };
         let max_voiced_samples = 16_000 * 2 + 3200; // 2.2s max barge-in snippet
-        let silent_limit = 5; // 250ms silence closes barge-in snippet
+        let silent_limit = 7; // ~224ms silence at 32ms frames
         let start = Instant::now();
 
         while start.elapsed() < Duration::from_secs(max_wait_secs) {
@@ -976,24 +1450,33 @@ impl VoiceEngine {
             }
             let chunk: Vec<i16> = {
                 let Ok(mut ring) = self.mic_pcm.lock() else {
-                    std::thread::sleep(Duration::from_millis(30));
+                    std::thread::sleep(Duration::from_millis(25));
                     continue;
                 };
-                if ring.len() >= 800 {
-                    ring.drain(0..800).collect()
+                if ring.len() >= 512 {
+                    ring.drain(0..512).collect()
                 } else {
                     drop(ring);
-                    std::thread::sleep(Duration::from_millis(40));
+                    std::thread::sleep(Duration::from_millis(30));
                     continue;
                 }
             };
             let rms = compute_rms(&chunk);
+            let vad_p = self.vad_speech_prob(&chunk, use_local_vad);
+            let onset = match vad_p {
+                Some(p) => p >= 0.55 && rms >= min_floor * 0.65,
+                None => rms >= min_floor,
+            };
+            let silent = match vad_p {
+                Some(p) => p < 0.30,
+                None => rms < min_floor * 0.75,
+            };
             if !speech_started {
-                if pre_roll.len() == 4 {
+                if pre_roll.len() == 5 {
                     pre_roll.pop_front();
                 }
                 pre_roll.push_back(chunk);
-                if rms >= min_floor {
+                if onset {
                     speech_started = true;
                     for p in pre_roll.drain(..) {
                         voiced.extend_from_slice(&p);
@@ -1001,7 +1484,7 @@ impl VoiceEngine {
                 }
             } else {
                 voiced.extend_from_slice(&chunk);
-                if rms < min_floor * 0.75 {
+                if silent {
                     silent_blocks += 1;
                 } else {
                     silent_blocks = 0;
@@ -1018,11 +1501,16 @@ impl VoiceEngine {
         }
     }
 
-    fn listen_from_ring(&self, max_wait_secs: u64, threshold_cfg: i32, wake_mode: bool) -> Vec<i16> {
+    fn listen_from_ring(
+        &self,
+        max_wait_secs: u64,
+        threshold_cfg: i32,
+        wake_mode: bool,
+        use_local_vad: bool,
+    ) -> Vec<i16> {
         if !self.mic_started.load(Ordering::SeqCst) {
             self.start_mic_capture(|_, _| {});
         }
-        // Wait briefly for mic stream readiness on startup
         let ready_wait_start = Instant::now();
         while !self.mic_ready.load(Ordering::SeqCst) && ready_wait_start.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(50));
@@ -1032,8 +1520,6 @@ impl VoiceEngine {
             return vec![];
         }
 
-        // In conversation mode, clear stale audio before listening.
-        // In wake mode, NEVER drop fresh unread audio spoken during STT — only cap backlog at 3.0s.
         if let Ok(mut ring) = self.mic_pcm.lock() {
             if wake_mode {
                 let max_keep = 48_000usize;
@@ -1046,7 +1532,7 @@ impl VoiceEngine {
             }
         }
 
-        let mut pre_roll: VecDeque<Vec<i16>> = VecDeque::with_capacity(6);
+        let mut pre_roll: VecDeque<Vec<i16>> = VecDeque::with_capacity(7);
         let mut voiced: Vec<i16> = Vec::new();
         let mut speech_started = false;
         let mut silent_blocks = 0;
@@ -1067,8 +1553,8 @@ impl VoiceEngine {
         } else {
             42.0
         };
-        let max_voiced_samples = if wake_mode { 16_000 * 2 + 6_400 } else { 16_000 * 8 }; // 2.4s wake, 8s conv
-        let silent_limit = if wake_mode { 4 } else { 7 }; // 200ms for wake, 350ms for conversation
+        let max_voiced_samples = if wake_mode { 16_000 * 2 + 6_400 } else { 16_000 * 8 };
+        let silent_limit = if wake_mode { 6 } else { 10 }; // ~192ms wake, ~320ms conv at 32ms frames
         let start = Instant::now();
 
         while start.elapsed() < Duration::from_secs(max_wait_secs) {
@@ -1079,43 +1565,55 @@ impl VoiceEngine {
                 std::thread::sleep(Duration::from_millis(60));
                 continue;
             }
-            // Drain in 50ms (800-sample) slices so unread buffered audio endpoints cleanly without drops
             let chunk: Vec<i16> = {
                 let Ok(mut ring) = self.mic_pcm.lock() else {
-                    std::thread::sleep(Duration::from_millis(30));
+                    std::thread::sleep(Duration::from_millis(25));
                     continue;
                 };
-                if ring.len() >= 800 {
-                    ring.drain(0..800).collect()
+                if ring.len() >= 512 {
+                    ring.drain(0..512).collect()
                 } else {
                     drop(ring);
-                    std::thread::sleep(Duration::from_millis(45));
+                    std::thread::sleep(Duration::from_millis(30));
                     continue;
                 }
             };
             let rms = compute_rms(&chunk);
+            let vad_p = self.vad_speech_prob(&chunk, use_local_vad);
+            let is_onset = match vad_p {
+                Some(p) => p >= 0.48,
+                None => {
+                    let quiet_cap = min_floor * 2.2;
+                    if rms < quiet_cap {
+                        noise_floor = 0.88 * noise_floor + 0.12 * rms;
+                        if let Ok(mut saved) = self.ambient_noise_floor.lock() {
+                            *saved = noise_floor;
+                        }
+                    }
+                    let eff_floor = noise_floor.min(min_floor * 1.8);
+                    let dyn_thresh = if wake_mode {
+                        (eff_floor * 1.65 + 14.0).max(min_floor)
+                    } else {
+                        (eff_floor * 1.75 + 16.0).max(min_floor)
+                    };
+                    rms >= dyn_thresh
+                }
+            };
+            let is_silent = match vad_p {
+                Some(p) => p < 0.30,
+                None => {
+                    let eff_floor = noise_floor.min(min_floor * 1.8);
+                    let silence_thresh = (eff_floor * 1.35 + 10.0).max(min_floor * 0.85);
+                    rms < silence_thresh
+                }
+            };
+
             if !speech_started {
-                if pre_roll.len() == 5 {
+                if pre_roll.len() == 6 {
                     pre_roll.pop_front();
                 }
                 pre_roll.push_back(chunk);
-
-                // Smoothly adapt ambient floor from quiet chunks and persist across listen calls
-                let quiet_cap = min_floor * 2.2;
-                if rms < quiet_cap {
-                    noise_floor = 0.88 * noise_floor + 0.12 * rms;
-                    if let Ok(mut saved) = self.ambient_noise_floor.lock() {
-                        *saved = noise_floor;
-                    }
-                }
-
-                let eff_floor = noise_floor.min(min_floor * 1.8);
-                let dyn_thresh = if wake_mode {
-                    (eff_floor * 1.65 + 14.0).max(min_floor)
-                } else {
-                    (eff_floor * 1.75 + 16.0).max(min_floor)
-                };
-                if rms >= dyn_thresh {
+                if is_onset {
                     speech_started = true;
                     for p in pre_roll.drain(..) {
                         voiced.extend_from_slice(&p);
@@ -1123,9 +1621,7 @@ impl VoiceEngine {
                 }
             } else {
                 voiced.extend_from_slice(&chunk);
-                let eff_floor = noise_floor.min(min_floor * 1.8);
-                let silence_thresh = (eff_floor * 1.35 + 10.0).max(min_floor * 0.85);
-                if rms < silence_thresh {
+                if is_silent {
                     silent_blocks += 1;
                 } else {
                     silent_blocks = 0;

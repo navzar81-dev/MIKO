@@ -63,7 +63,7 @@
       </nav>
       <div class="sb-footer">
         <div class="sb-version-row">
-          <span id="dash-version" class="version-pill">v1.4.6</span>
+          <span id="dash-version" class="version-pill">v1.5.0</span>
           <button id="btn-check-update" class="update-check-btn">Check Updates</button>
         </div>
         <button id="dash-theme-btn" class="theme-btn">🌙 Dark Mode</button>
@@ -468,35 +468,83 @@
             <label>Voice Language
               <select id="d-lang">
                 <option value="en-US">English (US)</option>
+                <option value="en-GB">English (UK)</option>
+                <option value="en-IN">English (India)</option>
+                <option value="en-AU">English (Australia)</option>
                 <option value="hi-IN">Hindi (hi-IN)</option>
-                <option value="ar-AE">Arabic (ar-AE)</option>
-                <option value="es-ES">Spanish (es-ES)</option>
+                <option value="ar-AE">Arabic (UAE)</option>
+                <option value="ar-SA">Arabic (Saudi)</option>
+                <option value="es-ES">Spanish (Spain)</option>
+                <option value="es-MX">Spanish (Mexico)</option>
                 <option value="fr-FR">French (fr-FR)</option>
                 <option value="de-DE">German (de-DE)</option>
+                <option value="it-IT">Italian (it-IT)</option>
+                <option value="pt-BR">Portuguese (Brazil)</option>
                 <option value="ja-JP">Japanese (ja-JP)</option>
+                <option value="ko-KR">Korean (ko-KR)</option>
+                <option value="zh-CN">Chinese (Mandarin)</option>
+                <option value="ru-RU">Russian (ru-RU)</option>
+                <option value="tr-TR">Turkish (tr-TR)</option>
               </select>
             </label>
             <label>Neural Voice
               <div class="row">
                 <select id="d-voice" style="flex:1;">
+                  <option value="en-US-AvaNeural">Ava (US · Warm &amp; Natural)</option>
                   <option value="en-US-JennyNeural">Jenny (US · Energetic)</option>
-                  <option value="en-US-AnaNeural">Ana (US · Extra Bubbly)</option>
-                  <option value="en-US-AvaNeural">Ava (US · Warm)</option>
-                  <option value="en-US-AriaNeural">Aria (US · Natural)</option>
-                  <option value="en-GB-SoniaNeural">Sonia (UK · British)</option>
-                  <option value="en-AU-NatashaNeural">Natasha (AU · Australian)</option>
-                  <option value="en-US-GuyNeural">Guy (US · Male)</option>
                   <option value="en-US-AndrewNeural">Andrew (US · Warm Male)</option>
                 </select>
-                <button id="d-test-voice" type="button">▶</button>
+                <button id="d-test-voice" type="button" title="Preview selected voice in language">▶</button>
               </div>
+            </label>
+            <label>Speech Speed (<span id="d-tts-rate-val">+8%</span>)
+              <input id="d-tts-rate" type="range" min="-30" max="40" step="2" value="8" />
+            </label>
+            <label>Voice Pitch (<span id="d-tts-pitch-val">+4 Hz</span>)
+              <input id="d-tts-pitch" type="range" min="-20" max="20" step="2" value="4" />
             </label>
             <label class="full">Wake Phrases (comma-separated) <input id="d-wake-phrases" type="text" /></label>
             <label>Notch Y-Offset (px) <input id="d-y-offset" type="number" min="0" max="120" /></label>
-            <div class="row" style="gap:14px; padding-top:16px;">
+            <div class="row" style="gap:14px; padding-top:16px; flex-wrap:wrap;">
               <label class="inline-check"><input id="d-tts" type="checkbox" /> Speak Replies</label>
               <label class="inline-check"><input id="d-wake" type="checkbox" /> Wake Listener</label>
               <label class="inline-check"><input id="d-barge-in" type="checkbox" /> Voice Interrupt</label>
+              <label class="inline-check"><input id="d-local-vad" type="checkbox" /> Local Neural VAD</label>
+            </div>
+          </div>
+
+          <div style="margin-top:16px; padding:14px; border:1px solid var(--border); border-radius:12px; background:rgba(148,163,184,0.05);">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; flex-wrap:wrap;">
+              <div>
+                <div style="font-weight:600; font-size:13.5px;">Local Offline Wake &amp; Neural VAD (Silero + openWakeWord ONNX)</div>
+                <div id="d-local-voice-status" class="muted-text" style="font-size:12px;">Checking local ONNX runtime &amp; models...</div>
+              </div>
+              <div class="row" style="gap:8px;">
+                <button id="btn-dash-download-local" type="button" class="primary">Download Local Models (~4.5 MB)</button>
+                <button id="btn-dash-enroll-wake" type="button">Enroll &ldquo;Hey MIKO&rdquo; (1.8s)</button>
+                <button id="btn-dash-clear-enroll" type="button">Clear Samples</button>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label>Wake Engine Mode
+                <select id="d-wake-engine">
+                  <option value="hybrid">Hybrid (Local VAD + Local Wake + STT Fallback)</option>
+                  <option value="local">Local Offline Only (Zero Cloud Idle Calls)</option>
+                  <option value="cloud">Cloud STT Only</option>
+                </select>
+              </label>
+              <label>Local Wake Model
+                <select id="d-local-wake-model">
+                  <option value="enrolled_miko">Personal &ldquo;Hey MIKO&rdquo; (Voice Enrolled)</option>
+                  <option value="hey_jarvis">Hey Jarvis (openWakeWord ONNX)</option>
+                  <option value="hey_mycroft">Hey Mycroft (openWakeWord ONNX)</option>
+                  <option value="alexa">Alexa (openWakeWord ONNX)</option>
+                  <option value="hey_rhasspy">Hey Rhasspy (openWakeWord ONNX)</option>
+                </select>
+              </label>
+              <label class="full">Wake Sensitivity (<span id="d-wake-sens-val">0.55</span>)
+                <input id="d-wake-sensitivity" type="range" min="0.25" max="0.90" step="0.05" value="0.55" />
+              </label>
             </div>
           </div>
           <div id="d-save-status" class="muted-text" style="margin-top:8px;"></div>

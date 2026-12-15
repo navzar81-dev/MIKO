@@ -34,9 +34,15 @@ pub struct VoiceConfig {
     pub wake_phrases: Vec<String>,
     pub tts_enabled: bool,
     pub tts_voice: String,
+    pub tts_rate: i32,
+    pub tts_pitch: i32,
     pub language: String,
     pub mic_energy_threshold: i32,
     pub voice_barge_in: bool,
+    pub wake_engine: String,          // "hybrid" | "local" | "cloud"
+    pub local_vad_enabled: bool,      // Silero VAD ONNX gating
+    pub local_wake_model: String,     // "enrolled_miko" | "hey_jarvis" | "hey_mycroft" | "alexa" | "hey_rhasspy"
+    pub local_wake_sensitivity: f32,  // 0.25..=0.90
 }
 
 impl Default for VoiceConfig {
@@ -50,9 +56,15 @@ impl Default for VoiceConfig {
             ],
             tts_enabled: true,
             tts_voice: "en-US-JennyNeural".to_string(),
+            tts_rate: 8,
+            tts_pitch: 4,
             language: "en-US".to_string(),
             mic_energy_threshold: 120,
             voice_barge_in: true,
+            wake_engine: "hybrid".to_string(),
+            local_vad_enabled: true,
+            local_wake_model: "enrolled_miko".to_string(),
+            local_wake_sensitivity: 0.55,
         }
     }
 }
@@ -278,6 +290,12 @@ pub fn data_dir() -> PathBuf {
 
 pub fn custom_skills_dir() -> PathBuf {
     let dir = data_dir().join("custom_skills");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn models_dir() -> PathBuf {
+    let dir = data_dir().join("models");
     let _ = fs::create_dir_all(&dir);
     dir
 }

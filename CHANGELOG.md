@@ -5,6 +5,12 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-15
+
+### Added
+- **Local Offline Neural VAD (Silero VAD) & openWakeWord ONNX Engine (`vad_wake.rs`, `voice.rs`, `lib.rs`)**: Integrates `ort` (`load-dynamic`, `api-17`, zero binary bloat) using Windows 11's built-in `onnxruntime.dll`. Runs Silero VAD (`~0.54 ms/frame`) for noise-immune speech gating across wake listening, conversation endpointing, and barge-in, plus `openWakeWord` (`melspectrogram.onnx` + `embedding_model.onnx`, `~3.0 ms/frame`) supporting both pre-trained ONNX wake models (`hey_jarvis`, `hey_mycroft`, `alexa`, `hey_rhasspy`) and **Personal `"Hey MIKO"` Voice Enrollment** (1.8s local acoustic templates in any language) across `Hybrid`, `Local Offline Only`, and `Cloud STT` modes.
+- **Full Voice & Language Customization Everywhere (`voice.rs`, `config.rs`, `index.html`, `app.js`, `dashboard.html`, `dashboard.js`)**: Expands voice support to **18 locales** (`en-US`, `en-GB`, `en-IN`, `en-AU`, `hi-IN`, `ar-AE`, `ar-SA`, `es-ES`, `es-MX`, `fr-FR`, `de-DE`, `it-IT`, `pt-BR`, `ja-JP`, `ko-KR`, `zh-CN`, `ru-RU`, `tr-TR`) with dynamic Microsoft Edge Neural voice discovery (`list_tts_voices`), localized voice previews, fixes `pick_tts_voice` to always honor the user's selected voice, adds Speech Speed (`tts_rate`) & Voice Pitch (`tts_pitch`) controls, and brings consistent Voice, Language, Speed, Voice Interrupt, Local VAD, and Wake Engine controls to **Quick Settings**, **Setup Wizard**, and **Dashboard**.
+
 ## [1.4.6] - 2026-12-15
 
 ### Added

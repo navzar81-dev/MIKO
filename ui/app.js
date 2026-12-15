@@ -609,6 +609,66 @@ async function fetchModelsForDrawer({ provider, apiKey, baseUrl, selId, inpId, b
   }
 }
 
+async function populateDrawerVoiceSelect(selId, language, preferredVoice) {
+  const sel = document.getElementById(selId);
+  if (!sel) return;
+  try {
+    const [langVoices, allVoices] = await Promise.all([
+      invoke("list_tts_voices", { language }),
+      invoke("list_tts_voices", { language: "all" }),
+    ]);
+    sel.innerHTML = "";
+    const langGroup = document.createElement("optgroup");
+    langGroup.label = `Voices for ${language}`;
+    const seen = new Set();
+    for (const v of langVoices || []) {
+      const o = document.createElement("option");
+      o.value = v.id;
+      o.textContent = v.label;
+      langGroup.appendChild(o);
+      seen.add(v.id);
+    }
+    if (langGroup.children.length) sel.appendChild(langGroup);
+
+    const otherGroup = document.createElement("optgroup");
+    otherGroup.label = "Other Languages & Accents";
+    for (const v of (allVoices || []).slice(0, 60)) {
+      if (seen.has(v.id)) continue;
+      const o = document.createElement("option");
+      o.value = v.id;
+      o.textContent = v.label;
+      otherGroup.appendChild(o);
+      seen.add(v.id);
+    }
+    if (otherGroup.children.length) sel.appendChild(otherGroup);
+
+    if (preferredVoice && seen.has(preferredVoice)) {
+      sel.value = preferredVoice;
+    } else if (langVoices && langVoices.length) {
+      sel.value = langVoices[0].id;
+    }
+  } catch (_) {}
+}
+
+async function refreshQuickLocalVoiceStatus() {
+  const lbl = document.getElementById("cfg-local-voice-status");
+  const btn = document.getElementById("btn-cfg-install-local");
+  if (!lbl || !btn) return;
+  try {
+    const st = await invoke("get_local_voice_status");
+    if (!st.ort_available) {
+      lbl.textContent = "ONNX Runtime DLL not found (using RMS + Cloud)";
+      btn.textContent = "Install (~4.5 MB)";
+    } else if (st.silero_vad_ready && st.oww_backbone_ready) {
+      lbl.textContent = `Local ONNX Ready · VAD + Wake (${st.enrolled_samples} voice samples)`;
+      btn.textContent = "Manage in Dashboard";
+    } else {
+      lbl.textContent = "Local Voice Pack not installed (~4.5 MB)";
+      btn.textContent = "Install (~4.5 MB)";
+    }
+  } catch (_) {}
+}
+
 document.getElementById("btn-settings").addEventListener("click", async () => {
   currentConfig = await invoke("get_config");
   document.getElementById("cfg-provider").value = currentConfig.llm.provider;
@@ -617,13 +677,27 @@ document.getElementById("btn-settings").addEventListener("click", async () => {
   document.getElementById("cfg-baseurl").value = currentConfig.llm.base_url || "";
   document.getElementById("cfg-wake-phrases").value = (currentConfig.voice.wake_phrases || []).join(", ");
   document.getElementById("cfg-y-offset").value = currentConfig.ui.notch_y_offset ?? 6;
-  document.getElementById("cfg-language").value = currentConfig.voice.language || "en-US";
-  document.getElementById("cfg-tts-voice").value = currentConfig.voice.tts_voice || "en-US-JennyNeural";
+  const lang = currentConfig.voice.language || "en-US";
+  document.getElementById("cfg-language").value = lang;
+  const rateSel = document.getElementById("cfg-tts-rate");
+  if (rateSel) {
+    const r = Number(currentConfig.voice.tts_rate ?? 8);
+    const closest = [-10, 0, 8, 18, 28].reduce((a, b) => (Math.abs(b - r) < Math.abs(a - r) ? b : a), 8);
+    rateSel.value = String(closest);
+  }
+  const weSel = document.getElementById("cfg-wake-engine");
+  if (weSel) weSel.value = currentConfig.voice.wake_engine || "hybrid";
   document.getElementById("cfg-tts").checked = Boolean(currentConfig.voice.tts_enabled);
   document.getElementById("cfg-wake-enabled").checked = Boolean(currentConfig.voice.wake_enabled);
+  const bargeEl = document.getElementById("cfg-barge-in");
+  if (bargeEl) bargeEl.checked = currentConfig.voice.voice_barge_in !== false;
+  const vadEl = document.getElementById("cfg-local-vad");
+  if (vadEl) vadEl.checked = currentConfig.voice.local_vad_enabled !== false;
   syncDrawerModelPicker("cfg-model-select", "cfg-model", [], currentConfig.llm.model || "");
   chatView.classList.add("hidden");
   settingsView.classList.remove("hidden");
+  populateDrawerVoiceSelect("cfg-tts-voice", lang, currentConfig.voice.tts_voice || "en-US-JennyNeural");
+  refreshQuickLocalVoiceStatus();
   fetchModelsForDrawer({
     provider: currentConfig.llm.provider,
     apiKey: currentConfig.llm.api_key || "",
@@ -632,6 +706,29 @@ document.getElementById("btn-settings").addEventListener("click", async () => {
     inpId: "cfg-model",
     btnId: "btn-cfg-fetch-models",
   });
+});
+
+document.getElementById("cfg-language")?.addEventListener("change", (e) => {
+  populateDrawerVoiceSelect("cfg-tts-voice", e.target.value, "");
+});
+
+document.getElementById("btn-cfg-install-local")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-cfg-install-local");
+  const lbl = document.getElementById("cfg-local-voice-status");
+  if (btn.textContent.includes("Manage")) {
+    invoke("open_dashboard");
+    return;
+  }
+  btn.disabled = true;
+  lbl.textContent = "Downloading Silero VAD + openWakeWord (~4.5 MB)...";
+  try {
+    await invoke("download_local_voice_models", { preset: currentConfig?.voice?.local_wake_model || "enrolled_miko" });
+    await refreshQuickLocalVoiceStatus();
+  } catch (err) {
+    lbl.textContent = `Download error: ${err}`;
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 document.getElementById("cfg-model-select")?.addEventListener("change", (e) => {
@@ -674,7 +771,12 @@ document.getElementById("btn-cancel-settings").addEventListener("click", () => {
 document.getElementById("btn-quit").addEventListener("click", () => invoke("quit_app"));
 document.getElementById("btn-snap").addEventListener("click", () => invoke("snap_to_notch"));
 document.getElementById("btn-test-voice").addEventListener("click", () => {
-  invoke("test_voice", { ttsVoice: document.getElementById("cfg-tts-voice").value });
+  invoke("test_voice", {
+    ttsVoice: document.getElementById("cfg-tts-voice").value,
+    language: document.getElementById("cfg-language").value,
+    ttsRate: Number(document.getElementById("cfg-tts-rate")?.value ?? 8),
+    ttsPitch: currentConfig?.voice?.tts_pitch ?? 4,
+  });
 });
 
 document.getElementById("btn-save-settings").addEventListener("click", async () => {
@@ -691,8 +793,12 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
   currentConfig.ui.notch_y_offset = Number(document.getElementById("cfg-y-offset").value) || 6;
   currentConfig.voice.language = document.getElementById("cfg-language").value || "en-US";
   currentConfig.voice.tts_voice = document.getElementById("cfg-tts-voice").value || "en-US-JennyNeural";
+  currentConfig.voice.tts_rate = Number(document.getElementById("cfg-tts-rate")?.value ?? 8);
+  currentConfig.voice.wake_engine = document.getElementById("cfg-wake-engine")?.value || "hybrid";
   currentConfig.voice.tts_enabled = document.getElementById("cfg-tts").checked;
   currentConfig.voice.wake_enabled = document.getElementById("cfg-wake-enabled").checked;
+  currentConfig.voice.voice_barge_in = document.getElementById("cfg-barge-in")?.checked ?? true;
+  currentConfig.voice.local_vad_enabled = document.getElementById("cfg-local-vad")?.checked ?? true;
   ttsReplyEnabled = currentConfig.voice.tts_enabled;
   syncTtsButton();
 
@@ -778,7 +884,10 @@ async function openSetupWizard() {
       document.getElementById("setup-baseurl").classList.remove("hidden");
     }
     syncDrawerModelPicker("setup-model-select", "setup-model", [], document.getElementById("setup-model").value);
-    document.getElementById("setup-voice").value = currentConfig.voice?.tts_voice || "en-US-JennyNeural";
+    const setupLang = currentConfig.voice?.language || "en-US";
+    const setupLangEl = document.getElementById("setup-language");
+    if (setupLangEl) setupLangEl.value = setupLang;
+    populateDrawerVoiceSelect("setup-voice", setupLang, currentConfig.voice?.tts_voice || "en-US-AvaNeural");
     document.getElementById("setup-wake-phrases").value = (currentConfig.voice?.wake_phrases || []).join(", ");
     document.getElementById("setup-y-offset").value = currentConfig.ui?.notch_y_offset ?? 6;
   }
@@ -861,8 +970,16 @@ document.getElementById("btn-setup-back-2").addEventListener("click", () => show
 document.getElementById("btn-setup-next-2").addEventListener("click", () => showSetupStep(3));
 document.getElementById("btn-setup-back-3").addEventListener("click", () => showSetupStep(2));
 document.getElementById("btn-setup-snap").addEventListener("click", () => invoke("snap_to_notch"));
+document.getElementById("setup-language")?.addEventListener("change", (e) => {
+  populateDrawerVoiceSelect("setup-voice", e.target.value, "");
+});
 document.getElementById("btn-setup-preview-voice").addEventListener("click", () => {
-  invoke("test_voice", { ttsVoice: document.getElementById("setup-voice").value });
+  invoke("test_voice", {
+    ttsVoice: document.getElementById("setup-voice").value,
+    language: document.getElementById("setup-language")?.value || "en-US",
+    ttsRate: 8,
+    ttsPitch: 4,
+  });
 });
 
 document.getElementById("btn-setup-test").addEventListener("click", async () => {
@@ -914,6 +1031,7 @@ document.getElementById("btn-setup-finish").addEventListener("click", async () =
   currentConfig.llm.model = document.getElementById("setup-model").value.trim() || providerDefaults[setupProvider]?.model || "";
   currentConfig.llm.api_key = document.getElementById("setup-apikey").value.trim();
   currentConfig.llm.base_url = document.getElementById("setup-baseurl").value.trim();
+  currentConfig.voice.language = document.getElementById("setup-language")?.value || "en-US";
   currentConfig.voice.tts_voice = document.getElementById("setup-voice").value;
   currentConfig.voice.wake_phrases = document
     .getElementById("setup-wake-phrases")
