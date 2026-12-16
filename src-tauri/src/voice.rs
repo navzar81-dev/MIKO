@@ -230,7 +230,10 @@ pub fn match_wake_phrase(transcript: &str, wake_phrases: &[String]) -> (bool, St
         .replace("mimi ko", "hey miko")
         .replace("mimiko", "hey miko")
         .replace("make a wake up", "miko wake up")
+        .replace("make a wake", "miko wake up")
+        .replace("microwave cup", "miko wake up")
         .replace("wake up me go", "miko wake up")
+        .replace("wake up me", "miko wake up")
         .replace("wake up miko", "miko wake up")
         .replace("hey micro", "hey miko")
         .replace("hey miguel", "hey miko")
@@ -1936,4 +1939,26 @@ pub async fn transcribe_pcm_16k(samples: &[i16], lang: &str, llm: &crate::config
         }
     }
     String::new()
+}
+
+pub fn is_sleep_command(text: &str) -> bool {
+    let norm = normalize_phrase(text);
+    if norm.is_empty() {
+        return false;
+    }
+    [
+        "stop listening",
+        "go to sleep",
+        "bye miko",
+        "sleep miko",
+        "turn off mic",
+        "turn off the mic",
+        "mic off",
+        "mute mic",
+        "mute the mic",
+        "goodbye miko",
+        "goodnight miko",
+    ]
+    .iter()
+    .any(|sp| norm.contains(sp))
 }

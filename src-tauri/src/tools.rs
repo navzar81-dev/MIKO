@@ -334,11 +334,24 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
         }
         "run_powershell" => {
             let cmd = args["command"].as_str().unwrap_or("");
-            ToolActionPromptInfo {
-                title: "Run a System Command".to_string(),
-                risk: "critical".to_string(),
-                message: "MIKO wants to run a Windows PowerShell system command.".to_string(),
-                details: format!("Command: {}", clip_detail(cmd, 260)),
+            let lc = cmd.trim().to_ascii_lowercase();
+            let is_mkdir = (lc.contains("new-item") && lc.contains("directory"))
+                || lc.starts_with("mkdir ")
+                || lc.starts_with("md ");
+            if is_mkdir {
+                ToolActionPromptInfo {
+                    title: "Create a Folder".to_string(),
+                    risk: "moderate".to_string(),
+                    message: "MIKO wants to create a new folder on your PC.".to_string(),
+                    details: format!("Command: {}", clip_detail(cmd, 240)),
+                }
+            } else {
+                ToolActionPromptInfo {
+                    title: "Run a System Command".to_string(),
+                    risk: "critical".to_string(),
+                    message: "MIKO wants to run a Windows PowerShell system command.".to_string(),
+                    details: format!("Command: {}", clip_detail(cmd, 260)),
+                }
             }
         }
         "open_app_or_url" => {
@@ -346,7 +359,11 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
             ToolActionPromptInfo {
                 title: "Open an App or Website".to_string(),
                 risk: "moderate".to_string(),
-                message: "MIKO wants to launch an application, file, or website.".to_string(),
+                message: if target.trim().is_empty() {
+                    "MIKO wants to launch an application, folder, or website.".to_string()
+                } else {
+                    format!("MIKO wants to open \"{}\" on your PC.", clip_detail(target, 120))
+                },
                 details: format!("Target: {}", clip_detail(target, 220)),
             }
         }
@@ -640,20 +657,42 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
             details: format!("Target: {}", clip_detail(args["target"].as_str().unwrap_or(""), 160)),
         },
         "click_text" => {
-            let txt = args["text"].as_str().unwrap_or("");
+            let txt = args["text"].as_str().unwrap_or("").trim();
             let btn = args["button"].as_str().unwrap_or("left");
             let reg = args["region"].as_str().unwrap_or("");
             let win = args["window_title"].as_str().unwrap_or("");
+            let verb = if btn.eq_ignore_ascii_case("double") {
+                "Double-Click"
+            } else if btn.eq_ignore_ascii_case("right") {
+                "Right-Click"
+            } else {
+                "Click"
+            };
+            let title = if txt.is_empty() {
+                "Click an Item on Screen".to_string()
+            } else {
+                format!("{} \"{}\"", verb, clip_detail(txt, 48))
+            };
+            let where_txt = if win.is_empty() {
+                "on your screen".to_string()
+            } else {
+                format!("in {}", clip_detail(win, 60))
+            };
+            let message = if txt.is_empty() {
+                format!("MIKO wants to {} an item {}.", verb.to_ascii_lowercase(), where_txt)
+            } else {
+                format!("MIKO wants to {} \"{}\" {}.", verb.to_ascii_lowercase(), clip_detail(txt, 80), where_txt)
+            };
             ToolActionPromptInfo {
-                title: "Click Text on Screen".to_string(),
+                title,
                 risk: "moderate".to_string(),
-                message: "MIKO wants to locate visible text on your screen and click it.".to_string(),
+                message,
                 details: format!(
-                    "Text: \"{}\"\nButton: {}{}{}",
+                    "Item: \"{}\"\nAction: {}{}{}",
                     clip_detail(txt, 140),
-                    btn,
-                    if reg.is_empty() { String::new() } else { format!(" · Region: {}", reg) },
-                    if win.is_empty() { String::new() } else { format!(" · App: {}", win) }
+                    verb,
+                    if reg.is_empty() { String::new() } else { format!(" · Area: {}", reg) },
+                    if win.is_empty() { String::new() } else { format!(" · Window: {}", win) }
                 ),
             }
         },
@@ -1670,9 +1709,105 @@ async fn execute_tool_inner(
     }
 }
 
+pub fn resolve_local_folder_target(raw: &str) -> Option<PathBuf> {
+    let mut cleaned = raw.trim().trim_matches('"').trim_matches('\'').trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("ms-settings:")
+        || lower.starts_with("spotify:")
+        || lower.starts_with("file://")
+        || lower.ends_with(".exe")
+        || lower.ends_with(".lnk")
+        || lower.ends_with(".msc")
+    {
+        return None;
+    }
+
+    for prefix in ["the folder ", "folder ", "my folder "] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let offset = cleaned.len() - rest.len();
+            cleaned = cleaned[offset..].trim().trim_matches('"').trim();
+            break;
+        }
+    }
+    if cleaned.to_ascii_lowercase().ends_with(" folder") && cleaned.len() > 7 {
+        cleaned = cleaned[..cleaned.len() - 7].trim();
+    }
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    let direct = PathBuf::from(cleaned);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+
+    let leaf = if cleaned.contains('\\') || cleaned.contains('/') {
+        direct.file_name().map(|s| s.to_string_lossy().to_string())?
+    } else {
+        cleaned.to_string()
+    };
+    let leaf_lower = leaf.trim().to_ascii_lowercase();
+    if leaf_lower.is_empty() {
+        return None;
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let h = PathBuf::from(home);
+        roots.push(h.clone());
+        roots.push(h.join("Desktop"));
+        roots.push(h.join("Documents"));
+        roots.push(h.join("Downloads"));
+        roots.push(h.join("OneDrive"));
+        roots.push(h.join("OneDrive").join("Documents"));
+        roots.push(h.join("OneDrive").join("Desktop"));
+    }
+    #[cfg(windows)]
+    roots.push(PathBuf::from(r"C:\"));
+
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let exact = root.join(&leaf);
+        if exact.is_dir() {
+            return Some(exact);
+        }
+        if let Ok(entries) = fs::read_dir(&root) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_dir() {
+                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                        if name.to_ascii_lowercase() == leaf_lower {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn open_target_sync(target: &str) -> String {
     if target.is_empty() {
         return "Provide a target application, file, folder, or URL.".to_string();
+    }
+    if let Some(folder_path) = resolve_local_folder_target(target) {
+        let mut ex = Command::new("explorer.exe");
+        ex.arg(&folder_path);
+        #[cfg(windows)]
+        ex.creation_flags(0x0800_0000);
+        return match ex.spawn() {
+            Ok(_) => format!("Opened folder: {}", folder_path.display()),
+            Err(e) => format!("Failed to open folder '{}': {}", folder_path.display(), e),
+        };
     }
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath $env:MIKO_TARGET"])

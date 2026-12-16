@@ -564,8 +564,15 @@ pub struct LiveSessionParams {
     pub on_ui_event: Arc<dyn Fn(LiveUiEvent) + Send + Sync>,
 }
 
-/// Runs a full-duplex Gemini Live voice session on a dedicated blocking thread until stopped or 25s idle.
-pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<(), String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveExitReason {
+    UserStopped,
+    IdleStandby,
+    ServerClosed,
+}
+
+/// Runs a full-duplex Gemini Live voice session on a dedicated blocking thread until stopped or 45s idle.
+pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitReason, String> {
     let mut ws = connect_live_ws(&params.api_key)?;
     let setup = build_live_setup_json(
         &params.model,
@@ -607,7 +614,8 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<(), String
     let mut was_speaking = false;
     let mut tool_in_flight = false;
     let mut last_activity = Instant::now();
-    let idle_limit = Duration::from_secs(25);
+    let idle_limit = Duration::from_secs(45);
+    let mut exit_reason = LiveExitReason::UserStopped;
     let thresh = params.mic_threshold.clamp(60, 1200) as f32;
 
     while params.voice.in_conversation.load(Ordering::SeqCst)
@@ -679,7 +687,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<(), String
                         title: "Gemini Live Disconnected".to_string(),
                         body: e,
                     });
-                    params.voice.in_conversation.store(false, Ordering::SeqCst);
+                    exit_reason = LiveExitReason::ServerClosed;
                     break;
                 }
             }
@@ -754,16 +762,20 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<(), String
             }
         }
         if closed {
+            if params.voice.in_conversation.load(Ordering::SeqCst) {
+                exit_reason = LiveExitReason::ServerClosed;
+            }
             break;
         }
 
-        // 5. Idle auto-disconnect after 25s of silence ($0 idle audio token cost)
+        // 5. Idle standby pause after 45s of silence ($0 idle audio token cost; stays in local listening)
         if !is_speaking_now && !tool_in_flight && last_activity.elapsed() >= idle_limit {
             let _ = ws_send_text_nonblocking(&mut ws, build_realtime_audio_end_json());
             (params.on_ui_event)(LiveUiEvent::Info {
-                title: "Gemini Live Idle".to_string(),
-                body: "Closed live audio stream after 25s of silence (say Hey MIKO to resume).".to_string(),
+                title: "Gemini Live Standby".to_string(),
+                body: "Paused live audio stream after 45s quiet pause (still listening locally — just speak to resume).".to_string(),
             });
+            exit_reason = LiveExitReason::IdleStandby;
             break;
         }
 
@@ -784,7 +796,11 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<(), String
     sink.stop();
     params.voice.is_speaking.store(false, Ordering::SeqCst);
     let _ = ws.close(None);
-    Ok(())
+    if !params.voice.in_conversation.load(Ordering::SeqCst) {
+        Ok(LiveExitReason::UserStopped)
+    } else {
+        Ok(exit_reason)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -817,6 +833,16 @@ fn handle_server_event(
     if let Some(in_txt) = ev.input_transcript {
         cur_user_transcript.push_str(&in_txt);
         *last_activity = Instant::now();
+        if crate::voice::is_sleep_command(cur_user_transcript) {
+            let u = cur_user_transcript.trim().to_string();
+            cur_user_transcript.clear();
+            if !u.is_empty() {
+                (params.on_ui_event)(LiveUiEvent::UserTranscript(u));
+            }
+            params.voice.in_conversation.store(false, Ordering::SeqCst);
+            *closed = true;
+            return;
+        }
     }
 
     if !ev.audio_chunks_24k.is_empty() {

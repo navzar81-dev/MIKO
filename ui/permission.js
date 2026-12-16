@@ -7,6 +7,7 @@ const titleEl = document.getElementById("perm-title");
 const msgEl = document.getElementById("perm-message");
 const detailsEl = document.getElementById("perm-details");
 const okBtn = document.getElementById("btn-ok");
+const alwaysAllowBtn = document.getElementById("btn-always-allow");
 const cancelBtn = document.getElementById("btn-cancel");
 
 let activeRequestId = null;
@@ -39,16 +40,21 @@ function renderRequest(payload) {
   okBtn.focus();
 }
 
-async function sendDecision(approved) {
+async function sendDecision(approved, alwaysAllow = false) {
   if (responded || activeRequestId === null) return;
   responded = true;
   const reqId = activeRequestId;
   activeRequestId = null;
-  await invoke("respond_permission", { requestId: reqId, approved: Boolean(approved) });
+  await invoke("respond_permission", {
+    requestId: reqId,
+    approved: Boolean(approved),
+    alwaysAllow: Boolean(alwaysAllow),
+  });
 }
 
-okBtn.addEventListener("click", () => sendDecision(true));
-cancelBtn.addEventListener("click", () => sendDecision(false));
+okBtn.addEventListener("click", () => sendDecision(true, false));
+alwaysAllowBtn?.addEventListener("click", () => sendDecision(true, true));
+cancelBtn.addEventListener("click", () => sendDecision(false, false));
 
 window.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {

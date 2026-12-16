@@ -1,19 +1,19 @@
 # MIKO Project Summary & Architecture Guide
 
-**Version:** `1.7.0` (Pure Rust + Tauri v2 Edition)  
+**Version:** `1.7.1` (Pure Rust + Tauri v2 Edition)  
 **Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
 **Website Companion Directory:** `C:\Users\User\Software Projects\miko-assistant\website`  
-**Status:** `v1.7.0` production-built (`3.74 MiB` / `3,920,081` bytes signed NSIS installer), tested (`70 passed; 0 failed`), tagged (`v1.7.0`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
+**Status:** `v1.7.1` production-built (`3.75 MiB` / `3,927,222` bytes signed NSIS installer), tested (`73 passed; 0 failed`), tagged (`v1.7.1`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
 
 ---
 
 ## 1. Project Overview & Live Links
 
-**MIKO** is an ultra-lightweight (`3.74 MiB` / `3,920,081` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
+**MIKO** is an ultra-lightweight (`3.75 MiB` / `3,927,222` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
 
-- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.7.0`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
+- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.7.1`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
 - **Live Website & Auto-Updater (Cloudflare Pages):** https://miko-assistant.pages.dev (`https://miko-assistant.pages.dev/updates/latest.json`)
-  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `9b518fee-8536-4d45-9e86-42e2d904eeb1`)
+  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `5e9528e2-1418-4459-aeb8-76de29fed0ee`)
   - **Cloudflare Account ID:** `16ce5291fa2973025e9e59f160030258` (`navzar81@gmail.com`)
 - **License:** Apache License, Version 2.0 (`LICENSE`)
 - **Legal & EULA:** `TERMS.md`, `website/terms.html`, and bundled NSIS `EULA.txt` (`bundle.licenseFile: "../EULA.txt"`)
@@ -53,9 +53,9 @@
 
 ### B. Companion Website (`miko-assistant/website/`)
 - `index.html`, `styles.css`, `app.js`, `terms.html`
-- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.7.0`)
+- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.7.1`)
 - `assets/` — Theme-synced `1080×1080` H.264 looping launch videos & posters (Dark & Light)
-- `downloads/MIKO_1.7.0_x64-setup.exe` (`3.74 MiB` / `3,920,081` bytes; prior `1.0.0`–`1.6.0` installers archived in `downloads/`)
+- `downloads/MIKO_1.7.1_x64-setup.exe` (`3.75 MiB` / `3,927,222` bytes; prior `1.0.0`–`1.7.0` installers archived in `downloads/`)
 
 ### C. Runtime User Data & Local Install (Outside Repo)
 - **User Data (`%USERPROFILE%\.miko-rust\`):** `config.json`, `miko_memory.db`, `custom_skills/`, `voice_debug.log`, `last_click_debug.jpg`
@@ -69,7 +69,7 @@
 - **Windows / Input / Automation:** `windows-sys 0.59` (`Win32_UI_WindowsAndMessaging`, `Win32_Foundation`, `Win32_UI_Input_KeyboardAndMouse`), `xcap 0.3`, `image 0.25` (`jpeg`, `png`), `sysinfo 0.33`, `arboard 3`
 - **Networking & Storage:** `tokio 1`, `reqwest 0.12` (`json`, `rustls-tls`), `rustls 0.23` (`ring`), `tungstenite 0.29` (`__rustls-tls`) + `webpki-roots 1.0`, `rusqlite 0.32` (`bundled` with SQLite FTS5), `serde` / `serde_json`, `chrono 0.4`, `base64 0.22`
 - **Audio, Voice & Local ML:** `cpal 0.15`, `hound 3.5`, `rodio 0.20`, `msedge-tts 0.4`, `tts 0.26` (WinRT `SpeechSynthesizer` + PowerShell SAPI fallback), `ort 2.0.0-rc.15` (`load-dynamic`, `api-17` for Silero VAD & openWakeWord ONNX)
-- **Release Profile:** `strip = true`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `opt-level = "s"` (`3.74 MiB` installer)
+- **Release Profile:** `strip = true`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `opt-level = "s"` (`3.75 MiB` installer)
 - **Frontend:** Vanilla HTML/CSS/JS (zero bundler; offline-ready)
 
 ---
@@ -78,7 +78,8 @@
 
 | Version | Commit | Highlights |
 | :--- | :--- | :--- |
-| **`v1.7.0`** | `HEAD` | Detachable MIKO Workspace window (`1060×720` split-pane live chat + editorial Research/Report Canvas with Rendered/Raw, Copy Formatted, Save `.md`, Open in Word, Pin, Auto-Open Reports), shared safe Markdown renderer (`markdown.js/css`), Anti-Slop prompt rules + 2-sentence spoken executive summaries (`summarize_for_speech`), and quadrant-aware smart contextual drawer (auto-opens upward in bottom half with top resize handles) |
+| **`v1.7.1`** | `HEAD` | Always-On Auto-Listening (zero-cost local standby + automatic Gemini Live resume until stop/sleep or Mic off, no silence auto-exit in Standard Voice), Smart Folder Opening (auto-locates Windows user folders + zero-LLM `"open folder"` fast-path), and Ultra-Simple Permissions & Safety (3 one-click trust presets, 5 plain-English categories w/ auto-save, plain-English popups + **Always Allow** button, live per-call permissions in Gemini Live) |
+| **`v1.7.0`** | `f98c1d4` | Detachable MIKO Workspace window (`1060×720` split-pane live chat + editorial Research/Report Canvas with Rendered/Raw, Copy Formatted, Save `.md`, Open in Word, Pin, Auto-Open Reports), shared safe Markdown renderer (`markdown.js/css`), Anti-Slop prompt rules + 2-sentence spoken executive summaries (`summarize_for_speech`), and quadrant-aware smart contextual drawer (auto-opens upward in bottom half with top resize handles) |
 | **`v1.6.0`** | `b7831f6` | Gemini Live Real-Time Native Audio Voice Mode (`gemini_live.rs`, `BidiGenerateContent` 16kHz/24kHz full-duplex WebSocket via `tungstenite` + `rustls` + `webpki-roots`), dynamic Live model discovery, 8 expressive voices, optional separate Live key, native MIKO tool calling + Permissions Gate, Laptop Speaker Echo Guard, 25s idle auto-disconnect, and **Test Live Connection** |
 | **`v1.5.2`** | `bac29b4` | Native Windows Hands v2: smooth `mouse_drag`, horizontal `mouse_scroll`, `manage_window` (maximize/minimize/restore/snap/quadrant/center/move_resize) & multi-monitor `list_displays`, DOM-only browser `ui_inspect` (`RootWebArea` + `[Scrollable]`), event-driven `wait_for_ui` polling, zero-LLM fast-paths, and Physical User-Mouse Takeover Guard |
 | **`v1.5.1`** | `2ff7f23` | 12 Glossy 3D Capsule Colorways (`UIConfig.pill_theme`) & dedicated Dashboard **System → Appearance** tab with 5-state live previews, high-contrast eyes on light shells, instant one-click apply, and Quick Settings sync |
@@ -102,7 +103,7 @@
 
 Run from inside `C:\Users\User\Software Projects\miko-rust`:
 
-1. **Rust Unit Tests (`70 passed; 0 failed`):**
+1. **Rust Unit Tests (`73 passed; 0 failed`):**
    ```powershell
    cargo test --manifest-path src-tauri\Cargo.toml --offline --release
    ```
@@ -110,7 +111,7 @@ Run from inside `C:\Users\User\Software Projects\miko-rust`:
    ```powershell
    .\scripts\bump-version.ps1 -Version <X.Y.Z>
    ```
-3. **Build Signed Windows NSIS Installer (`3.74 MiB`):**
+3. **Build Signed Windows NSIS Installer (`3.75 MiB`):**
    ```powershell
    $env:TAURI_SIGNING_PRIVATE_KEY = [System.IO.File]::ReadAllText("C:\Users\User\.miko-rust\miko-updater.key")
    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""

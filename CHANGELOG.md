@@ -5,6 +5,13 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-16
+
+### Added
+- **Always-On Auto-Listening (`gemini_live.rs`, `lib.rs`, `voice.rs`)**: Conversation mode now stays continuously listening until you explicitly say a sleep/stop phrase (`"stop listening"`, `"go to sleep"`, `"bye miko"`, `"sleep miko"`, `"turn off mic"`, `"mic off"`) or click the Mic button off. In **Gemini Live**, the quiet window is raised to 45s and any quiet pause or server close transitions cleanly to zero-cost local standby listening (Silero VAD / mic energy) that automatically reconnects Gemini Live the moment you speak — no wake word required. In **Standard Voice**, removed the 3-cycle (~18s) auto-exit and added real-log phonetic wake aliases (`"microwave cup"`, `"make a wake"`, `"wake up me"`).
+- **Smart Folder Opening (`tools.rs`, `lib.rs`)**: `open_app_or_url` now automatically resolves Windows user folder names (case-insensitively across `%USERPROFILE%`, Desktop, Documents, Downloads, OneDrive, and `C:\`) and opens directories directly in File Explorer (`explorer.exe`). Added a zero-LLM fast-path for polite spoken folder commands (`"Can you open up the folder software projects?"`, `"open downloads folder"`) and prompt rules preventing single-clicking folders in File Explorer.
+- **Ultra-Simple Permissions & Safety Redesign (`dashboard.html`, `dashboard.css`, `dashboard.js`, `tools.rs`, `permission.html`, `permission.js`, `lib.rs`)**: Replaces the 35+ raw tool dropdown wall with **3 One-Click Trust Preset Cards** (**Smart (Recommended)**, **Full Control (No Popups)**, **Ask Every Time**) + a **Pause All Actions (Lockdown)** toggle and **5 plain-English permission categories** (**Read & Look**, **Apps, Folders & Browser**, **Mouse & Keyboard Control**, **Create & Edit Files / Folders**, **System Commands**) with instant auto-save and automatic `Smart` mode switching when selecting **Ask Me** (keeping granular per-tool rules & Folder Scope cleanly tucked inside a collapsed `Advanced` section). Upgraded permission popups with plain-English titles (`Click "Software Projects"`, `Create a Folder`), a one-click **Always Allow** button, and live per-call permission reads inside active Gemini Live sessions.
+
 ## [1.7.0] - 2026-12-16
 
 ### Added

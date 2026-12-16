@@ -281,37 +281,122 @@ function renderAuditRow(a) {
   </div>`;
 }
 
-// 2. Permissions & Safety
+// 2. Permissions & Safety (Simplified 3 Presets + 5 Human Categories + Advanced)
+const SIMPLE_PERM_GROUPS = [
+  {
+    id: "read_look",
+    title: "Read & Look",
+    desc: "View your screen, read files, search the web, and check open apps or memory.",
+    tools: [
+      "read_file", "list_dir", "see_screen", "find_text_on_screen", "locate_on_screen",
+      "search_web", "fetch_webpage", "get_system_info", "clipboard_read",
+      "list_windows", "list_displays", "list_browser_tabs", "ui_inspect",
+      "wait_for_ui", "wait_ms", "search_memory", "save_memory", "load_skill", "list_schedules"
+    ],
+  },
+  {
+    id: "apps_folders",
+    title: "Apps, Folders & Browser",
+    desc: "Open apps, folders & websites, play music, arrange windows, and switch or close tabs.",
+    tools: [
+      "open_app_or_url", "play_music", "media_control", "focus_window", "manage_window",
+      "switch_browser_tab", "navigate_browser_tab", "close_browser_tab", "clipboard_write"
+    ],
+  },
+  {
+    id: "mouse_keyboard",
+    title: "Mouse & Keyboard Control",
+    desc: "Click buttons on screen, scroll, drag, type text, press shortcuts, and draft in Word.",
+    tools: [
+      "click_text", "ui_click", "mouse_click", "mouse_drag", "mouse_scroll",
+      "type_text", "press_hotkey", "word_write_draft"
+    ],
+  },
+  {
+    id: "files_folders",
+    title: "Create & Edit Files / Folders",
+    desc: "Save or overwrite files, create folders, and create or delete schedules.",
+    tools: ["write_file", "create_schedule", "delete_schedule"],
+  },
+  {
+    id: "system_commands",
+    title: "System Commands (PowerShell)",
+    desc: "Run Windows PowerShell commands and scripts on your PC.",
+    tools: ["run_powershell"],
+  },
+];
+
 function updatePermModeHint(mode) {
   const el = document.getElementById("perm-mode-hint");
-  if (!el) return;
   const m = String(mode || "smart").toLowerCase();
+  document.querySelectorAll("#perm-presets .perm-preset-card").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === m);
+  });
+  const lockBtn = document.getElementById("btn-perm-lockdown");
+  if (lockBtn) {
+    const locked = m === "block_all";
+    lockBtn.classList.toggle("active-lockdown", locked);
+    lockBtn.textContent = locked ? "Resume Actions (Locked)" : "Pause All Actions";
+  }
+  if (!el) return;
   if (m === "autonomous") {
-    el.textContent = "Autonomous mode auto-allows all non-blocked actions (including tools set to Ask Permission) without showing a popup. Switch to Smart or Ask Always to require OK/Cancel approval popups.";
+    el.textContent = "Full Control is active: anything not set to Block runs automatically without popups. Click 'Ask Me' on any category below to automatically switch to Smart mode.";
   } else if (m === "ask_always") {
-    el.textContent = "Ask Always mode shows an OK/Cancel approval popup before every non-blocked action.";
+    el.textContent = "Ask Every Time is active: MIKO will show a plain-English Allow / Cancel popup before every desktop action.";
   } else if (m === "block_all") {
-    el.textContent = "Lockdown mode blocks every tool regardless of individual settings.";
+    el.textContent = "All actions are paused (Lockdown). Pick any mode above or click Resume Actions to allow MIKO to act again.";
   } else {
-    el.textContent = "Smart mode auto-allows tools set to Allow, shows an OK/Cancel popup for tools set to Ask Permission, and blocks tools set to Block.";
+    el.textContent = "Smart mode is active: Allow runs freely, Ask Me shows a plain-English approval popup, and Block prevents the action.";
   }
 }
 
-document.getElementById("perm-mode")?.addEventListener("change", (e) => {
-  updatePermModeHint(e.target.value);
+async function applyApprovalMode(nextMode, silentToast = false) {
+  currentConfig = currentConfig || (await invoke("get_config"));
+  currentConfig.permissions = currentConfig.permissions || { approval_mode: "smart", tool_policies: {}, allowed_paths: [] };
+  currentConfig.permissions.approval_mode = nextMode;
+  document.getElementById("perm-mode").value = nextMode;
+  updatePermModeHint(nextMode);
+  await invoke("update_config", { payload: currentConfig });
+  if (!silentToast) {
+    const names = { smart: "Smart", autonomous: "Full Control (No Popups)", ask_always: "Ask Every Time", block_all: "Lockdown (All Paused)" };
+    showToast(`Permission mode set to ${names[nextMode] || nextMode}`);
+  }
+}
+
+document.querySelectorAll("#perm-presets .perm-preset-card").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    try {
+      await applyApprovalMode(btn.dataset.mode || "smart");
+    } catch (err) {
+      showToast(`Failed to save mode: ${err}`, true);
+    }
+  });
+});
+
+document.getElementById("btn-perm-lockdown")?.addEventListener("click", async () => {
+  const cur = document.getElementById("perm-mode")?.value || "smart";
+  const next = cur === "block_all" ? "smart" : "block_all";
+  try {
+    await applyApprovalMode(next);
+  } catch (err) {
+    showToast(`Failed to toggle lockdown: ${err}`, true);
+  }
 });
 
 async function loadPermissions() {
   currentConfig = await invoke("get_config");
   const perms = currentConfig.permissions;
-  document.getElementById("perm-mode").value = perms.approval_mode || "smart";
-  updatePermModeHint(perms.approval_mode || "smart");
+  const mode = perms.approval_mode || "smart";
+  document.getElementById("perm-mode").value = mode;
+  updatePermModeHint(mode);
   document.getElementById("perm-paths").value = (perms.allowed_paths || []).join(", ");
 
   const mcpList = await invoke("get_mcp_status");
   const allTools = [...BUILTIN_TOOLS];
+  const mcpToolNames = [];
   for (const srv of mcpList) {
     for (const t of srv.tools || []) {
+      mcpToolNames.push(t.exposed_name);
       allTools.push({
         name: t.exposed_name,
         label: `Connector: ${srv.name} — ${t.original_name}`,
@@ -335,6 +420,69 @@ async function loadPermissions() {
   };
 
   const policies = perms.tool_policies || {};
+
+  // Render simple 5-group view (+ MCP group if connected)
+  const groups = [...SIMPLE_PERM_GROUPS];
+  if (mcpToolNames.length > 0) {
+    groups.push({
+      id: "mcp_connectors",
+      title: "External Connectors (MCP)",
+      desc: `Actions from your ${mcpToolNames.length} connected MCP tools.`,
+      tools: mcpToolNames,
+    });
+  }
+
+  const simpleEl = document.getElementById("perm-simple-groups");
+  if (simpleEl) {
+    simpleEl.innerHTML = groups.map((g) => {
+      const vals = g.tools.map((t) => normPol(policies[t], t));
+      const unique = new Set(vals);
+      const state = unique.size === 1 ? vals[0] : "mixed";
+      return `<div class="perm-group-row" data-group="${escapeHtml(g.id)}">
+        <div class="perm-group-info">
+          <div class="perm-group-title">
+            <span>${escapeHtml(g.title)}</span>
+            ${state === "mixed" ? `<span class="perm-mixed-tag" title="Tools in this group have different settings in Advanced">Mixed</span>` : ""}
+          </div>
+          <div class="perm-group-desc">${escapeHtml(g.desc)}</div>
+        </div>
+        <div class="perm-seg" role="group" aria-label="${escapeHtml(g.title)}">
+          <button type="button" class="perm-seg-btn ${state === "allow" ? "active-allow" : ""}" data-group="${escapeHtml(g.id)}" data-val="allow">Allow</button>
+          <button type="button" class="perm-seg-btn ${state === "ask" ? "active-ask" : ""}" data-group="${escapeHtml(g.id)}" data-val="ask">Ask Me</button>
+          <button type="button" class="perm-seg-btn ${state === "block" ? "active-block" : ""}" data-group="${escapeHtml(g.id)}" data-val="block">Block</button>
+        </div>
+      </div>`;
+    }).join("");
+
+    simpleEl.querySelectorAll(".perm-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const gid = btn.dataset.group;
+        const val = btn.dataset.val;
+        const grp = groups.find((x) => x.id === gid);
+        if (!grp) return;
+        try {
+          currentConfig = await invoke("get_config");
+          currentConfig.permissions = currentConfig.permissions || { approval_mode: "smart", tool_policies: {}, allowed_paths: [] };
+          currentConfig.permissions.tool_policies = currentConfig.permissions.tool_policies || {};
+          for (const t of grp.tools) {
+            currentConfig.permissions.tool_policies[t] = val;
+          }
+          let switchedMsg = "";
+          if (val === "ask" && currentConfig.permissions.approval_mode === "autonomous") {
+            currentConfig.permissions.approval_mode = "smart";
+            switchedMsg = " (switched to Smart mode so popups will appear)";
+          }
+          await invoke("update_config", { payload: currentConfig });
+          await loadPermissions();
+          const label = val === "allow" ? "Allow" : val === "ask" ? "Ask Me" : "Block";
+          showToast(`${grp.title} set to ${label}${switchedMsg}`);
+        } catch (err) {
+          showToast(`Failed to update permission: ${err}`, true);
+        }
+      });
+    });
+  }
+
   const counts = { allow: 0, ask: 0, block: 0 };
   allTools.forEach((t) => {
     const p = normPol(policies[t.name], t.name);
@@ -342,7 +490,7 @@ async function loadPermissions() {
   });
   document.getElementById("perm-summary-pills").innerHTML =
     `<span class="pill-badge pill-allow">Allowed: ${counts.allow}</span>` +
-    `<span class="pill-badge pill-ask">Ask Permission: ${counts.ask}</span>` +
+    `<span class="pill-badge pill-ask">Ask Me: ${counts.ask}</span>` +
     `<span class="pill-badge pill-block">Blocked: ${counts.block}</span>`;
 
   const matrix = document.getElementById("perm-matrix");

@@ -245,6 +245,176 @@ h1 {
   align-items: center;
 }
 
+/* Simplified Permissions & Safety (v1.7.1) */
+.perm-section-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 10px;
+}
+
+.perm-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.perm-preset-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-input);
+  border: 1.5px solid var(--border);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.perm-preset-card:hover {
+  border-color: var(--accent);
+}
+
+.perm-preset-card.active {
+  border-color: var(--accent);
+  background: rgba(16, 185, 129, 0.11);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25);
+}
+
+.perm-preset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+  font-size: 13.5px;
+}
+
+.perm-preset-card p {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.perm-rec-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+}
+
+.perm-tag-muted {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+}
+
+.perm-group-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.perm-group-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.perm-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+
+.perm-group-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.perm-mixed-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
+.perm-seg {
+  display: inline-flex;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.perm-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.perm-seg-btn.active-allow {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+}
+
+.perm-seg-btn.active-ask {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+
+.perm-seg-btn.active-block {
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+}
+
+.danger-outline {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #f87171;
+}
+
+.danger-outline.active-lockdown {
+  background: rgba(220, 38, 38, 0.22);
+  border-color: #ef4444;
+  color: #fecaca;
+  font-weight: 600;
+}
+
+.perm-advanced {
+  margin-top: 16px;
+}
+
+.perm-advanced > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 6px 2px;
+  user-select: none;
+}
+
 input, select, textarea {
   background: var(--bg-input);
   color: var(--text-primary);

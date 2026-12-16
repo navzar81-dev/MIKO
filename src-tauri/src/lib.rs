@@ -337,7 +337,7 @@ fn build_prompt_layers(
     );
 
     let static_sys = format!(
-        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Live Research & Post-Cutoff Rule (CRITICAL)\n- **Your training knowledge is older than Today's Date** (see `Current Local Date, Time & Environment` below). For any question about products, smartphones, hardware, software versions, pricing, news, laws, or events from 2025 onward — or whenever uncertain — ALWAYS call `search_web(query, deep=true)` first.\n- **NEVER claim a product, phone, or event \"hasn't launched yet\" or \"doesn't exist\" based on your training cutoff.**\n- Use the returned URLs and dates (call `fetch_webpage(url)` on authoritative links if you need full specs or pricing tables), synthesize facts clearly, and cite sources.\n- If `search_web` reports rate-limiting or unavailability, tell the user live search failed instead of guessing that the topic does not exist.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Structured Presentation & Anti-Slop Rule\n- For research, comparisons, specs, plans, coding help, or multi-part answers: write clean GitHub-flavored Markdown starting with a crisp **1-2 sentence TL;DR** (no filler like \"Sure! Here is...\"), followed by clear `##` headings, **Markdown comparison tables** (`| Feature | ... |`) when comparing options, concise bullets, and clickable `[Source Title](https://...)` citations.\n- For quick questions or conversational chat, keep replies brief and direct.\n\n## Concise Action Replies (CRITICAL)\n- After completing a direct desktop, browser, or media action (clicking, switching tabs, scrolling, focusing a window, pausing/skipping media, volume, or hotkeys), reply in 1-3 words (e.g. \"Done.\", \"Switched.\", \"Paused.\"). Do NOT narrate coordinates, tool names, or repeat the user's command unless an error occurred or the user asked a question.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Live Research & Post-Cutoff Rule (CRITICAL)\n- **Your training knowledge is older than Today's Date** (see `Current Local Date, Time & Environment` below). For any question about products, smartphones, hardware, software versions, pricing, news, laws, or events from 2025 onward — or whenever uncertain — ALWAYS call `search_web(query, deep=true)` first.\n- **NEVER claim a product, phone, or event \"hasn't launched yet\" or \"doesn't exist\" based on your training cutoff.**\n- Use the returned URLs and dates (call `fetch_webpage(url)` on authoritative links if you need full specs or pricing tables), synthesize facts clearly, and cite sources.\n- If `search_web` reports rate-limiting or unavailability, tell the user live search failed instead of guessing that the topic does not exist.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Opening Folders (Direct):** To open any folder (e.g. 'Software Projects', 'Downloads', 'Documents', 'Desktop'), ALWAYS call `open_app_or_url(target)` directly with the folder name or full path — it automatically locates your Windows user folders and opens them in File Explorer. NEVER single-click a folder in File Explorer (if you ever click a folder inside File Explorer, use `button=\"double\"`).\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Structured Presentation & Anti-Slop Rule\n- For research, comparisons, specs, plans, coding help, or multi-part answers: write clean GitHub-flavored Markdown starting with a crisp **1-2 sentence TL;DR** (no filler like \"Sure! Here is...\"), followed by clear `##` headings, **Markdown comparison tables** (`| Feature | ... |`) when comparing options, concise bullets, and clickable `[Source Title](https://...)` citations.\n- For quick questions or conversational chat, keep replies brief and direct.\n\n## Concise Action Replies (CRITICAL)\n- After completing a direct desktop, browser, or media action (clicking, switching tabs, scrolling, focusing a window, pausing/skipping media, volume, or hotkeys), reply in 1-3 words (e.g. \"Done.\", \"Switched.\", \"Paused.\"). Do NOT narrate coordinates, tool names, or repeat the user's command unless an error occurred or the user asked a question.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
@@ -583,10 +583,14 @@ fn is_vague_fast_target(target: &str) -> bool {
 
 pub fn match_fast_desktop_action(raw: &str) -> Option<FastActionPlan> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 96 || trimmed.contains('?') {
+    let lowered_raw = trimmed.to_ascii_lowercase();
+    let polite_question = lowered_raw.starts_with("can you ")
+        || lowered_raw.starts_with("could you ")
+        || lowered_raw.starts_with("would you ")
+        || lowered_raw.starts_with("will you ");
+    if trimmed.is_empty() || trimmed.len() > 96 || (trimmed.contains('?') && !polite_question) {
         return None;
     }
-    let lowered_raw = trimmed.to_ascii_lowercase();
     let compound_or_info = [
         " and ",
         " then ",
@@ -613,7 +617,7 @@ pub fn match_fast_desktop_action(raw: &str) -> Option<FastActionPlan> {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .trim_end_matches(['.', '!', ','])
+        .trim_end_matches(['.', '!', ',', '?'])
         .trim()
         .to_string();
 
@@ -855,6 +859,32 @@ pub fn match_fast_desktop_action(raw: &str) -> Option<FastActionPlan> {
                         json!({"title_contains": target}),
                         Some(("click_text", json!({"text": target, "button": "left"}))),
                     ));
+                }
+            }
+        }
+    }
+
+    // 3d. Direct Folder Opening: "open folder <X>" / "open the folder <X>" / "open up the folder <X>" / "open <X> folder"
+    for pfx in [
+        "open up the folder ",
+        "open up folder ",
+        "open the folder ",
+        "open my folder ",
+        "open folder ",
+    ] {
+        if let Some(rest) = strip_ci_prefix(&s, &lower, pfx) {
+            let target = strip_leading_the(&rest);
+            if !is_vague_fast_target(&target) && target.split_whitespace().count() <= 5 {
+                return Some(plan("open_app_or_url", json!({"target": target}), None));
+            }
+        }
+    }
+    for pfx in ["open up ", "open my ", "open "] {
+        if let Some(rest) = strip_ci_prefix(&s, &lower, pfx) {
+            if let Some(raw_target) = strip_ci_suffix(&rest, " folder") {
+                let target = strip_leading_the(&raw_target);
+                if !is_vague_fast_target(&target) && target.split_whitespace().count() <= 5 {
+                    return Some(plan("open_app_or_url", json!({"target": target}), None));
                 }
             }
         }
@@ -2264,18 +2294,10 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
     let _ = app.emit("miko-event", json!({"event": "conversation_mode", "data": {"active": true}}));
 
     tauri::async_runtime::spawn(async move {
-        // Gemini Live Real-Time Native Audio Voice Mode
-        let (cfg_voice_init, cfg_llm_init, cfg_perms_init, cfg_search_init) = {
-            let c = state.cfg.lock().unwrap();
-            (
-                c.voice.clone(),
-                c.llm.clone(),
-                c.permissions.clone(),
-                c.search.clone(),
-            )
-        };
-        if cfg_voice_init.voice_mode.trim().eq_ignore_ascii_case("gemini_live") {
-            let mut rem_for_live = initial_remainder.clone();
+        // Gemini Live Real-Time Native Audio Voice Mode (Always-On with Zero-Cost Local Standby)
+        let mut rem_for_live = initial_remainder.clone();
+        let initial_voice_mode = state.cfg.lock().unwrap().voice.voice_mode.clone();
+        if initial_voice_mode.trim().eq_ignore_ascii_case("gemini_live") {
             // Still honor zero-LLM instant desktop actions if spoken right after wake phrase
             if !rem_for_live.trim().is_empty() && match_fast_desktop_action(&rem_for_live).is_some() {
                 let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": rem_for_live}}));
@@ -2283,7 +2305,28 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 rem_for_live.clear();
             }
 
-            if let Some(live_key) = gemini_live::resolve_live_api_key(&cfg_voice_init, &cfg_llm_init) {
+            let mut fall_back_to_standard = false;
+            while state.voice.in_conversation.load(Ordering::SeqCst) {
+                let (cfg_voice_init, cfg_llm_init, cfg_perms_init) = {
+                    let c = state.cfg.lock().unwrap();
+                    (c.voice.clone(), c.llm.clone(), c.permissions.clone())
+                };
+                if !cfg_voice_init.voice_mode.trim().eq_ignore_ascii_case("gemini_live") {
+                    fall_back_to_standard = true;
+                    break;
+                }
+                let Some(live_key) = gemini_live::resolve_live_api_key(&cfg_voice_init, &cfg_llm_init) else {
+                    push_thinking_entry(
+                        &app,
+                        &state,
+                        "guardrail",
+                        "Gemini Live Key Missing",
+                        "No Gemini API key configured for Live Voice; using Standard Voice mode.",
+                    );
+                    fall_back_to_standard = true;
+                    break;
+                };
+
                 state.abort_actions.store(false, Ordering::SeqCst);
                 hands::reset_ai_control_session();
                 let (sys_base, dyn_ctx, _, _) = build_prompt_layers(&state, &rem_for_live, false);
@@ -2398,6 +2441,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     }
                 });
 
+                let initial_for_this_session = std::mem::take(&mut rem_for_live);
                 let live_params = gemini_live::LiveSessionParams {
                     api_key: live_key,
                     model: cfg_voice_init.gemini_live_model.clone(),
@@ -2406,7 +2450,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     mic_threshold: cfg_voice_init.mic_energy_threshold,
                     system_instruction: live_sys,
                     tool_schemas: schemas,
-                    initial_text: rem_for_live.clone(),
+                    initial_text: initial_for_this_session,
                     voice: state.voice.clone(),
                     abort_actions: state.abort_actions.clone(),
                     rt_handle: tokio::runtime::Handle::current(),
@@ -2421,12 +2465,59 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 .unwrap_or_else(|e| Err(format!("Live session task error: {}", e)));
 
                 match live_res {
-                    Ok(()) => {
+                    Ok(gemini_live::LiveExitReason::UserStopped) => {
                         state.voice.in_conversation.store(false, Ordering::SeqCst);
-                        state.conv_running.store(false, Ordering::SeqCst);
-                        let _ = app.emit("miko-event", json!({"event": "conversation_mode", "data": {"active": false}}));
-                        let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
-                        return;
+                        break;
+                    }
+                    Ok(gemini_live::LiveExitReason::IdleStandby)
+                    | Ok(gemini_live::LiveExitReason::ServerClosed) => {
+                        // Stay in always-on listening locally ($0 idle cloud tokens) until user speaks or turns mic off
+                        while state.voice.in_conversation.load(Ordering::SeqCst) {
+                            let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
+                            let (thresh, lang, llm_cfg, voice_cfg) = {
+                                let c = state.cfg.lock().unwrap();
+                                (c.voice.mic_energy_threshold, c.voice.language.clone(), c.llm.clone(), c.voice.clone())
+                            };
+                            let v = state.voice.clone();
+                            let use_vad = voice_cfg.local_vad_enabled;
+                            let pcm = tokio::task::spawn_blocking(move || v.listen_utterance_with_vad(6, thresh, use_vad))
+                                .await
+                                .unwrap_or_default();
+                            if !state.voice.in_conversation.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if pcm.is_empty() {
+                                continue;
+                            }
+                            let mut cmd = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
+                            if cmd.is_empty() {
+                                continue;
+                            }
+                            if voice::is_sleep_command(&cmd) {
+                                let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": cmd}}));
+                                let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "speaking"}}));
+                                let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": "Okay, I'll be here if you need me."}}));
+                                let v2 = state.voice.clone();
+                                let _ = tokio::task::spawn_blocking(move || v2.speak_blocking("Okay, I'll be here if you need me.", &voice_cfg)).await;
+                                state.voice.in_conversation.store(false, Ordering::SeqCst);
+                                break;
+                            }
+                            let (re_woke, rem) = match_wake_phrase(&cmd, &voice_cfg.wake_phrases);
+                            if re_woke {
+                                if rem.trim().is_empty() {
+                                    VoiceEngine::play_wake_chime();
+                                    break; // reconnect Gemini Live immediately
+                                }
+                                cmd = rem;
+                            }
+                            if match_fast_desktop_action(&cmd).is_some() {
+                                let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": cmd}}));
+                                run_prompt_cancellable(app.clone(), state.clone(), cmd, true).await;
+                                continue;
+                            }
+                            rem_for_live = cmd;
+                            break; // reconnect Gemini Live with the spoken prompt
+                        }
                     }
                     Err(err) => {
                         push_thinking_entry(
@@ -2436,35 +2527,33 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                             "Gemini Live Fallback",
                             &format!("{} — falling back to Standard Voice mode.", err),
                         );
+                        fall_back_to_standard = true;
+                        break;
                     }
                 }
-            } else {
-                push_thinking_entry(
-                    &app,
-                    &state,
-                    "guardrail",
-                    "Gemini Live Key Missing",
-                    "No Gemini API key configured for Live Voice; using Standard Voice mode.",
-                );
+            }
+
+            if !fall_back_to_standard {
+                state.voice.in_conversation.store(false, Ordering::SeqCst);
+                state.conv_running.store(false, Ordering::SeqCst);
+                let _ = app.emit("miko-event", json!({"event": "conversation_mode", "data": {"active": false}}));
+                let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+                return;
             }
         }
 
-        if !initial_remainder.trim().is_empty() {
-            let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": initial_remainder}}));
-            run_prompt_cancellable(app.clone(), state.clone(), initial_remainder, true).await;
+        if !rem_for_live.trim().is_empty() {
+            let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": rem_for_live}}));
+            run_prompt_cancellable(app.clone(), state.clone(), rem_for_live, true).await;
         }
-        let mut empty_cycles: u8 = 0;
         while state.voice.in_conversation.load(Ordering::SeqCst) {
             // If the user interrupted MIKO mid-speech with a new command, run it immediately
             if let Some(interrupted_cmd) = state.barge_in_prompt.lock().ok().and_then(|mut g| g.take()) {
-                empty_cycles = 0;
                 let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": interrupted_cmd}}));
                 run_prompt_cancellable(app.clone(), state.clone(), interrupted_cmd, true).await;
                 continue;
             }
-            if state.barge_in_stop_only.swap(false, Ordering::SeqCst) {
-                empty_cycles = 0;
-            }
+            state.barge_in_stop_only.store(false, Ordering::SeqCst);
 
             let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "listening"}}));
             let (thresh, lang, llm_cfg, voice_cfg) = {
@@ -2479,16 +2568,14 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
             if !state.voice.in_conversation.load(Ordering::SeqCst) {
                 break;
             }
-            let mut cmd = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
-            if cmd.is_empty() {
-                empty_cycles += 1;
-                if empty_cycles >= 3 {
-                    break;
-                }
+            if pcm.is_empty() {
                 continue;
             }
-            empty_cycles = 0;
-            // If user repeats the wake phrase during the follow-up window, strip it cleanly
+            let mut cmd = voice::transcribe_pcm_16k(&pcm, &lang, &llm_cfg).await;
+            if cmd.is_empty() {
+                continue;
+            }
+            // If user repeats the wake phrase during continuous listening, strip it cleanly
             let (re_woke, rem) = match_wake_phrase(&cmd, &voice_cfg.wake_phrases);
             if re_woke {
                 if rem.trim().is_empty() {
@@ -2497,11 +2584,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 }
                 cmd = rem;
             }
-            let norm = normalize_phrase(&cmd);
-            if ["stop listening", "go to sleep", "bye miko", "sleep miko"]
-                .iter()
-                .any(|sp| norm.contains(sp))
-            {
+            if voice::is_sleep_command(&cmd) {
                 let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": cmd}}));
                 let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "speaking"}}));
                 let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": "Okay, I'll be here if you need me."}}));
@@ -2829,11 +2912,27 @@ fn respond_permission(
     state: tauri::State<'_, Arc<AppState>>,
     request_id: u64,
     approved: bool,
+    always_allow: Option<bool>,
 ) {
     if let Some(win) = app.get_webview_window("permission") {
         let _ = win.hide();
     }
-    *state.current_perm_payload.lock().unwrap() = None;
+    let prev_payload = state.current_perm_payload.lock().unwrap().take();
+    if approved && always_allow.unwrap_or(false) {
+        if let Some(tool_name) = prev_payload
+            .as_ref()
+            .and_then(|p| p["tool_name"].as_str())
+            .map(|s| s.to_string())
+        {
+            let updated_cfg = {
+                let mut cfg = state.cfg.lock().unwrap();
+                cfg.permissions.tool_policies.insert(tool_name, "allow".to_string());
+                save_config(&cfg);
+                cfg.clone()
+            };
+            let _ = app.emit("miko-event", json!({"event": "config_updated", "data": updated_cfg}));
+        }
+    }
     let taken = {
         let mut pend = state.pending_perm.lock().unwrap();
         if pend.as_ref().map(|(id, _)| *id) == Some(request_id) {
@@ -4400,7 +4499,7 @@ mod tests {
 
         let d_ocr = tools::describe_tool_action("click_text", &json!({"text": "AI History Timewheel", "region": "left"}));
         assert_eq!(d_ocr.risk, "moderate");
-        assert_eq!(d_ocr.title, "Click Text on Screen");
+        assert_eq!(d_ocr.title, "Click \"AI History Timewheel\"");
     }
 
     #[test]
@@ -5381,5 +5480,59 @@ mod tests {
         perms.approval_mode = "smart".to_string();
         assert_eq!(tools::resolve_policy("run_powershell", &perms), "ask");
         assert_eq!(tools::resolve_policy("write_file", &perms), "ask");
+    }
+
+    #[test]
+    fn test_folder_resolution_and_fast_path() {
+        let tmp = std::env::temp_dir();
+        assert_eq!(tools::resolve_local_folder_target(&tmp.to_string_lossy()), Some(tmp));
+        assert!(tools::resolve_local_folder_target("https://example.com").is_none());
+        assert!(tools::resolve_local_folder_target("explorer.exe").is_none());
+
+        let fp1 = match_fast_desktop_action("Can you open up the folder software projects?")
+            .expect("expected folder fast-path");
+        assert_eq!(fp1.tool, "open_app_or_url");
+        assert_eq!(fp1.args["target"], "software projects");
+
+        let fp2 = match_fast_desktop_action("open downloads folder")
+            .expect("expected suffix folder fast-path");
+        assert_eq!(fp2.tool, "open_app_or_url");
+        assert_eq!(fp2.args["target"], "downloads");
+    }
+
+    #[test]
+    fn test_plain_english_permission_descriptions() {
+        let ct = tools::describe_tool_action(
+            "click_text",
+            &json!({"text": "Software Projects", "button": "double", "window_title": "File Explorer"}),
+        );
+        assert_eq!(ct.title, "Double-Click \"Software Projects\"");
+        assert!(ct.message.contains("Software Projects"));
+        assert!(ct.message.contains("File Explorer"));
+
+        let mk = tools::describe_tool_action(
+            "run_powershell",
+            &json!({"command": r#"New-Item -Path "C:\Users\User\Documents\New Project" -ItemType Directory"#}),
+        );
+        assert_eq!(mk.title, "Create a Folder");
+    }
+
+    #[test]
+    fn test_always_on_sleep_commands_and_real_log_wake_aliases() {
+        assert!(voice::is_sleep_command("Okay Miko, go to sleep"));
+        assert!(voice::is_sleep_command("stop listening please"));
+        assert!(voice::is_sleep_command("turn off the mic"));
+        assert!(voice::is_sleep_command("mic off"));
+        assert!(!voice::is_sleep_command("open the folder software projects"));
+        assert!(!voice::is_sleep_command("stop the video"));
+
+        let phrases = vec![
+            "hey miko".to_string(),
+            "miko wake up".to_string(),
+            "wake up buddy".to_string(),
+        ];
+        assert!(voice::match_wake_phrase("microwave cup", &phrases).0);
+        assert!(voice::match_wake_phrase("make a wake", &phrases).0);
+        assert!(voice::match_wake_phrase("wake up me", &phrases).0);
     }
 }
