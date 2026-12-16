@@ -214,7 +214,7 @@ async function sendFromWorkspace(rawText) {
   lastPromptSent = text;
   appendChatMessage("user", text);
   try {
-    await invoke("send_prompt", { text, speak: ttsEnabled });
+    await invoke("send_prompt", { text, speak: ttsEnabled, source: "workspace" });
   } catch (err) {
     appendChatMessage("error", String(err));
   }
@@ -275,6 +275,9 @@ listen("miko-event", (e) => {
   } else if (event === "conversation_mode") {
     micBtn?.classList.toggle("active", Boolean(data?.active));
   } else if (event === "user_transcript" && data?.text) {
+    lastPromptSent = data.text;
+    appendChatMessage("user", data.text);
+  } else if (event === "user_prompt_synced" && data?.text && data?.source !== "workspace") {
     lastPromptSent = data.text;
     appendChatMessage("user", data.text);
   } else if (event === "tool_call" && data?.name) {
@@ -481,6 +484,17 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && isBusy) {
     invoke("stop_task");
   }
+});
+
+window.addEventListener("focus", async () => {
+  try {
+    const st = await invoke("get_workspace_state");
+    if (st.theme_mode) applyTheme(st.theme_mode);
+    if (autoOpenChk) autoOpenChk.checked = st.auto_open_workspace !== false;
+    if (st.artifact?.markdown && st.artifact.markdown !== activeArtifact?.markdown) {
+      renderArtifact(st.artifact);
+    }
+  } catch (_) {}
 });
 
 hydrateWorkspace();

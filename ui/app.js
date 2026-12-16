@@ -449,6 +449,11 @@ listen("miko-event", (e) => {
     }
   } else if (event === "user_transcript") {
     appendMessage("user", data.text);
+  } else if (event === "user_prompt_synced") {
+    if (data?.text && data?.source !== "drawer") {
+      lastPromptText = data.text;
+      appendMessage("user", data.text);
+    }
   } else if (event === "tool_call") {
     setEyeState("acting");
     clearStreamingBubble();
@@ -538,7 +543,7 @@ async function sendPromptText(raw) {
   if (!text) return;
   lastPromptText = text;
   appendMessage("user", text);
-  await invoke("send_prompt", { text, speak: ttsReplyEnabled });
+  await invoke("send_prompt", { text, speak: ttsReplyEnabled, source: "drawer" });
 }
 
 async function sendPrompt() {

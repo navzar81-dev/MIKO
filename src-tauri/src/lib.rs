@@ -1737,7 +1737,13 @@ fn update_config(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, payload
 }
 
 #[tauri::command]
-fn send_prompt(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, text: String, speak: bool) {
+fn send_prompt(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    text: String,
+    speak: bool,
+    source: Option<String>,
+) {
     let norm = text.trim().to_ascii_lowercase();
     let was_busy = state.task_running.load(Ordering::SeqCst);
     if was_busy {
@@ -1745,6 +1751,11 @@ fn send_prompt(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, text: Str
         if matches!(norm.as_str(), "stop" | "cancel" | "abort" | "stop task" | "stop it") {
             return;
         }
+    }
+    let trimmed = text.trim().to_string();
+    if !trimmed.is_empty() {
+        let src = source.unwrap_or_else(|| "drawer".to_string());
+        let _ = app.emit("miko-event", json!({"event": "user_prompt_synced", "data": {"text": trimmed, "source": src}}));
     }
     let st = state.inner().clone();
     let app_c = app.clone();
@@ -2340,7 +2351,37 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                                     h.drain(0..drain_len);
                                 }
                             }
-                            let _ = app_ui.emit("miko-event", json!({"event": "reply", "data": {"text": reply, "prompt": user_prompt}}));
+                            let rich = is_rich_report(&reply);
+                            let _ = app_ui.emit(
+                                "miko-event",
+                                json!({
+                                    "event": "reply",
+                                    "data": {
+                                        "text": reply,
+                                        "prompt": user_prompt,
+                                        "steps": [],
+                                        "rich": rich
+                                    }
+                                }),
+                            );
+                            if rich {
+                                let artifact = json!({
+                                    "title": derive_report_title(&user_prompt, &reply),
+                                    "prompt": user_prompt,
+                                    "markdown": reply,
+                                    "steps": [],
+                                    "created_at": Local::now().format("%H:%M").to_string(),
+                                });
+                                *st_ui.latest_workspace_artifact.lock().unwrap() = Some(artifact.clone());
+                                let _ = app_ui.emit("miko-event", json!({"event": "workspace_artifact", "data": artifact}));
+                                let auto_open = st_ui.cfg.lock().unwrap().ui.auto_open_workspace;
+                                if auto_open {
+                                    if let Some(ws_win) = app_ui.get_webview_window("workspace") {
+                                        let _ = ws_win.show();
+                                        let _ = ws_win.set_focus();
+                                    }
+                                }
+                            }
                         }
                         gemini_live::LiveUiEvent::ToolCall { name, args } => {
                             let label = tools::describe_tool_action(&name, &args).title;
@@ -5282,5 +5323,32 @@ mod tests {
         let oww_ms = t1.elapsed().as_secs_f64() * 1000.0;
         println!("OpenWakeWord produced {} embeddings in {:.1}ms ({:.2}ms/frame)", embeds.len(), oww_ms, oww_ms / embeds.len().max(1) as f64);
         assert!(embeds.len() >= 16, "expected >= 16 embeddings, got {}", embeds.len());
+    }
+
+    #[test]
+    fn test_all_tauri_windows_have_capabilities() {
+        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("valid tauri.conf.json");
+        let cap: Value = serde_json::from_str(include_str!("../capabilities/default.json"))
+            .expect("valid capabilities/default.json");
+        let cap_windows: Vec<&str> = cap["windows"]
+            .as_array()
+            .expect("capabilities.windows array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        let conf_windows = conf["app"]["windows"]
+            .as_array()
+            .expect("tauri.conf.json app.windows array");
+        assert!(!conf_windows.is_empty());
+        for w in conf_windows {
+            let label = w["label"].as_str().expect("window label");
+            assert!(
+                cap_windows.contains(&label),
+                "Window '{}' in tauri.conf.json is missing from capabilities/default.json windows: {:?}",
+                label,
+                cap_windows
+            );
+        }
     }
 }
