@@ -44,10 +44,10 @@ MIKO lives right below your camera notch (with configurable Y-offset) and commun
   <img src="docs/screenshots/drawer-and-thinking.png" alt="MIKO Resizable Bento Drawer & Live Thinking Trace" width="820" />
 </p>
 
-### 2. Zero-Gap Hands-Free Voice & Multi-Tier TTS
-* **Persistent WASAPI Mic Capture**: Continuous 16kHz ring-buffer capture (`cpal`) eliminates per-utterance mic open/close delays, paired with `50ms` fast wake endpointing, adaptive ambient noise floor calibration, Levenshtein/phonetic wake matching (`"Hey Miko"`, `"Miko Wake Up"`, `"Wake Up Buddy"`), and an instant two-tone chime (`587 Hz -> 880 Hz`).
-* **3-Tier Resilient Voice Output (`voice.rs`)**: Microsoft Edge Neural TTS (`msedge-tts` + `rodio`, auto-routing across `en-US`, `hi-IN`, `ar-AE`, `es-ES`, `fr-FR`, `de-DE`, `ja-JP`) → WinRT `SpeechSynthesizer` → guaranteed offline Windows SAPI (`System.Speech`) fallback, with `%USERPROFILE%\.miko-rust\voice_debug.log` diagnostics.
-* **Instant Interruption**: Press `Esc`, click **⏹**, or say `"stop"` / `"cancel"` anytime to stop active tasks or speech mid-sentence.
+### 2. Gemini Live Real-Time Voice, Local Offline Wake & 18-Language Neural TTS
+* **Gemini Live Real-Time Native Audio (`gemini_live.rs`, `v1.6.0`)**: Opt-in full-duplex `BidiGenerateContent` WebSocket streaming (`16 kHz` mic PCM ↔ `24 kHz` gapless `rodio` speaker PCM) with dynamic Live model discovery (`gemini-3.1-flash-live-preview`), 8 expressive voices (`Aoede`, `Kore`, `Puck`, `Charon`, `Fenrir`, `Leda`, `Orus`, `Zephyr`), optional separate Live API key, native server-side interruption, Laptop Speaker Echo Guard (RMS + Silero VAD), full MIKO tool calling gated by Dashboard Permissions, 25s idle auto-disconnect (`$0` idle audio tokens), and seamless fallback to Standard Voice when offline.
+* **Local Offline Silero VAD + openWakeWord ONNX (`vad_wake.rs`, `v1.5.0`)**: Runs Silero VAD (`~0.54 ms/frame`) and openWakeWord (`~3.04 ms/frame`) via `ort` (`load-dynamic`, `api-17`) using Windows 11's built-in `onnxruntime.dll`, with **Personal `"Hey MIKO"` Voice Enrollment**, `Hybrid` / `Local Offline Only` / `Cloud STT` modes, persistent zero-gap WASAPI mic capture (`cpal`), and an instant two-tone chime (`587 Hz -> 880 Hz`).
+* **18-Language Dynamic Neural TTS & Voice Barge-In (`voice.rs`)**: Dynamic Microsoft Edge Neural voice discovery (`list_tts_voices`) across **18 locales** with localized previews, Speech Speed & Voice Pitch sliders, pre-cached neural `"Done."` acks (`<15ms`), WinRT `SpeechSynthesizer` → Windows SAPI offline fallback, and echo-aware Voice Interrupt while speaking (`Esc`, **⏹**, or speaking over MIKO).
 
 ### 3. Live API-Key Model Picker & Resilient LLM Engine (`llm.rs`)
 * **Live Model Discovery (`list_provider_models`)**: Dynamically queries **Gemini**, **OpenAI**, **Anthropic**, **OpenRouter**, **Ollama (local)**, or **Custom** endpoints with your API key, filters out incompatible TTS/image/embedding/live models, ranks fast working models first (defaulting Gemini to `gemini-3.5-flash-lite` and marking deprecated `2.5` entries `legacy`), and lets you verify latency via a 15-second bounded **Test Connection**.
@@ -109,14 +109,16 @@ Control every built-in and MCP tool with plain-English action labels and risk co
   <img src="docs/screenshots/permission-dialog.png" alt="MIKO Custom Ask Permission Popup" width="520" />
 </p>
 
-#### Learning & Guardrails + Brain, Voice & UI
+#### Learning & Guardrails, Brain/Voice/UI & Appearance (`System`)
 * **Self-Learning & 4-Layer Conversational Guardrails**: Toggle `Balanced`, `Strict`, or `Minimal` profiles, add custom rules, inspect auto-reflected behavioral lessons, and teach MIKO via 👍/👎 drawer feedback.
-* **Brain, Voice & UI**: Configure AI provider presets + live model picker, **Tavily / Brave / Serper** optional search API key (enhancing the 4-tier DuckDuckGo + Google News RSS + Wikipedia cutoff-proof search cascade), neural voice & calibration, wake phrases, notch Y-offset, Dark/Light theme, and signed in-app auto-updates.
+* **Brain, Voice & UI (`System -> Brain, Voice & UI`)**: Configure AI provider presets + live model picker, **Tavily / Brave / Serper** optional search key, **18-language Neural Voice + Speed/Pitch**, **Local Offline Silero VAD + openWakeWord ONNX** + `"Hey MIKO"` voice enrollment, **Gemini Live Real-Time Voice** (Voice Mode, Live Model discovery, 8 voices, Echo Guard, and **Test Live Connection**), and signed in-app auto-updates.
+* **Appearance (`System -> Appearance`, `v1.5.1`)**: Choose from **12 glossy 3D capsule colorways** (`Obsidian Slate`, `Midnight Sapphire`, `Emerald Forest`, `Arctic Pearl`, `Champagne Titanium`, `Cosmic Amethyst`, `Sunset Coral`, `Copper Ember`, `Ocean Teal`, `Sakura Quartz`, `Cyber Indigo`, `Sage Ceramic`) with interactive 5-state live previews, high-contrast active eyes on light shells, instant one-click apply (synced with Quick Settings), Dark/Light theme, Notch Y-Offset, and Reset Drawer Size.
 
-### 5. MIKO Hands (Desktop Automation & Cutoff-Proof Web Research)
+### 5. MIKO Hands v2 (Native Rust Desktop Automation & Cutoff-Proof Web Research)
+* **Zero-LLM Real-Time Fast-Path & Native Windows Hands v2 (`hands.rs`, `v1.4.5` – `v1.5.2`)**: Executes media/volume, vertical & **horizontal scroll**, zero-focus UIA browser tab switch/close, **window snapping/tiling/maximize/minimize/center** (`manage_window`), **multi-monitor layout** (`list_displays`), smooth **drag-and-drop** (`mouse_drag`), **DOM-only browser inspection** (`ui_inspect` with `dom_only=true` targeting `RootWebArea`), and **event-driven UI polling** (`wait_for_ui`) — protected by a **Physical User-Mouse Takeover Guard** that immediately releases held buttons and yields control if you move your mouse.
 * **Cutoff-Proof Multi-Engine Web Research (`search_web`, `fetch_webpage`)**: Cascades DuckDuckGo HTML `GET`, dated Google News RSS, Wikipedia Search API, and optional Tavily/Brave/Serper API keys (`deep: true` fetches top direct pages in parallel) so MIKO always checks live sources for 2025+ products, news, and specs.
-* **Offline Windows WinRT OCR & 2-Stage Vision Grounding (`click_text`, `find_text_on_screen`, `locate_on_screen`)**: Click visible labeled UI items accurately via Windows OCR or refine unlabeled icons via 1:1 crop vision grounding, verified with UIA `FromPoint` hit-testing and 250ms post-click frame diffs.
-* **Continue-In-App Tier 1 & Searchable UIA Tier 2 (`hands.rs`)**: `play_music` (`youtube`, `youtube_music`, `spotify` — reuses active tab or PWA in-place), `word_write_draft` (Word COM `append: true`), browser tab helpers, Warm Persistent Per-Monitor-V2 DPI-aware UIA (`ui_inspect`, `ui_click`), and 25s killable PowerShell (`taskkill /F /T`).
+* **Offline Windows WinRT OCR & 2-Stage Vision Grounding (`click_text`, `find_text_on_screen`, `locate_on_screen`)**: Click visible labeled UI items accurately via Windows OCR or refine unlabeled icons via 1:1 crop vision grounding, verified with UIA `FromPoint` hit-testing and post-click frame diffs.
+* **Continue-In-App Tier 1 & Searchable UIA Tier 2 (`hands.rs`)**: `play_music` (`youtube`, `youtube_music`, `spotify` — reuses active tab or PWA in-place), `word_write_draft` (Word COM `append: true`), Warm Persistent Per-Monitor-V2 DPI-aware UIA (`ui_inspect`, `ui_click`), and 25s killable PowerShell (`taskkill /F /T`).
 
 ---
 
@@ -133,9 +135,10 @@ miko-rust/
 │   └── src/
 │       ├── main.rs          # Application entrypoint
 │       ├── lib.rs           # Tauri v2 setup, tray, global shortcuts, IPC commands, task guard & window sizing
-│       ├── config.rs        # Backward-compatible config (LLM, Voice, UI/drawer size, Permissions, MCP, Search)
+│       ├── config.rs        # Backward-compatible config (LLM, Voice/Live, UI/pill_theme, Permissions, MCP, Search)
+│       ├── gemini_live.rs   # Native Rust Gemini Live BidiGenerateContent 16kHz/24kHz audio + tool calling engine
 │       ├── guardrails.rs    # 4-layer safety rules, secret redaction, injection wrapping & truthfulness checks
-│       ├── hands.rs         # 3-tier Windows automation (Warm UIA, WinRT OCR, media, Word COM, Win32 input)
+│       ├── hands.rs         # Native Windows Hands v2 (Warm UIA/DOM, WinRT OCR, drag, snap, displays, takeover guard)
 │       ├── learning.rs      # Self-learning reflection engine & approval-gated auto-skill drafting
 │       ├── llm.rs           # Multi-provider SSE LLM client, live model picker, 503/429 retry backoff & schema sanitizer
 │       ├── mcp.rs           # Native Rust MCP Hub client (stdio + Streamable HTTP/SSE JSON-RPC 2.0)
@@ -143,10 +146,11 @@ miko-rust/
 │       ├── scheduler.rs     # Proactive local cron/interval/daily scheduler & wake catch-up evaluator
 │       ├── skills.rs        # Skill discovery, custom_skills/ CRUD & disable filtering
 │       ├── tools.rs         # Built-in PC tools, cutoff-proof search cascade, 2-stage vision grounding & permissions
-│       └── voice.rs         # Persistent zero-gap WASAPI mic capture, phonetic wake matching & 3-tier TTS
+│       ├── vad_wake.rs      # Local offline Silero VAD + openWakeWord ONNX via ort (load-dynamic, api-17)
+│       └── voice.rs         # Persistent zero-gap WASAPI mic capture, 18-language TTS, barge-in & phonetic wake
 └── ui/
-    ├── index.html / app.js / styles.css             # Floating pill, resizable drawer, Setup Wizard & quick settings
-    ├── dashboard.html / dashboard.js / dashboard.css # 9-tab Nordic Slate & Sage Control Center
+    ├── index.html / app.js / styles.css             # Floating 12-shade pill, resizable drawer, Setup Wizard & quick settings
+    ├── dashboard.html / dashboard.js / dashboard.css # 10-tab Nordic Slate & Sage Control Center (incl. Appearance)
     ├── connectors-catalog.js / connector-icons.js   # 111 MCP connector definitions + 76 offline SVG brand logos
     ├── permission.html / permission.js / permission.css # Custom Ask Permission OK/Cancel popup
     └── thinking.html / thinking.js / thinking.css   # Magnetically docked Live Thinking Trace panel
@@ -154,8 +158,9 @@ miko-rust/
 
 ### Persistent User Data
 All user settings, permissions, MCP configs, SQLite memory, analytics, logs, and custom skills are stored in `%USERPROFILE%\.miko-rust\` and preserved across updates:
-* `config.json` — LLM, Voice, UI (`drawer_width`, `drawer_height`, `notch_y_offset`, `theme_mode`), Permissions, Guardrails, Learning, Search, and MCP servers
+* `config.json` — LLM, Voice (incl. Gemini Live & Local ONNX settings), UI (`pill_theme`, `drawer_width`, `drawer_height`, `notch_y_offset`, `theme_mode`), Permissions, Guardrails, Learning, Search, and MCP servers
 * `miko_memory.db` — SQLite + FTS5 database (`messages`, `facts`, `session_summaries`, `audit_log`, `lessons`, `token_usage`, `scheduled_jobs`, `skill_drafts`)
+* `models/` — Optional local ONNX voice pack (`silero_vad.onnx`, `melspectrogram.onnx`, `embedding_model.onnx`, personal wake templates)
 * `custom_skills/` — User-created, uploaded, or approved auto-drafted `.md` skill playbooks
 * `voice_debug.log` & `last_click_debug.jpg` — Capped local voice TTS diagnostics and post-click vision crosshair snapshot
 
@@ -177,7 +182,7 @@ npm install
 # 2. Run in development mode
 npm run dev
 
-# 3. Run Rust unit tests (56 passed; 0 failed)
+# 3. Run Rust unit tests (65 passed; 0 failed)
 cargo test --manifest-path src-tauri\Cargo.toml --offline --release
 
 # 4. Build standalone signed Windows NSIS installer
@@ -185,7 +190,7 @@ npx tauri build -- --offline
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.5.0_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.6.0_x64-setup.exe`
 
 ---
 
@@ -207,8 +212,11 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.5.0`)
+## Versioning & Signed Auto-Updates (`v1.6.0`)
 
-- **Latest (`v1.5.0`)**: Local offline **Silero VAD** (~0.54 ms/frame) + **openWakeWord ONNX** (~3.04 ms/frame) using Windows 11's built-in `onnxruntime.dll` via `ort` (`load-dynamic`, `api-17`) with **Personal `"Hey MIKO"` Voice Enrollment** and `Hybrid` / `Local Offline Only` / `Cloud STT` modes; **18-language dynamic neural voice pickers** (`list_tts_voices`) with localized voice previews, Speech Speed & Voice Pitch sliders, and full voice/language customization across Quick Settings, Setup Wizard, and Dashboard.
+- **Latest (`v1.6.0`)**: **Gemini Live Real-Time Native Audio Voice Mode** (`gemini_live.rs` via `tungstenite` + `rustls` + `webpki-roots`): full-duplex `BidiGenerateContent` `16 kHz` / `24 kHz` audio streaming, dynamic Live model discovery (`gemini-3.1-flash-live-preview`), 8 expressive voices (`Aoede`..`Zephyr`), optional separate Live Gemini API key, native MIKO tool calling + Permissions Gate, instant server-side barge-in flush, Laptop Speaker Echo Guard (RMS + Silero VAD), 25s idle auto-disconnect (`$0` idle tokens), **Test Live Connection**, and seamless Standard Voice fallback.
+- **`v1.5.2`**: **Native Windows Hands v2** (`hands.rs`, `tools.rs`): smooth `mouse_drag`, horizontal `mouse_scroll`, `manage_window` (maximize/minimize/restore/snap/quadrant/center/move_resize) & multi-monitor `list_displays`, DOM-only browser `ui_inspect` (`RootWebArea` + `[Scrollable]` regions), event-driven `wait_for_ui` polling, zero-LLM fast-paths for horizontal scroll & window snapping, and a **Physical User-Mouse Takeover Guard**.
+- **`v1.5.1`**: **12 Glossy 3D Capsule Colorways** (`UIConfig.pill_theme`) and a dedicated **Dashboard → System → Appearance** tab with interactive 5-state live previews, high-contrast eyes for light ceramic/pearl/titanium/sakura shells, instant one-click apply, and a synced Quick Settings **Capsule Shade** selector.
+- **`v1.5.0`**: Local offline **Silero VAD** (~0.54 ms/frame) + **openWakeWord ONNX** (~3.04 ms/frame) via `ort` (`load-dynamic`, `api-17`) with **Personal `"Hey MIKO"` Voice Enrollment**, `Hybrid` / `Local Offline Only` / `Cloud STT` modes, and **18-language dynamic neural voice pickers** (`list_tts_voices`) with Speech Speed & Voice Pitch controls.
 - **Previously (`v1.4.0` – `v1.4.6`)**: Zero-delay concurrent wake detection, echo-aware Voice Barge-In while speaking, zero-focus UIA `close_browser_tab` & honest error reporting (`v1.4.6`); Zero-LLM real-time desktop actions & pre-cached neural `"Done."` (`v1.4.5`); Gemini 503/429 retry backoff, ranked Model Picker, endless-thinking loop fixes & drag-resizable Bento Drawer (`v1.4.4`); Live API-key Model Picker (`v1.4.3`); persistent zero-gap WASAPI mic capture (`v1.4.2`); 4-tier cutoff-proof web research & 3-tier resilient TTS (`v1.4.1`); Token Usage Analytics, FTS5 search, Proactive Scheduler & Auto-Skill Drafting (`v1.4.0`). See [CHANGELOG.md](CHANGELOG.md) for the complete history.
 - **Signed Auto-Updater (`tauri-plugin-updater`)**: Checks `https://miko-assistant.pages.dev/updates/latest.json` on startup and on demand via Minisign signature verification before installing updates cleanly in passive mode.

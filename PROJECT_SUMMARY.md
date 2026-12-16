@@ -65,9 +65,9 @@
 
 - **Core:** Rust (Edition 2021), Tauri v2 (`tauri-plugin-global-shortcut`, `tauri-plugin-updater 2` with Minisign verification)
 - **Windows / Input / Automation:** `windows-sys 0.59` (`Win32_UI_WindowsAndMessaging`, `Win32_Foundation`, `Win32_UI_Input_KeyboardAndMouse`), `xcap 0.3`, `image 0.25` (`jpeg`, `png`), `sysinfo 0.33`, `arboard 3`
-- **Networking & Storage:** `tokio 1`, `reqwest 0.12` (`json`, `rustls-tls`), `rustls 0.23` (`ring`), `rusqlite 0.32` (`bundled` with SQLite FTS5), `serde` / `serde_json`, `chrono 0.4`, `base64 0.22`
-- **Audio & Voice:** `cpal 0.15`, `hound 3.5`, `rodio 0.20`, `msedge-tts 0.4`, `tts 0.26` (WinRT `SpeechSynthesizer` + PowerShell SAPI fallback)
-- **Release Profile:** `strip = true`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `opt-level = "s"` (`3.65 MiB` installer)
+- **Networking & Storage:** `tokio 1`, `reqwest 0.12` (`json`, `rustls-tls`), `rustls 0.23` (`ring`), `tungstenite 0.29` (`__rustls-tls`) + `webpki-roots 1.0`, `rusqlite 0.32` (`bundled` with SQLite FTS5), `serde` / `serde_json`, `chrono 0.4`, `base64 0.22`
+- **Audio, Voice & Local ML:** `cpal 0.15`, `hound 3.5`, `rodio 0.20`, `msedge-tts 0.4`, `tts 0.26` (WinRT `SpeechSynthesizer` + PowerShell SAPI fallback), `ort 2.0.0-rc.15` (`load-dynamic`, `api-17` for Silero VAD & openWakeWord ONNX)
+- **Release Profile:** `strip = true`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `opt-level = "s"` (`3.71 MiB` installer)
 - **Frontend:** Vanilla HTML/CSS/JS (zero bundler; offline-ready)
 
 ---
@@ -76,7 +76,10 @@
 
 | Version | Commit | Highlights |
 | :--- | :--- | :--- |
-| **`v1.5.0`** | `HEAD` | Local offline Silero VAD (~0.54 ms/frame) + openWakeWord ONNX (~3.04 ms/frame) via `ort` (`load-dynamic`, `api-17`), Personal `"Hey MIKO"` voice enrollment, `Hybrid` / `Local Offline Only` / `Cloud STT` wake modes, 18-language dynamic neural voice pickers with localized previews, and Speech Speed/Pitch controls across Quick Settings, Setup Wizard, and Dashboard |
+| **`v1.6.0`** | `b7831f6` | Gemini Live Real-Time Native Audio Voice Mode (`gemini_live.rs`, `BidiGenerateContent` 16kHz/24kHz full-duplex WebSocket via `tungstenite` + `rustls` + `webpki-roots`), dynamic Live model discovery, 8 expressive voices, optional separate Live key, native MIKO tool calling + Permissions Gate, Laptop Speaker Echo Guard, 25s idle auto-disconnect, and **Test Live Connection** |
+| **`v1.5.2`** | `bac29b4` | Native Windows Hands v2: smooth `mouse_drag`, horizontal `mouse_scroll`, `manage_window` (maximize/minimize/restore/snap/quadrant/center/move_resize) & multi-monitor `list_displays`, DOM-only browser `ui_inspect` (`RootWebArea` + `[Scrollable]`), event-driven `wait_for_ui` polling, zero-LLM fast-paths, and Physical User-Mouse Takeover Guard |
+| **`v1.5.1`** | `2ff7f23` | 12 Glossy 3D Capsule Colorways (`UIConfig.pill_theme`) & dedicated Dashboard **System → Appearance** tab with 5-state live previews, high-contrast eyes on light shells, instant one-click apply, and Quick Settings sync |
+| **`v1.5.0`** | `f968614` | Local offline Silero VAD (~0.54 ms/frame) + openWakeWord ONNX (~3.04 ms/frame) via `ort` (`load-dynamic`, `api-17`), Personal `"Hey MIKO"` voice enrollment, `Hybrid` / `Local Offline Only` / `Cloud STT` wake modes, 18-language dynamic neural voice pickers with localized previews, and Speech Speed/Pitch controls across Quick Settings, Setup Wizard, and Dashboard |
 | **`v1.4.6`** | `3f9a09d` | Zero-delay concurrent wake detection (non-blocking async STT, 50ms ring slicing, rolling ambient floor, real-log phonetic aliases), echo-aware Voice Interrupt / Barge-In while speaking (`voice_barge_in` Dashboard toggle), zero-focus UIA `close_browser_tab` + active-tab fast-path + upgraded foreground focus fallback, and strict `"Error: "` propagation preventing false `"Done."` on aborted actions |
 | **`v1.4.5`** | `aa21208` | Zero-LLM real-time desktop action fast-path (media, scroll, tabs, direct OCR/UIA click, focus, hotkeys) with full Dashboard permission & audit enforcement, pre-cached neural `"Done."` TTS ack (`<15ms`), LLM single-action turn short-circuit, boot pre-warmed UIA/OCR worker, fast lossless OCR PNG encoding, detached click debug snapshots, 350ms conversation endpointing, and lean prioritized skill catalog (`bundled` -> `custom` -> top 20) |
 | **`v1.4.4`** | `3764b4c` | Gemini `503`/`429` exponential backoff retry + fail-fast clean error messages, `gemini-3.5-flash-lite` default & ranked Model Picker, consecutive turn coalescing, endless-thinking loop fix (`TaskRunningGuard` idle guarantee, isolated voice stop-watcher, bounded 24s/25s timeouts, capped Gemini 3.x thinking), and drag-resizable Bento Drawer with persisted dimensions + Thinking panel sync |
@@ -96,7 +99,7 @@
 
 Run from inside `C:\Users\User\Software Projects\miko-rust`:
 
-1. **Rust Unit Tests (`56 passed; 0 failed`):**
+1. **Rust Unit Tests (`65 passed; 0 failed`):**
    ```powershell
    cargo test --manifest-path src-tauri\Cargo.toml --offline --release
    ```
@@ -104,7 +107,7 @@ Run from inside `C:\Users\User\Software Projects\miko-rust`:
    ```powershell
    .\scripts\bump-version.ps1 -Version <X.Y.Z>
    ```
-3. **Build Signed Windows NSIS Installer (`3.65 MiB`):**
+3. **Build Signed Windows NSIS Installer (`3.71 MiB`):**
    ```powershell
    $env:TAURI_SIGNING_PRIVATE_KEY = [System.IO.File]::ReadAllText("C:\Users\User\.miko-rust\miko-updater.key")
    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
