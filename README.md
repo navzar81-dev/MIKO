@@ -2,12 +2,12 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.5.1%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Installer](https://img.shields.io/badge/Installer-v1.5.2%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
 **Website & Windows Installer:** https://miko-assistant.pages.dev
 
-**MIKO** is an ultra-lightweight (**3.66 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot (**12 customizable glossy capsule colorways** via **Dashboard → Appearance** and Quick Settings), orbiting state borders, a **drag-resizable Bento Companion Drawer**, **local offline Silero VAD + openWakeWord ONNX with personal `"Hey MIKO"` voice enrollment**, **18-language dynamic neural voice pickers with speed/pitch controls**, **echo-aware voice barge-in while speaking**, **zero-LLM real-time desktop actions & pre-cached neural `"Done."` voice acks (<15ms)**, **SQLite FTS5 memory & session auto-compaction**, a **Token Usage & Cost Analytics Dashboard**, a **Proactive Local Scheduler with Wake Catch-Up**, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
+**MIKO** is an ultra-lightweight (**3.67 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot (**12 customizable glossy capsule colorways** via **Dashboard → Appearance** and Quick Settings), orbiting state borders, a **drag-resizable Bento Companion Drawer**, **Native Windows Hands v2** (smooth drag-and-drop, horizontal scroll, window snapping/tiling & multi-monitor layout, DOM-only browser inspection, event-driven `wait_for_ui` polling, and a physical user-mouse takeover safety guard), **local offline Silero VAD + openWakeWord ONNX with personal `"Hey MIKO"` voice enrollment**, **18-language dynamic neural voice pickers with speed/pitch controls**, **echo-aware voice barge-in while speaking**, **zero-LLM real-time desktop actions & pre-cached neural `"Done."` voice acks (<15ms)**, **SQLite FTS5 memory & session auto-compaction**, a **Token Usage & Cost Analytics Dashboard**, a **Proactive Local Scheduler with Wake Catch-Up**, a **3-tier Permissions Gate with custom OK/Cancel popups and Action Audit Log**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
 
 <p align="center">
   <img src="docs/screenshots/website-hero.png" alt="MIKO Floating Pill Companion Showcase" width="820" />
@@ -17,9 +17,9 @@
 
 ## Why Rust + Tauri v2?
 
-| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.5.1`) |
+| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.5.2`) |
 |---|---|---|
-| **Installer Size** | ~353 MB | **3.66 MB** (~96× smaller) |
+| **Installer Size** | ~353 MB | **3.67 MB** (~96× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
 | **Startup & RAM** | Heavy multi-process | Instant launch, minimal memory |
 | **Security & Control** | Direct tool execution | 5-Layer Cross-Tool Guardrails + 3-Tier Permissions Gate + SQLite Audit Log |

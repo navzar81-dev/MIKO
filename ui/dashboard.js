@@ -21,7 +21,9 @@ const BUILTIN_TOOLS = [
   { name: "locate_on_screen", label: "Locate Element on Screen", desc: "Pinpoint exact screen coordinates for an icon or graphic UI control (read-only)", risk: "safe" },
   { name: "media_control", label: "Control Music & Volume", desc: "Play, pause, skip track, or change volume", risk: "safe" },
   { name: "list_windows", label: "See Open Apps", desc: "List visible windows on your desktop (read-only)", risk: "safe" },
+  { name: "list_displays", label: "Check Connected Displays", desc: "Read monitor layout, work areas, and DPI scale (read-only)", risk: "safe" },
   { name: "wait_ms", label: "Wait Briefly", desc: "Pause briefly while an app loads", risk: "safe" },
+  { name: "wait_for_ui", label: "Wait for UI State", desc: "Poll locally until a window, text, or button appears (read-only)", risk: "safe" },
   { name: "list_browser_tabs", label: "See Open Browser Tabs", desc: "Check which tabs are open in Edge, Chrome, Brave, or Firefox (read-only)", risk: "safe" },
   { name: "ui_inspect", label: "Inspect App Buttons", desc: "Read button names inside an open window (read-only)", risk: "safe" },
 
@@ -29,6 +31,7 @@ const BUILTIN_TOOLS = [
   { name: "play_music", label: "Play Music", desc: "Play a song, artist, or playlist on YouTube, YouTube Music, or Spotify (also blocked if Open an App or Website is blocked)", risk: "moderate" },
   { name: "clipboard_write", label: "Copy Text to Clipboard", desc: "Replace what is currently on your clipboard", risk: "moderate" },
   { name: "focus_window", label: "Switch to an App", desc: "Bring an already-open app window to the front", risk: "moderate" },
+  { name: "manage_window", label: "Arrange or Resize a Window", desc: "Maximize, minimize, restore, snap/tile, center, or move/resize a window", risk: "moderate" },
   { name: "switch_browser_tab", label: "Switch Browser Tab", desc: "Move to another open tab in your browser", risk: "moderate" },
   { name: "navigate_browser_tab", label: "Open Link in Existing Tab", desc: "Reuse an already-open browser tab for a new link instead of opening a duplicate", risk: "moderate" },
   { name: "close_browser_tab", label: "Close a Browser Tab", desc: "Close a specific open browser tab", risk: "moderate" },
@@ -38,7 +41,8 @@ const BUILTIN_TOOLS = [
   { name: "delete_schedule", label: "Delete a Scheduled Job", desc: "Remove an existing proactive schedule", risk: "moderate" },
   { name: "click_text", label: "Click Text on Screen", desc: "Find visible text on screen via offline OCR and click its exact center", risk: "moderate" },
   { name: "mouse_click", label: "Click on Screen", desc: "Move the mouse cursor and click at a screen location", risk: "moderate" },
-  { name: "mouse_scroll", label: "Scroll on Screen", desc: "Scroll the mouse wheel up or down", risk: "moderate" },
+  { name: "mouse_drag", label: "Drag on Screen", desc: "Smoothly click and drag across the screen (auto-aborts if you move the mouse)", risk: "moderate" },
+  { name: "mouse_scroll", label: "Scroll on Screen", desc: "Scroll the mouse wheel vertically or horizontally", risk: "moderate" },
   { name: "type_text", label: "Type on Your Keyboard", desc: "Type text into whichever app is currently active", risk: "moderate" },
   { name: "press_hotkey", label: "Press a Keyboard Shortcut", desc: "Send shortcuts like Ctrl+S or Alt+Tab to an app", risk: "moderate" },
   { name: "word_write_draft", label: "Write or Edit in Microsoft Word", desc: "Write a document in Word (kept open for review unless saved)", risk: "moderate" },
@@ -300,7 +304,7 @@ async function loadPermissions() {
   const DEFAULT_ALLOW_TOOLS = new Set([
     "read_file", "list_dir", "get_system_info", "search_web", "fetch_webpage", "clipboard_read", "clipboard_write",
     "load_skill", "save_memory", "search_memory", "see_screen", "find_text_on_screen", "locate_on_screen", "play_music",
-    "media_control", "list_windows", "focus_window", "wait_ms", "list_browser_tabs",
+    "media_control", "list_windows", "list_displays", "focus_window", "wait_ms", "wait_for_ui", "list_browser_tabs",
     "switch_browser_tab", "navigate_browser_tab", "ui_inspect", "list_schedules"
   ]);
   const defaultPol = (name) => DEFAULT_ALLOW_TOOLS.has(name) ? "allow" : "ask";

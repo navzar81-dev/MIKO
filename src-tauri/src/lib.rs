@@ -658,7 +658,36 @@ pub fn match_fast_desktop_action(raw: &str) -> Option<FastActionPlan> {
             return Some(plan("press_hotkey", json!({"keys": ["alt", "right"]}), None));
         }
         "minimize" | "minimize window" | "minimize this window" => {
-            return Some(plan("press_hotkey", json!({"keys": ["win", "down"]}), None));
+            return Some(plan("manage_window", json!({"action": "minimize"}), None));
+        }
+        "maximize" | "maximize window" | "maximize this window" => {
+            return Some(plan("manage_window", json!({"action": "maximize"}), None));
+        }
+        "restore window" | "unmaximize" | "unmaximize window" => {
+            return Some(plan("manage_window", json!({"action": "restore"}), None));
+        }
+        "snap left" | "snap window left" | "tile left" => {
+            return Some(plan("manage_window", json!({"action": "snap_left"}), None));
+        }
+        "snap right" | "snap window right" | "tile right" => {
+            return Some(plan("manage_window", json!({"action": "snap_right"}), None));
+        }
+        "center window" => {
+            return Some(plan("manage_window", json!({"action": "center"}), None));
+        }
+        "scroll left" | "scroll left a bit" => {
+            return Some(plan(
+                "mouse_scroll",
+                json!({"delta": -4, "direction": "horizontal"}),
+                None,
+            ));
+        }
+        "scroll right" | "scroll right a bit" => {
+            return Some(plan(
+                "mouse_scroll",
+                json!({"delta": 4, "direction": "horizontal"}),
+                None,
+            ));
         }
         _ => {}
     }
@@ -755,6 +784,34 @@ pub fn match_fast_desktop_action(raw: &str) -> Option<FastActionPlan> {
                 ));
             }
             return None;
+        }
+    }
+
+    // 5b. Named Window arrangement: "maximize <app>", "minimize <app>", "snap <app> left/right"
+    for (pfx, act) in [("maximize ", "maximize"), ("minimize ", "minimize")] {
+        if let Some(rest) = strip_ci_prefix(&s, &lower, pfx) {
+            let target = strip_leading_the(&rest);
+            if !is_vague_fast_target(&target) && target.split_whitespace().count() <= 4 {
+                return Some(plan(
+                    "manage_window",
+                    json!({"action": act, "title_contains": target}),
+                    None,
+                ));
+            }
+        }
+    }
+    if let Some(rest) = strip_ci_prefix(&s, &lower, "snap ") {
+        for (sfx, act) in [(" left", "snap_left"), (" right", "snap_right")] {
+            if let Some(raw_target) = strip_ci_suffix(&rest, sfx) {
+                let target = strip_leading_the(&raw_target);
+                if !is_vague_fast_target(&target) && target.split_whitespace().count() <= 4 {
+                    return Some(plan(
+                        "manage_window",
+                        json!({"action": act, "title_contains": target}),
+                        None,
+                    ));
+                }
+            }
         }
     }
 
@@ -935,6 +992,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         finished_cleanly: false,
     };
     state.abort_actions.store(false, Ordering::SeqCst);
+    hands::reset_ai_control_session();
     *state.last_user_prompt.lock().unwrap() = clean.clone();
     let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "thinking"}}));
     state.memory.add_message("user", &clean);
@@ -4371,6 +4429,82 @@ mod tests {
         let serialized = serde_json::to_string(&custom).expect("serialize UIConfig");
         let parsed: config::UIConfig = serde_json::from_str(&serialized).expect("parse UIConfig");
         assert_eq!(parsed.pill_theme, "sapphire");
+    }
+
+    #[test]
+    fn test_hands_v152_new_tool_policies_and_guardrails() {
+        let mut perms = config::PermissionsConfig::default();
+        assert_eq!(tools::resolve_policy("list_displays", &perms), "allow");
+        assert_eq!(tools::resolve_policy("wait_for_ui", &perms), "allow");
+        assert_eq!(tools::resolve_policy("mouse_drag", &perms), "ask");
+        assert_eq!(tools::resolve_policy("manage_window", &perms), "ask");
+        assert!(tools::is_parallel_safe_read_tool("list_displays", &perms));
+        assert!(!tools::is_parallel_safe_read_tool("mouse_drag", &perms));
+
+        // Blocking mouse_click must cascade and block mouse_drag too
+        perms
+            .tool_policies
+            .insert("mouse_click".to_string(), "block".to_string());
+        assert_eq!(tools::resolve_policy("mouse_drag", &perms), "block");
+    }
+
+    #[test]
+    fn test_human_takeover_cursor_deviation_logic() {
+        assert!(!hands::cursor_deviated((500, 500), (500, 500), 85));
+        assert!(!hands::cursor_deviated((500, 500), (560, 550), 85)); // ~78px <= 85px
+        assert!(hands::cursor_deviated((500, 500), (590, 500), 85)); // 90px > 85px
+        assert!(hands::cursor_deviated((100, 100), (145, 145), 60)); // ~63.6px > 60px
+
+        hands::reset_ai_control_session();
+        assert!(hands::check_human_takeover(85).is_none());
+    }
+
+    #[test]
+    fn test_manage_window_snap_rect_calculations() {
+        let work = (0, 0, 1920, 1040);
+        assert_eq!(
+            hands::compute_window_snap_rect("snap_left", work, (800, 600)),
+            Some((0, 0, 960, 1040))
+        );
+        assert_eq!(
+            hands::compute_window_snap_rect("snap_right", work, (800, 600)),
+            Some((960, 0, 960, 1040))
+        );
+        assert_eq!(
+            hands::compute_window_snap_rect("snap_bottom_right", work, (800, 600)),
+            Some((960, 520, 960, 520))
+        );
+        assert_eq!(
+            hands::compute_window_snap_rect("center", work, (1000, 600)),
+            Some((460, 220, 1000, 600))
+        );
+        assert_eq!(hands::compute_window_snap_rect("unknown", work, (800, 600)), None);
+    }
+
+    #[test]
+    fn test_fast_desktop_action_v152_scroll_and_window_snap() {
+        let sl = match_fast_desktop_action("scroll left").unwrap();
+        assert_eq!(sl.tool, "mouse_scroll");
+        assert_eq!(sl.args["direction"], "horizontal");
+        assert_eq!(sl.args["delta"], -4);
+
+        let sr = match_fast_desktop_action("scroll right").unwrap();
+        assert_eq!(sr.tool, "mouse_scroll");
+        assert_eq!(sr.args["direction"], "horizontal");
+        assert_eq!(sr.args["delta"], 4);
+
+        let max = match_fast_desktop_action("maximize window").unwrap();
+        assert_eq!(max.tool, "manage_window");
+        assert_eq!(max.args["action"], "maximize");
+
+        let snap_l = match_fast_desktop_action("snap Chrome left").unwrap();
+        assert_eq!(snap_l.tool, "manage_window");
+        assert_eq!(snap_l.args["action"], "snap_left");
+        assert_eq!(snap_l.args["title_contains"], "Chrome");
+
+        let snap_r = match_fast_desktop_action("snap right").unwrap();
+        assert_eq!(snap_r.tool, "manage_window");
+        assert_eq!(snap_r.args["action"], "snap_right");
     }
 
     #[test]

@@ -3,20 +3,22 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
-use std::time::Duration;
-use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, TRUE};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
-    ShowWindow, SwitchToThisWindow, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    MoveWindow, SetForegroundWindow, ShowWindow, SwitchToThisWindow, SystemParametersInfoW,
+    SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -163,6 +165,263 @@ pub fn is_escape_pressed() -> bool {
 /// Returns true if either the top-left failsafe corner or global `Esc` panic stop is triggered.
 pub fn is_panic_triggered() -> bool {
     is_failsafe_corner() || is_escape_pressed()
+}
+
+// Physical User-Mouse Takeover Guard:
+// Tracks where MIKO last intentionally moved the cursor during the active turn.
+// If the user physically moves their mouse away before the next input step (or mid-drag),
+// MIKO immediately yields control instead of fighting the user's hand.
+static AI_CURSOR_ARMED: AtomicBool = AtomicBool::new(false);
+static AI_CURSOR_X: AtomicI32 = AtomicI32::new(0);
+static AI_CURSOR_Y: AtomicI32 = AtomicI32::new(0);
+static AI_CURSOR_TS_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Pure geometry helper: returns true if `actual` moved farther than `threshold_px` from `expected`.
+pub fn cursor_deviated(expected: (i32, i32), actual: (i32, i32), threshold_px: i32) -> bool {
+    let dx = (actual.0 - expected.0) as i64;
+    let dy = (actual.1 - expected.1) as i64;
+    let t = threshold_px.max(1) as i64;
+    (dx * dx + dy * dy) > (t * t)
+}
+
+/// Clears AI cursor tracking at the start of a new user prompt turn.
+pub fn reset_ai_control_session() {
+    AI_CURSOR_ARMED.store(false, Ordering::SeqCst);
+}
+
+/// Records the physical screen position where MIKO just placed the cursor.
+pub fn record_ai_cursor(x: i32, y: i32) {
+    AI_CURSOR_X.store(x, Ordering::SeqCst);
+    AI_CURSOR_Y.store(y, Ordering::SeqCst);
+    AI_CURSOR_TS_MS.store(now_epoch_ms(), Ordering::SeqCst);
+    AI_CURSOR_ARMED.store(true, Ordering::SeqCst);
+}
+
+/// Checks whether the user physically moved the mouse more than `threshold_px` away from MIKO's last cursor placement.
+pub fn check_human_takeover(threshold_px: i32) -> Option<String> {
+    if !AI_CURSOR_ARMED.load(Ordering::SeqCst) {
+        return None;
+    }
+    let last_ms = AI_CURSOR_TS_MS.load(Ordering::SeqCst);
+    if now_epoch_ms().saturating_sub(last_ms) > 15_000 {
+        AI_CURSOR_ARMED.store(false, Ordering::SeqCst);
+        return None;
+    }
+    let ex = AI_CURSOR_X.load(Ordering::SeqCst);
+    let ey = AI_CURSOR_Y.load(Ordering::SeqCst);
+    let mut pt = POINT { x: ex, y: ey };
+    if unsafe { GetCursorPos(&mut pt) } == 0 {
+        return None;
+    }
+    if cursor_deviated((ex, ey), (pt.x, pt.y), threshold_px) {
+        AI_CURSOR_ARMED.store(false, Ordering::SeqCst);
+        return Some(format!(
+            "Paused — physical mouse movement detected ({}, {} vs expected {}, {}); yielded control to user.",
+            pt.x, pt.y, ex, ey
+        ));
+    }
+    None
+}
+
+/// Pure window snap/tiling rectangle calculator given monitor work area `(wx, wy, ww, wh)` and current size `(cw, ch)`.
+pub fn compute_window_snap_rect(
+    action: &str,
+    work: (i32, i32, i32, i32),
+    cur_size: (i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let (wx, wy, ww, wh) = work;
+    let ww = ww.max(320);
+    let wh = wh.max(240);
+    let half_w = ww / 2;
+    let half_h = wh / 2;
+    match action.trim().to_ascii_lowercase().as_str() {
+        "snap_left" | "left" | "tile_left" => Some((wx, wy, half_w, wh)),
+        "snap_right" | "right" | "tile_right" => Some((wx + half_w, wy, ww - half_w, wh)),
+        "snap_top_left" | "top_left" => Some((wx, wy, half_w, half_h)),
+        "snap_top_right" | "top_right" => Some((wx + half_w, wy, ww - half_w, half_h)),
+        "snap_bottom_left" | "bottom_left" => Some((wx, wy + half_h, half_w, wh - half_h)),
+        "snap_bottom_right" | "bottom_right" => {
+            Some((wx + half_w, wy + half_h, ww - half_w, wh - half_h))
+        }
+        "center" => {
+            let tw = cur_size.0.clamp(480, ww.max(480));
+            let th = cur_size.1.clamp(360, wh.max(360));
+            Some((wx + (ww - tw) / 2, wy + (wh - th) / 2, tw, th))
+        }
+        _ => None,
+    }
+}
+
+fn primary_work_area() -> (i32, i32, i32, i32) {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            &mut rc as *mut RECT as *mut _,
+            0,
+        )
+    };
+    if ok != 0 && rc.right > rc.left && rc.bottom > rc.top {
+        (rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top)
+    } else {
+        let w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(640);
+        let h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(480);
+        (0, 0, w, (h - 48).max(400))
+    }
+}
+
+/// Lists all connected Windows displays with physical origin, resolution, DPI scale, primary work area, and virtual desktop bounds.
+pub fn list_displays() -> String {
+    let mut lines = Vec::new();
+    match xcap::Monitor::all() {
+        Ok(monitors) if !monitors.is_empty() => {
+            for (i, m) in monitors.iter().enumerate() {
+                let primary = if m.is_primary() { " (Primary)" } else { "" };
+                lines.push(format!(
+                    "[Display {}] {}{} | origin=({}, {}) | size={}x{} | scale={:.2}x",
+                    i,
+                    m.name(),
+                    primary,
+                    m.x(),
+                    m.y(),
+                    m.width(),
+                    m.height(),
+                    m.scale_factor()
+                ));
+            }
+        }
+        _ => {
+            let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+            let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+            lines.push(format!("[Display 0] Primary | origin=(0, 0) | size={}x{}", w, h));
+        }
+    }
+    let (wx, wy, ww, wh) = primary_work_area();
+    let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    lines.push(format!(
+        "Primary work area: origin=({}, {}) size={}x{} | Virtual desktop: origin=({}, {}) size={}x{}",
+        wx, wy, ww, wh, vx, vy, vw, vh
+    ));
+    lines.join("\n")
+}
+
+/// Maximizes, minimizes, restores, snaps/tiles, centers, or moves/resizes a window natively via Win32.
+pub fn manage_window(
+    title_contains: Option<&str>,
+    action: &str,
+    x: Option<i32>,
+    y: Option<i32>,
+    width: Option<i32>,
+    height: Option<i32>,
+    monitor_idx: Option<usize>,
+) -> Result<String, String> {
+    let (hwnd, title) = if let Some(tc) = title_contains.filter(|s| !s.trim().is_empty()) {
+        let win = find_window_by_title(tc)
+            .ok_or_else(|| format!("No visible window matching '{}' was found.", tc))?;
+        (win.hwnd as HWND, win.title)
+    } else {
+        let h = non_miko_foreground_hwnd();
+        if h == 0 {
+            return Err("No active non-MIKO window found to arrange.".to_string());
+        }
+        (h as HWND, read_hwnd_title(h as HWND))
+    };
+
+    let act = action.trim().to_ascii_lowercase();
+    match act.as_str() {
+        "maximize" | "max" => {
+            let _ = bring_hwnd_to_foreground(hwnd);
+            unsafe {
+                ShowWindow(hwnd, SW_MAXIMIZE);
+            }
+            return Ok(format!("Maximized '{}'.", title));
+        }
+        "minimize" | "min" => {
+            unsafe {
+                ShowWindow(hwnd, SW_MINIMIZE);
+            }
+            return Ok(format!("Minimized '{}'.", title));
+        }
+        "restore" | "unmaximize" => {
+            let _ = bring_hwnd_to_foreground(hwnd);
+            unsafe {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            return Ok(format!("Restored '{}'.", title));
+        }
+        _ => {}
+    }
+
+    let work = if let Some(idx) = monitor_idx {
+        if let Ok(mons) = xcap::Monitor::all() {
+            if let Some(m) = mons.get(idx) {
+                if m.is_primary() {
+                    primary_work_area()
+                } else {
+                    (m.x(), m.y(), m.width() as i32, (m.height() as i32 - 48).max(320))
+                }
+            } else {
+                return Err(format!("Display index {} not found (available: 0..{}).", idx, mons.len()));
+            }
+        } else {
+            primary_work_area()
+        }
+    } else {
+        primary_work_area()
+    };
+
+    let mut cur_rc = RECT {
+        left: 0,
+        top: 0,
+        right: 960,
+        bottom: 640,
+    };
+    let cur_size = if unsafe { GetWindowRect(hwnd, &mut cur_rc) } != 0 {
+        ((cur_rc.right - cur_rc.left).max(320), (cur_rc.bottom - cur_rc.top).max(240))
+    } else {
+        (960, 640)
+    };
+
+    let (rx, ry, rw, rh) = if act == "move_resize" || act == "move" || act == "resize" {
+        let nx = x.unwrap_or(cur_rc.left);
+        let ny = y.unwrap_or(cur_rc.top);
+        let nw = width.unwrap_or(cur_size.0).clamp(240, 7680);
+        let nh = height.unwrap_or(cur_size.1).clamp(180, 4320);
+        (nx, ny, nw, nh)
+    } else if let Some(rect) = compute_window_snap_rect(&act, work, cur_size) {
+        rect
+    } else {
+        return Err(format!(
+            "Unsupported manage_window action '{}'. Use maximize, minimize, restore, snap_left, snap_right, snap_top_left, snap_top_right, snap_bottom_left, snap_bottom_right, center, or move_resize.",
+            action
+        ));
+    };
+
+    unsafe {
+        ShowWindow(hwnd, SW_RESTORE);
+        MoveWindow(hwnd, rx, ry, rw, rh, 1);
+    }
+    let _ = bring_hwnd_to_foreground(hwnd);
+    Ok(format!(
+        "Arranged '{}' ({}) to ({}, {}) {}x{}.",
+        title, act, rx, ry, rw, rh
+    ))
 }
 
 /// Converts pixel coordinates `(x, y)` on a `screen_w x screen_h` display into normalized `0..=65535` absolute coordinates.
@@ -448,7 +707,7 @@ fn save_click_debug_snapshot(img: &image::RgbImage, x: i32, y: i32, mon_x: i32, 
     let _ = image::DynamicImage::ImageRgb8(canvas).save_with_format(out_path, image::ImageFormat::Jpeg);
 }
 
-fn mouse_click_raw(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -> Result<(), String> {
+fn coords_to_abs_mouse(x: i32, y: i32, screen_w: i32, screen_h: i32) -> (i32, i32, u32) {
     let (sw, sh) = unsafe {
         let w = if screen_w > 0 { screen_w } else { GetSystemMetrics(SM_CXSCREEN) };
         let h = if screen_h > 0 { screen_h } else { GetSystemMetrics(SM_CYSCREEN) };
@@ -473,6 +732,11 @@ fn mouse_click_raw(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -
     } else {
         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
     };
+    (nx, ny, move_flags)
+}
+
+fn mouse_click_raw(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -> Result<(), String> {
+    let (nx, ny, move_flags) = coords_to_abs_mouse(x, y, screen_w, screen_h);
 
     // Move cursor first and let Electron/Chromium/native UI hover hit-testing settle before clicking.
     send_inputs(&[mouse_input(nx, ny, 0, move_flags)])?;
@@ -499,6 +763,12 @@ fn mouse_click_raw(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -
             std::thread::sleep(Duration::from_millis(12));
             send_inputs(&[mouse_input(nx, ny, 0, MOUSEEVENTF_LEFTUP)])?;
         }
+    }
+    let mut pt = POINT { x, y };
+    if unsafe { GetCursorPos(&mut pt) } != 0 {
+        record_ai_cursor(pt.x, pt.y);
+    } else {
+        record_ai_cursor(x, y);
     }
     Ok(())
 }
@@ -627,12 +897,104 @@ pub fn mouse_click(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -
     mouse_click_with_context(x, y, button, screen_w, screen_h, None, None)
 }
 
-/// Scrolls the mouse wheel vertically (`delta` > 0 scrolls up, < 0 scrolls down).
-pub fn mouse_scroll(delta: i32) -> Result<String, String> {
-    let notches = delta.clamp(-12, 12);
-    let data = (notches * 120) as i32 as u32;
-    send_inputs(&[mouse_input(0, 0, data, MOUSEEVENTF_WHEEL)])?;
-    Ok(format!("Scrolled wheel by {} notches.", notches))
+/// Smoothly drags the mouse from `(from_x, from_y)` to `(to_x, to_y)` with physical mouse takeover & panic abort safety.
+pub fn mouse_drag(
+    from_x: i32,
+    from_y: i32,
+    to_x: i32,
+    to_y: i32,
+    button: &str,
+    duration_ms: u64,
+    screen_w: i32,
+    screen_h: i32,
+    abort: &AtomicBool,
+) -> Result<String, String> {
+    let btn = if button.trim().eq_ignore_ascii_case("right") {
+        "right"
+    } else {
+        "left"
+    };
+    let (down_flag, up_flag) = if btn == "right" {
+        (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+    } else {
+        (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+    };
+
+    let (sx, sy, move_flags) = coords_to_abs_mouse(from_x, from_y, screen_w, screen_h);
+    send_inputs(&[mouse_input(sx, sy, 0, move_flags)])?;
+    std::thread::sleep(Duration::from_millis(20));
+    let mut pt = POINT { x: from_x, y: from_y };
+    if unsafe { GetCursorPos(&mut pt) } != 0 {
+        record_ai_cursor(pt.x, pt.y);
+    } else {
+        record_ai_cursor(from_x, from_y);
+    }
+
+    send_inputs(&[mouse_input(sx, sy, 0, down_flag)])?;
+    std::thread::sleep(Duration::from_millis(20));
+
+    let dur = duration_ms.clamp(120, 2000);
+    let steps = ((dur / 18) as usize).clamp(8, 50);
+    let step_delay = Duration::from_millis((dur / steps as u64).max(8));
+
+    for i in 1..=steps {
+        if abort.load(Ordering::SeqCst) || is_panic_triggered() {
+            let _ = send_inputs(&[mouse_input(0, 0, 0, up_flag)]);
+            abort.store(true, Ordering::SeqCst);
+            return Err("Drag aborted safely by user stop/panic.".to_string());
+        }
+        if let Some(reason) = check_human_takeover(60) {
+            let _ = send_inputs(&[mouse_input(0, 0, 0, up_flag)]);
+            abort.store(true, Ordering::SeqCst);
+            return Err(reason);
+        }
+        let t = i as f64 / steps as f64;
+        let cx = (from_x as f64 + (to_x - from_x) as f64 * t).round() as i32;
+        let cy = (from_y as f64 + (to_y - from_y) as f64 * t).round() as i32;
+        let (nx, ny, mf) = coords_to_abs_mouse(cx, cy, screen_w, screen_h);
+        if let Err(e) = send_inputs(&[mouse_input(nx, ny, 0, mf)]) {
+            let _ = send_inputs(&[mouse_input(0, 0, 0, up_flag)]);
+            return Err(e);
+        }
+        if unsafe { GetCursorPos(&mut pt) } != 0 {
+            record_ai_cursor(pt.x, pt.y);
+        } else {
+            record_ai_cursor(cx, cy);
+        }
+        std::thread::sleep(step_delay);
+    }
+
+    std::thread::sleep(Duration::from_millis(20));
+    let (ex, ey, _) = coords_to_abs_mouse(to_x, to_y, screen_w, screen_h);
+    send_inputs(&[mouse_input(ex, ey, 0, up_flag)])?;
+    if unsafe { GetCursorPos(&mut pt) } != 0 {
+        record_ai_cursor(pt.x, pt.y);
+    }
+    Ok(format!(
+        "Dragged from ({}, {}) to ({}, {}) [{}].",
+        from_x, from_y, to_x, to_y, btn
+    ))
+}
+
+/// Scrolls the mouse wheel vertically (`direction="vertical"`, default) or horizontally (`direction="horizontal"`).
+pub fn mouse_scroll(delta: i32, direction: &str) -> Result<String, String> {
+    let mut notches = delta.clamp(-12, 12);
+    let dir = direction.trim().to_ascii_lowercase();
+    let is_horiz = matches!(dir.as_str(), "horizontal" | "horiz" | "h" | "left" | "right");
+    if is_horiz {
+        if dir == "left" && notches > 0 {
+            notches = -notches;
+        } else if dir == "right" && notches < 0 {
+            notches = -notches;
+        }
+        let data = (notches * 120) as i32 as u32;
+        send_inputs(&[mouse_input(0, 0, data, MOUSEEVENTF_HWHEEL)])?;
+        Ok(format!("Scrolled horizontally by {} notches.", notches))
+    } else {
+        let data = (notches * 120) as i32 as u32;
+        send_inputs(&[mouse_input(0, 0, data, MOUSEEVENTF_WHEEL)])?;
+        Ok(format!("Scrolled wheel by {} notches.", notches))
+    }
 }
 
 /// Maps key names (`ctrl`, `alt`, `shift`, `win`, `enter`, `tab`, `esc`, `f1`..`f12`, `'a'`..`'z'`, `'0'`..`'9'`) to Win32 virtual keys.
@@ -1027,18 +1389,49 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     } elseif ($op -eq 'ui_inspect') {
       $target = "$($req.target)".ToLower()
       $query = "$($req.query)".ToLower()
+      $domOnly = [bool]$req.dom_only
       $el = Mkp-ResolveWin $target "$($req.fg_hwnd)" "$($req.skip_pid)"
       $resp.ok = $true
       if ($null -eq $el) {
         $resp.out = 'Target window not found.'
       } else {
-        $out = @("Window [PID $($el.Current.ProcessId)]: $($el.Current.Name)")
-        $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','Slider','TreeItem','DataItem','Document')
+        $searchRoot = $el
+        $domNote = ''
+        if ($domOnly) {
+          $docCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+          $docs = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $docCond)
+          foreach ($d in $docs) {
+            $dr = $d.Current.BoundingRectangle
+            if (-not [double]::IsInfinity($dr.X) -and $dr.Width -gt 100 -and $dr.Height -gt 100) {
+              $searchRoot = $d
+              $domNote = ' (DOM mode: web page content only)'
+              break
+            }
+          }
+        }
+        $out = @("Window [PID $($el.Current.ProcessId)]: $($el.Current.Name)$domNote")
+        $all = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','RadioButton','Slider','TreeItem','DataItem','Document')
         $cnt = 0
+        $scrollHints = @()
         foreach ($c in $all) {
           $name = $c.Current.Name
           $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
+          if ($domOnly -and $scrollHints.Count -lt 3) {
+            try {
+              $sp = $c.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+              if ($sp.Current.VerticallyScrollable -or $sp.Current.HorizontallyScrollable) {
+                $sr = $c.Current.BoundingRectangle
+                if (-not [double]::IsInfinity($sr.X) -and $sr.Width -gt 80 -and $sr.Height -gt 80) {
+                  $axes = @()
+                  if ($sp.Current.VerticallyScrollable) { $axes += 'V' }
+                  if ($sp.Current.HorizontallyScrollable) { $axes += 'H' }
+                  $sn = if ($name) { $name } else { $tp }
+                  $scrollHints += "[Scrollable:$($axes -join '+')] `"$sn`" @ ($([int]($sr.X + $sr.Width/2)), $([int]($sr.Y + $sr.Height/2)))"
+                }
+              }
+            } catch {}
+          }
           $typeOk = ($tp -in $allowedTypes) -or ($query -and ($tp -in @('Text','Group','Custom')))
           if ($name -and $typeOk) {
             if ($query -and (-not $name.ToLower().Contains($query)) -and (-not $tp.ToLower().Contains($query))) { continue }
@@ -1052,6 +1445,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             }
           }
         }
+        if ($scrollHints.Count -gt 0) { $out += $scrollHints }
         if ($cnt -eq 0 -and $query) { $out += "No controls matched '$query'." }
         $resp.out = $out -join "`n"
       }
@@ -1551,11 +1945,13 @@ fn is_youtube_music_app_open() -> Option<WindowInfo> {
 
 /// Inspects interactive UI controls in a window (defaults to last active non-MIKO window if `window_title` is empty).
 /// When `query` is provided, filters controls whose name or type matches `query` before applying the result limit.
-pub fn ui_inspect(window_title: Option<&str>, query: Option<&str>) -> String {
+/// When `dom_only` is true in a browser, narrows inspection to the web page `Document` (`RootWebArea`) and includes scrollable regions.
+pub fn ui_inspect(window_title: Option<&str>, query: Option<&str>, dom_only: bool) -> String {
     let target = window_title.unwrap_or("").trim();
     let q = query.unwrap_or("").trim();
     let fg_hwnd = non_miko_foreground_hwnd().to_string();
     let skip_pid = std::process::id().to_string();
+    let dom_flag = if dom_only { "1" } else { "0" };
     let script = r#"
 try {
   Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class MikoDpi { [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr value); }'
@@ -1565,6 +1961,7 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $target = "$env:MIKO_TARGET".ToLower()
 $query = "$env:MIKO_QUERY".ToLower()
+$domOnly = ("$env:MIKO_DOM_ONLY" -eq '1')
 $skipVal = [int]0
 [void][int]::TryParse("$env:MIKO_SKIP_PID", [ref]$skipVal)
 $el = $null
@@ -1595,9 +1992,23 @@ if ($target) {
   }
 }
 if ($null -eq $el) { 'Target window not found.'; exit 0 }
-$out = @("Window [PID $($el.Current.ProcessId)]: $($el.Current.Name)")
-$all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-$allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','Slider','TreeItem','DataItem','Document')
+$searchRoot = $el
+$domNote = ''
+if ($domOnly) {
+  $docCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+  $docs = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, $docCond)
+  foreach ($d in $docs) {
+    $dr = $d.Current.BoundingRectangle
+    if (-not [double]::IsInfinity($dr.X) -and $dr.Width -gt 100 -and $dr.Height -gt 100) {
+      $searchRoot = $d
+      $domNote = ' (DOM mode: web page content only)'
+      break
+    }
+  }
+}
+$out = @("Window [PID $($el.Current.ProcessId)]: $($el.Current.Name)$domNote")
+$all = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','RadioButton','Slider','TreeItem','DataItem','Document')
 $cnt = 0
 foreach ($c in $all) {
   $name = $c.Current.Name
@@ -1622,6 +2033,7 @@ $out -join "`n"
         "op": "ui_inspect",
         "target": target,
         "query": q,
+        "dom_only": dom_only,
         "fg_hwnd": fg_hwnd,
         "skip_pid": skip_pid
     })) {
@@ -1632,11 +2044,80 @@ $out -join "`n"
         &[
             ("MIKO_TARGET", target),
             ("MIKO_QUERY", q),
+            ("MIKO_DOM_ONLY", dom_flag),
             ("MIKO_FG_HWND", &fg_hwnd),
             ("MIKO_SKIP_PID", &skip_pid),
         ],
     )
     .unwrap_or_else(|e| format!("UI inspection failed: {}", e))
+}
+
+/// Polls natively in a single tool call until a window, visible OCR text, or UIA control appears (or times out / aborts).
+pub fn wait_for_ui(
+    kind: &str,
+    target: &str,
+    window_title: Option<&str>,
+    timeout_ms: u64,
+    abort: &AtomicBool,
+) -> Result<String, String> {
+    let needle = target.trim();
+    if needle.is_empty() {
+        return Err("Provide a non-empty target to wait for.".to_string());
+    }
+    let k = kind.trim().to_ascii_lowercase();
+    if !matches!(k.as_str(), "window" | "text" | "control") {
+        return Err(format!("Unsupported wait_for_ui kind '{}'. Use 'window', 'text', or 'control'.", kind));
+    }
+    let budget = Duration::from_millis(timeout_ms.clamp(500, 15_000));
+    let started = Instant::now();
+
+    loop {
+        if abort.load(Ordering::SeqCst) || is_panic_triggered() {
+            abort.store(true, Ordering::SeqCst);
+            return Err("Wait stopped by user.".to_string());
+        }
+        let elapsed = started.elapsed().as_millis();
+        match k.as_str() {
+            "window" => {
+                if let Some(w) = find_window_by_title(needle) {
+                    return Ok(format!(
+                        "Window '{}' appeared (PID {}) after {}ms.",
+                        w.title, w.pid, elapsed
+                    ));
+                }
+            }
+            "text" => {
+                if let Ok(res) = find_text_on_screen(needle, None) {
+                    if !res.to_ascii_lowercase().starts_with("no visible text") {
+                        return Ok(format!(
+                            "Text '{}' appeared on screen after {}ms:\n{}",
+                            needle, elapsed, res
+                        ));
+                    }
+                }
+            }
+            "control" => {
+                let out = ui_inspect(window_title, Some(needle), false);
+                if out.lines().any(|l| l.trim_start().starts_with('[')) {
+                    return Ok(format!(
+                        "Control '{}' appeared after {}ms:\n{}",
+                        needle, elapsed, out
+                    ));
+                }
+            }
+            _ => unreachable!(),
+        }
+
+        if started.elapsed() >= budget {
+            return Err(format!(
+                "Timed out after {}ms waiting for {} '{}'.",
+                budget.as_millis(),
+                k,
+                needle
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// Clicks or invokes a named control inside the specified (or last active non-MIKO) window via Windows UI Automation.

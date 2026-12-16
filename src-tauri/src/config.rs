@@ -121,6 +121,8 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "find_text_on_screen",
         "locate_on_screen",
         "list_schedules",
+        "list_displays",
+        "wait_for_ui",
     ] {
         m.insert(t.to_string(), "allow".to_string());
     }
@@ -132,7 +134,9 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "ui_click",
         "click_text",
         "mouse_click",
+        "mouse_drag",
         "mouse_scroll",
+        "manage_window",
         "type_text",
         "press_hotkey",
         "word_write_draft",

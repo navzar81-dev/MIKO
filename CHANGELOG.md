@@ -5,6 +5,16 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.2] - 2026-12-16
+
+### Added
+- **Native Windows Hands v2 (`hands.rs`, `tools.rs`, `config.rs`, `llm.rs`, `lib.rs`, `dashboard.js`, `app.js`)**: Ports the highest-impact Windows desktop automation capabilities natively into Rust with zero external runtime dependencies and full Dashboard Permissions enforcement:
+  - **Smooth Drag & Horizontal Scroll**: Adds `mouse_drag` (interpolated multi-step drag with virtual-desktop multi-monitor support, `mouse_click` block guardrail cascading, and instant button-release on abort) and upgrades `mouse_scroll` with `direction="horizontal"` (`MOUSEEVENTF_HWHEEL`) plus zero-LLM fast-paths for `"scroll left"` / `"scroll right"`.
+  - **Window Arrangement & Multi-Monitor Layout**: Adds `manage_window` (`maximize`, `minimize`, `restore`, `snap_left`, `snap_right`, 4-corner quadrant snaps, `center`, `move_resize`, optional monitor targeting) + `list_displays` (origin, resolution, DPI scale, primary work area, virtual desktop) + zero-LLM fast-paths for `"maximize"`, `"minimize"`, `"snap left/right"`, `"restore window"`, `"center window"`, and `"snap <app> left/right"`.
+  - **DOM-Only Browser Inspection**: Upgrades `ui_inspect` with `dom_only=true` targeting browser web content `Document` (`RootWebArea`) and reporting `[Scrollable]` regions while excluding tabs and browser chrome.
+  - **Event-Driven UI Polling**: Adds `wait_for_ui` (`window` / `text` / `control`, 250ms polling up to 15s, immediately cancellable) to eliminate wasted multi-turn `wait_ms` loops.
+  - **Physical User-Mouse Takeover Guard**: Tracks MIKO's last placed cursor during multi-step turns and drags; if the user physically moves their mouse away (>85px between steps or >60px mid-drag), MIKO immediately releases held buttons and yields control safely.
+
 ## [1.5.1] - 2026-12-15
 
 ### Added

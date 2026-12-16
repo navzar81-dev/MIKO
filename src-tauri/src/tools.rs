@@ -139,6 +139,42 @@ pub fn tool_schemas() -> Vec<Value> {
             "parameters": {"type": "object", "properties": {"title_contains": {"type": "string"}}, "required": ["title_contains"]}
         }),
         json!({
+            "name": "list_displays",
+            "description": "List all connected Windows displays with physical origin (x, y), resolution, DPI scale factor, primary work area, and virtual desktop bounds.",
+            "parameters": {"type": "object", "properties": {}}
+        }),
+        json!({
+            "name": "manage_window",
+            "description": "Arrange, resize, move, or snap a Windows application window (maximize, minimize, restore, snap_left, snap_right, snap_top_left, snap_top_right, snap_bottom_left, snap_bottom_right, center, move_resize). Omit title_contains to act on the active non-MIKO window.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "maximize, minimize, restore, snap_left, snap_right, snap_top_left, snap_top_right, snap_bottom_left, snap_bottom_right, center, or move_resize"},
+                    "title_contains": {"type": "string", "description": "Optional partial window title (defaults to active window)"},
+                    "x": {"type": "integer", "description": "Left X coordinate for move_resize"},
+                    "y": {"type": "integer", "description": "Top Y coordinate for move_resize"},
+                    "width": {"type": "integer", "description": "Width in pixels for move_resize"},
+                    "height": {"type": "integer", "description": "Height in pixels for move_resize"},
+                    "monitor": {"type": "integer", "description": "Optional 0-based display index from list_displays"}
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "wait_for_ui",
+            "description": "Poll natively in a single call until a window title, visible OCR text, or UIA control appears on screen (avoids burning extra turns on wait_ms loops).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "description": "window, text, or control"},
+                    "target": {"type": "string", "description": "Substring of window title, on-screen text, or UI control name to wait for"},
+                    "window_title": {"type": "string", "description": "Optional window title when kind='control'"},
+                    "timeout_ms": {"type": "integer", "description": "Max wait time in ms (500 to 15000, default 5000)"}
+                },
+                "required": ["kind", "target"]
+            }
+        }),
+        json!({
             "name": "wait_ms",
             "description": "Pause briefly (100 to 5000 ms) while an application launches or updates.",
             "parameters": {"type": "object", "properties": {"ms": {"type": "integer"}}, "required": ["ms"]}
@@ -165,8 +201,8 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_inspect",
-            "description": "Inspect clickable UI controls and their center coordinates in a window. Pass optional query (e.g. 'Play' or 'Search') to filter large app windows.",
-            "parameters": {"type": "object", "properties": {"window_title": {"type": "string"}, "query": {"type": "string"}}}
+            "description": "Inspect clickable UI controls and their center coordinates in a window. Pass optional query (e.g. 'Play' or 'Search') to filter large app windows. Set dom_only=true in browsers (Edge/Chrome/Brave/Firefox) to inspect ONLY web page DOM content and scrollable regions, skipping tabs and browser chrome.",
+            "parameters": {"type": "object", "properties": {"window_title": {"type": "string"}, "query": {"type": "string"}, "dom_only": {"type": "boolean"}}}
         }),
         json!({
             "name": "ui_click",
@@ -179,9 +215,27 @@ pub fn tool_schemas() -> Vec<Value> {
             "parameters": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string"}, "screen_w": {"type": "integer"}, "screen_h": {"type": "integer"}}, "required": ["x", "y"]}
         }),
         json!({
+            "name": "mouse_drag",
+            "description": "Smoothly drag the mouse from (from_x, from_y) to (to_x, to_y) with left (default) or right button. Automatically aborts and releases if user moves the physical mouse or presses Esc.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "from_x": {"type": "integer"},
+                    "from_y": {"type": "integer"},
+                    "to_x": {"type": "integer"},
+                    "to_y": {"type": "integer"},
+                    "button": {"type": "string", "description": "left (default) or right"},
+                    "duration_ms": {"type": "integer", "description": "Smooth drag duration in ms (120 to 2000, default 320)"},
+                    "screen_w": {"type": "integer"},
+                    "screen_h": {"type": "integer"}
+                },
+                "required": ["from_x", "from_y", "to_x", "to_y"]
+            }
+        }),
+        json!({
             "name": "mouse_scroll",
-            "description": "Scroll mouse wheel vertically (positive = up, negative = down).",
-            "parameters": {"type": "object", "properties": {"delta": {"type": "integer"}}, "required": ["delta"]}
+            "description": "Scroll mouse wheel vertically (default: positive = up, negative = down) or horizontally (direction='horizontal': positive = right, negative = left).",
+            "parameters": {"type": "object", "properties": {"delta": {"type": "integer"}, "direction": {"type": "string", "description": "vertical (default) or horizontal"}}, "required": ["delta"]}
         }),
         json!({
             "name": "type_text",
@@ -363,13 +417,60 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
                 details: format!("Position: ({}, {}) · Button: {}", x, y, btn),
             }
         }
+        "mouse_drag" => {
+            let fx = args["from_x"].as_i64().unwrap_or(0);
+            let fy = args["from_y"].as_i64().unwrap_or(0);
+            let tx = args["to_x"].as_i64().unwrap_or(0);
+            let ty = args["to_y"].as_i64().unwrap_or(0);
+            let btn = args["button"].as_str().unwrap_or("left");
+            ToolActionPromptInfo {
+                title: "Drag on Screen".to_string(),
+                risk: "moderate".to_string(),
+                message: "MIKO wants to click and drag the mouse across your screen.".to_string(),
+                details: format!("From: ({}, {}) -> To: ({}, {}) · Button: {}", fx, fy, tx, ty, btn),
+            }
+        }
+        "manage_window" => {
+            let act = args["action"].as_str().unwrap_or("");
+            let wt = args["title_contains"].as_str().unwrap_or("active window");
+            ToolActionPromptInfo {
+                title: "Arrange or Resize a Window".to_string(),
+                risk: "moderate".to_string(),
+                message: "MIKO wants to resize, snap, minimize, or maximize an application window.".to_string(),
+                details: format!("Action: {} · Target: {}", act, wt),
+            }
+        }
+        "list_displays" => ToolActionPromptInfo {
+            title: "Check Connected Displays".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to read monitor layout and DPI scale metadata (read-only).".to_string(),
+            details: "Read-only display inventory".to_string(),
+        },
+        "wait_for_ui" => {
+            let kind = args["kind"].as_str().unwrap_or("window");
+            let target = args["target"].as_str().unwrap_or("");
+            ToolActionPromptInfo {
+                title: "Wait for UI State".to_string(),
+                risk: "safe".to_string(),
+                message: "MIKO wants to wait until a window, text, or button appears on screen (read-only).".to_string(),
+                details: format!("Waiting for {}: {}", kind, clip_detail(target, 160)),
+            }
+        }
         "mouse_scroll" => {
             let delta = args["delta"].as_i64().unwrap_or(0);
+            let dir = args["direction"].as_str().unwrap_or("vertical");
+            let label = if dir.eq_ignore_ascii_case("horizontal") || dir.eq_ignore_ascii_case("h") {
+                if delta >= 0 { "right" } else { "left" }
+            } else if delta >= 0 {
+                "up"
+            } else {
+                "down"
+            };
             ToolActionPromptInfo {
                 title: "Scroll on Screen".to_string(),
                 risk: "moderate".to_string(),
                 message: "MIKO wants to scroll the mouse wheel in the active window.".to_string(),
-                details: format!("Scroll amount: {} ({})", delta, if delta >= 0 { "up" } else { "down" }),
+                details: format!("Scroll amount: {} ({}, {})", delta, dir, label),
             }
         }
         "type_text" => {
@@ -614,6 +715,7 @@ pub fn is_parallel_safe_read_tool(name: &str, perms: &PermissionsConfig) -> bool
             | "find_text_on_screen"
             | "locate_on_screen"
             | "list_schedules"
+            | "list_displays"
     )
 }
 
@@ -646,7 +748,7 @@ pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
         .map(|v| v == "block")
         .unwrap_or(false)
         || perms.approval_mode.trim().eq_ignore_ascii_case("block_all");
-    if click_blocked && name == "click_text" {
+    if click_blocked && matches!(name, "click_text" | "mouse_drag") {
         return "block".to_string();
     }
     match perms.approval_mode.trim().to_ascii_lowercase().as_str() {
@@ -1054,6 +1156,24 @@ pub async fn execute_tool(
         return msg;
     }
 
+    if matches!(
+        name,
+        "mouse_click"
+            | "mouse_drag"
+            | "mouse_scroll"
+            | "click_text"
+            | "ui_click"
+            | "type_text"
+            | "press_hotkey"
+    ) {
+        if let Some(reason) = hands::check_human_takeover(85) {
+            abort_actions.store(true, Ordering::SeqCst);
+            let msg = format!("Error: {}", reason);
+            memory.log_audit(name, &args_summary, "blocked", &msg);
+            return msg;
+        }
+    }
+
     if matches!(name, "read_file" | "write_file" | "list_dir") {
         let p = args["path"].as_str().unwrap_or("");
         if !is_path_allowed(p, &perms.allowed_paths) {
@@ -1331,6 +1451,37 @@ async fn execute_tool_inner(
             .unwrap_or_else(|e| Err(e.to_string()))
             .unwrap_or_else(format_tool_err)
         }
+        "list_displays" => tokio::task::spawn_blocking(hands::list_displays)
+            .await
+            .unwrap_or_else(|e| format!("Failed to list displays: {}", e)),
+        "manage_window" => {
+            let tc = args["title_contains"].as_str().map(|s| s.to_string());
+            let act = args["action"].as_str().unwrap_or("").to_string();
+            let x = args["x"].as_i64().map(|v| v as i32);
+            let y = args["y"].as_i64().map(|v| v as i32);
+            let w = args["width"].as_i64().map(|v| v as i32);
+            let h = args["height"].as_i64().map(|v| v as i32);
+            let mon = args["monitor"].as_u64().map(|v| v as usize);
+            tokio::task::spawn_blocking(move || {
+                hands::manage_window(tc.as_deref(), &act, x, y, w, h, mon)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            .unwrap_or_else(format_tool_err)
+        }
+        "wait_for_ui" => {
+            let kind = args["kind"].as_str().unwrap_or("window").to_string();
+            let target = args["target"].as_str().unwrap_or("").to_string();
+            let wt = args["window_title"].as_str().map(|s| s.to_string());
+            let timeout_ms = args["timeout_ms"].as_u64().unwrap_or(5000);
+            let ab = abort_actions.clone();
+            tokio::task::spawn_blocking(move || {
+                hands::wait_for_ui(&kind, &target, wt.as_deref(), timeout_ms, &ab)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            .unwrap_or_else(format_tool_err)
+        }
         "wait_ms" => {
             let ms = args["ms"].as_u64().unwrap_or(500);
             tokio::task::spawn_blocking(move || {
@@ -1371,9 +1522,12 @@ async fn execute_tool_inner(
         "ui_inspect" => {
             let wt = args["window_title"].as_str().map(|s| s.to_string());
             let q = args["query"].as_str().map(|s| s.to_string());
-            tokio::task::spawn_blocking(move || hands::ui_inspect(wt.as_deref(), q.as_deref()))
-                .await
-                .unwrap_or_else(|e| format!("UI inspect failed: {}", e))
+            let dom_only = args["dom_only"].as_bool().unwrap_or(false);
+            tokio::task::spawn_blocking(move || {
+                hands::ui_inspect(wt.as_deref(), q.as_deref(), dom_only)
+            })
+            .await
+            .unwrap_or_else(|e| format!("UI inspect failed: {}", e))
         }
         "ui_click" => {
             let wt = args["window_title"].as_str().map(|s| s.to_string());
@@ -1394,9 +1548,27 @@ async fn execute_tool_inner(
                 .unwrap_or_else(|e| Err(e.to_string()))
                 .unwrap_or_else(format_tool_err)
         }
+        "mouse_drag" => {
+            let fx = args["from_x"].as_i64().unwrap_or(0) as i32;
+            let fy = args["from_y"].as_i64().unwrap_or(0) as i32;
+            let tx = args["to_x"].as_i64().unwrap_or(0) as i32;
+            let ty = args["to_y"].as_i64().unwrap_or(0) as i32;
+            let btn = args["button"].as_str().unwrap_or("left").to_string();
+            let dur = args["duration_ms"].as_u64().unwrap_or(320);
+            let sw = args["screen_w"].as_i64().unwrap_or(0) as i32;
+            let sh = args["screen_h"].as_i64().unwrap_or(0) as i32;
+            let ab = abort_actions.clone();
+            tokio::task::spawn_blocking(move || {
+                hands::mouse_drag(fx, fy, tx, ty, &btn, dur, sw, sh, &ab)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            .unwrap_or_else(format_tool_err)
+        }
         "mouse_scroll" => {
             let delta = args["delta"].as_i64().unwrap_or(0) as i32;
-            tokio::task::spawn_blocking(move || hands::mouse_scroll(delta))
+            let dir = args["direction"].as_str().unwrap_or("vertical").to_string();
+            tokio::task::spawn_blocking(move || hands::mouse_scroll(delta, &dir))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
                 .unwrap_or_else(format_tool_err)
