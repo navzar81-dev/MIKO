@@ -1,4 +1,4 @@
-# MIKO — Floating AI Companion & Control Center (Rust · Tauri v2)
+# MIKO — Floating AI Companion & Control Center (Rust · Tauri v2) - BEST ALTERNATIVE TO OPEN AI SKYDIVE and FREE. 
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
