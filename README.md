@@ -185,7 +185,7 @@ npm install
 # 2. Run in development mode
 npm run dev
 
-# 3. Run Rust unit tests (69 passed; 0 failed)
+# 3. Run Rust unit tests (70 passed; 0 failed)
 cargo test --manifest-path src-tauri\Cargo.toml --offline --release
 
 # 4. Build standalone signed Windows NSIS installer

@@ -69,3 +69,12 @@ listen("miko-event", (e) => {
   const pending = await invoke("get_pending_permission");
   if (pending) renderRequest(pending);
 })();
+
+window.addEventListener("focus", async () => {
+  if (activeRequestId === null) {
+    try {
+      const pending = await invoke("get_pending_permission");
+      if (pending) renderRequest(pending);
+    } catch (_) {}
+  }
+});

@@ -400,6 +400,8 @@ async fn request_user_permission(
     }
 
     if let Some(win) = app.get_webview_window("permission") {
+        let _ = win.unminimize();
+        let _ = win.set_always_on_top(true);
         let _ = win.center();
         let _ = win.show();
         let _ = win.set_focus();
@@ -1365,8 +1367,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
     let ps_pid_clone = state.active_ps_pid.clone();
     let session_clone = state.session.clone();
     let llm_for_tool = cfg_llm.clone();
-    let perms_for_tool = cfg_perms.clone();
-    let search_for_tool = cfg_search.clone();
+    let st_for_tool = state.clone();
 
     let ask_cb: tools::PermissionAskFn = Arc::new(move |tool_name, tool_args| {
         let a = app_for_perm.clone();
@@ -1381,8 +1382,10 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         let ab = abort_clone.clone();
         let psp = ps_pid_clone.clone();
         let l = llm_for_tool.clone();
-        let p = perms_for_tool.clone();
-        let sc = search_for_tool.clone();
+        let (p, sc) = {
+            let c = st_for_tool.cfg.lock().unwrap();
+            (c.permissions.clone(), c.search.clone())
+        };
         let ask = ask_cb.clone();
         let sess = session_clone.clone();
         Box::pin(async move {
@@ -2307,8 +2310,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 let psp_c = state.active_ps_pid.clone();
                 let sess_c = state.session.clone();
                 let llm_c = cfg_llm_init.clone();
-                let perms_c = cfg_perms_init.clone();
-                let search_c = cfg_search_init.clone();
+                let st_exec = state.clone();
                 let exec_cb: llm::ToolExec = Arc::new(move |name, args| {
                     let m = mem_c.clone();
                     let s = skills_c.clone();
@@ -2316,8 +2318,10 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     let ab = ab_c.clone();
                     let psp = psp_c.clone();
                     let l = llm_c.clone();
-                    let p = perms_c.clone();
-                    let sc = search_c.clone();
+                    let (p, sc) = {
+                        let c = st_exec.cfg.lock().unwrap();
+                        (c.permissions.clone(), c.search.clone())
+                    };
                     let ask = ask_cb.clone();
                     let sess = sess_c.clone();
                     Box::pin(async move {
@@ -5350,5 +5354,32 @@ mod tests {
                 cap_windows
             );
         }
+    }
+
+    #[test]
+    fn test_permissions_mode_and_unblock_transition() {
+        let mut perms = config::PermissionsConfig::default();
+        perms.approval_mode = "autonomous".to_string();
+        perms.tool_policies.insert("write_file".to_string(), "block".to_string());
+        perms.tool_policies.insert("run_powershell".to_string(), "ask".to_string());
+
+        let mkdir_cmd = r#"New-Item -Path "C:\Users\User\Documents\New Project" -ItemType Directory"#;
+        assert!(
+            tools::check_powershell_policy_bypass(mkdir_cmd, &perms).is_some(),
+            "New-Item should be blocked while write_file is block"
+        );
+
+        // User unblocks write_file -> ask in Dashboard
+        perms.tool_policies.insert("write_file".to_string(), "ask".to_string());
+        assert!(
+            tools::check_powershell_policy_bypass(mkdir_cmd, &perms).is_none(),
+            "New-Item should no longer be cross-tool blocked once write_file is ask"
+        );
+
+        // Autonomous mode auto-allows non-blocked tools; Smart mode asks for tools set to ask
+        assert_eq!(tools::resolve_policy("run_powershell", &perms), "allow");
+        perms.approval_mode = "smart".to_string();
+        assert_eq!(tools::resolve_policy("run_powershell", &perms), "ask");
+        assert_eq!(tools::resolve_policy("write_file", &perms), "ask");
     }
 }

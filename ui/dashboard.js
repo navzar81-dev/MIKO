@@ -282,10 +282,30 @@ function renderAuditRow(a) {
 }
 
 // 2. Permissions & Safety
+function updatePermModeHint(mode) {
+  const el = document.getElementById("perm-mode-hint");
+  if (!el) return;
+  const m = String(mode || "smart").toLowerCase();
+  if (m === "autonomous") {
+    el.textContent = "Autonomous mode auto-allows all non-blocked actions (including tools set to Ask Permission) without showing a popup. Switch to Smart or Ask Always to require OK/Cancel approval popups.";
+  } else if (m === "ask_always") {
+    el.textContent = "Ask Always mode shows an OK/Cancel approval popup before every non-blocked action.";
+  } else if (m === "block_all") {
+    el.textContent = "Lockdown mode blocks every tool regardless of individual settings.";
+  } else {
+    el.textContent = "Smart mode auto-allows tools set to Allow, shows an OK/Cancel popup for tools set to Ask Permission, and blocks tools set to Block.";
+  }
+}
+
+document.getElementById("perm-mode")?.addEventListener("change", (e) => {
+  updatePermModeHint(e.target.value);
+});
+
 async function loadPermissions() {
   currentConfig = await invoke("get_config");
   const perms = currentConfig.permissions;
   document.getElementById("perm-mode").value = perms.approval_mode || "smart";
+  updatePermModeHint(perms.approval_mode || "smart");
   document.getElementById("perm-paths").value = (perms.allowed_paths || []).join(", ");
 
   const mcpList = await invoke("get_mcp_status");
