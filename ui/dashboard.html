@@ -70,7 +70,7 @@
       </nav>
       <div class="sb-footer">
         <div class="sb-version-row">
-          <span id="dash-version" class="version-pill">v1.6.0</span>
+          <span id="dash-version" class="version-pill">v1.7.0</span>
           <button id="btn-check-update" class="update-check-btn">Check Updates</button>
         </div>
         <button id="dash-theme-btn" class="theme-btn">🌙 Dark Mode</button>
@@ -641,10 +641,12 @@
               </div>
             </div>
             <div class="appearance-ctrl-group">
-              <div class="appearance-ctrl-label">Window Layout</div>
-              <div class="row" style="gap:8px; flex-wrap:wrap;">
+              <div class="appearance-ctrl-label">Window Layout &amp; Workspace</div>
+              <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+                <button id="btn-app-open-workspace" type="button" class="primary">Open MIKO Workspace</button>
                 <button id="btn-app-snap" type="button">Snap to Notch</button>
                 <button id="btn-app-reset-drawer" type="button">Reset Drawer Size</button>
+                <label class="inline-check" style="margin-left:6px;"><input id="app-auto-open-ws" type="checkbox" checked /> Auto-open Workspace for Rich Reports</label>
               </div>
             </div>
           </div>

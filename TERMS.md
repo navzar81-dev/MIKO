@@ -1,7 +1,7 @@
 # Terms and Conditions of Use — MIKO
 
 **Effective Date:** December 16, 2026  
-**Latest Software Version:** v1.6.0  
+**Latest Software Version:** v1.7.0  
 **Project:** MIKO (Rust / Tauri v2 Desktop Companion)  
 **Repository:** https://github.com/navzar81-dev/MIKO  
 
@@ -10,7 +10,7 @@ By downloading, installing, compiling, or using **MIKO** ("the Software"), you (
 ---
 
 ## 1. Relationship to the Apache License 2.0
-The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.6.0** — `MIKO_1.6.0_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
+The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.7.0** — `MIKO_1.7.0_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
 
 ---
 
@@ -71,7 +71,11 @@ You agree to indemnify and hold harmless the developers and contributors of MIKO
 
 | Version | Release Date | Installer / Tag | Highlights |
 |---|---|---|---|
-| **v1.5.0 (Current)** | December 15, 2026 | `MIKO_1.5.0_x64-setup.exe` | Local offline Silero VAD + openWakeWord ONNX with personal `"Hey MIKO"` voice enrollment, 18-language dynamic neural voice pickers & Speech Speed/Pitch customization |
+| **v1.7.0 (Current)** | December 16, 2026 | `MIKO_1.7.0_x64-setup.exe` | Detachable MIKO Workspace window with split-pane Research & Report Canvas (Rendered/Raw, Copy Formatted, Save `.md`, Open in Word, Pin, Auto-Open), shared safe Markdown renderer, spoken executive summaries & quadrant-aware smart contextual drawer |
+| **v1.6.0** | December 16, 2026 | `MIKO_1.6.0_x64-setup.exe` | Gemini Live Real-Time Native Audio Voice Mode (`BidiGenerateContent` 16kHz/24kHz WebSocket, 8 voices, dynamic Live model discovery, native MIKO tool calling + Permissions Gate, Laptop Speaker Echo Guard & 25s idle auto-disconnect) |
+| **v1.5.2** | December 16, 2026 | `MIKO_1.5.2_x64-setup.exe` | Native Windows Hands v2 (`mouse_drag`, horizontal `mouse_scroll`, `manage_window`, `list_displays`, DOM-only `ui_inspect`, `wait_for_ui` & Physical User-Mouse Takeover Guard) |
+| **v1.5.1** | December 15, 2026 | `MIKO_1.5.1_x64-setup.exe` | 12 Glossy 3D Capsule Colorways & Dashboard `System -> Appearance` tab with 5-state live previews and Quick Settings sync |
+| **v1.5.0** | December 15, 2026 | `MIKO_1.5.0_x64-setup.exe` | Local offline Silero VAD + openWakeWord ONNX with personal `"Hey MIKO"` voice enrollment, 18-language dynamic neural voice pickers & Speech Speed/Pitch customization |
 | **v1.4.6** | December 15, 2026 | `MIKO_1.4.6_x64-setup.exe` | Zero-delay concurrent wake detection, echo-aware Voice Interrupt / Barge-In while speaking, zero-focus UIA browser tab closing & honest tool error reporting |
 | **v1.4.5** | December 15, 2026 | `MIKO_1.4.5_x64-setup.exe` | Zero-LLM real-time desktop action fast-path, pre-cached neural `"Done."` TTS ack (`<15ms`), LLM single-action short-circuit, pre-warmed UIA/OCR worker, fast lossless OCR PNG encoding & lean prioritized skill catalog |
 | **v1.4.4** | December 8, 2026 | `MIKO_1.4.4_x64-setup.exe` | Gemini `503`/`429` exponential backoff retry + clean errors, `gemini-3.5-flash-lite` default & ranked Model Picker, endless-thinking loop fixes, and drag-resizable Bento Drawer with persisted size |

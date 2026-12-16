@@ -87,6 +87,7 @@ pub struct UIConfig {
     pub pill_theme: String,
     pub drawer_width: u32,
     pub drawer_height: u32,
+    pub auto_open_workspace: bool,
 }
 
 impl Default for UIConfig {
@@ -97,6 +98,7 @@ impl Default for UIConfig {
             pill_theme: "obsidian".to_string(),
             drawer_width: 460,
             drawer_height: 398,
+            auto_open_workspace: true,
         }
     }
 }

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title></title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="markdown.css" />
 </head>
 <body>
   <!-- Uniform 16px Lucide-style SVG Sprite (Zero Emojis) -->
@@ -97,6 +98,16 @@
       <path d="M17 14V2"></path>
       <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"></path>
     </symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="15 3 21 3 21 9"></polyline>
+      <polyline points="9 21 3 21 3 15"></polyline>
+      <line x1="21" y1="3" x2="14" y2="10"></line>
+      <line x1="3" y1="21" x2="10" y2="14"></line>
+    </symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+    </symbol>
   </svg>
 
   <div id="root" class="state-idle">
@@ -119,6 +130,7 @@
           <span id="model-badge" class="model-sub">connecting...</span>
         </div>
         <div class="header-capsule" role="toolbar" aria-label="MIKO drawer actions">
+          <button id="btn-workspace" type="button" class="icon-btn" title="Pop out MIKO Workspace" aria-label="Pop out MIKO Workspace"><svg class="ico ico-sm"><use href="#i-expand"></use></svg></button>
           <button id="btn-thinking" type="button" class="icon-btn" title="Show Thinking (Ctrl+Shift+T)" aria-label="Show Thinking"><svg class="ico ico-sm"><use href="#i-pulse"></use></svg></button>
           <button id="btn-dashboard" type="button" class="icon-btn" title="Open MIKO Dashboard" aria-label="Open MIKO Dashboard"><svg class="ico ico-sm"><use href="#i-grid"></use></svg></button>
           <button id="btn-theme-toggle" type="button" class="icon-btn" title="Toggle Dark / Light mode" aria-label="Toggle Dark or Light mode"><svg class="ico ico-sm"><use href="#i-moon"></use></svg></button>
@@ -421,8 +433,12 @@
       <div class="drawer-resize-handle handle-s" data-resize="s" title="Drag bottom edge to resize"></div>
       <div class="drawer-resize-handle handle-sw" data-resize="sw" title="Drag corner to resize · Double-click to reset"></div>
       <div class="drawer-resize-handle handle-se" data-resize="se" title="Drag corner to resize · Double-click to reset"></div>
+      <div class="drawer-resize-handle handle-n" data-resize="n" title="Drag top edge to resize"></div>
+      <div class="drawer-resize-handle handle-nw" data-resize="nw" title="Drag corner to resize · Double-click to reset"></div>
+      <div class="drawer-resize-handle handle-ne" data-resize="ne" title="Drag corner to resize · Double-click to reset"></div>
     </div>
   </div>
+  <script src="markdown.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

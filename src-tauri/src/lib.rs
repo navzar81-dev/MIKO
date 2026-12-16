@@ -54,6 +54,109 @@ pub struct AppState {
     pub last_user_prompt: Mutex<String>,
     pub barge_in_prompt: Arc<Mutex<Option<String>>>,
     pub barge_in_stop_only: Arc<AtomicBool>,
+    pub pill_anchor: Mutex<Option<(f64, f64)>>,
+    pub drawer_open_up: AtomicBool,
+    pub latest_workspace_artifact: Mutex<Option<Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawerLayout {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub open_up: bool,
+    pub align: &'static str,
+}
+
+/// Computes quadrant-aware contextual drawer bounds so MIKO opens upward from bottom corners
+/// and aligns left/center/right without ever clipping outside the monitor work area.
+pub fn compute_contextual_drawer_layout(
+    pill_pos: (f64, f64),
+    pill_size: (f64, f64),
+    drawer_size: (f64, f64),
+    work_area: (f64, f64, f64, f64),
+) -> DrawerLayout {
+    let (wx, wy, ww, wh) = work_area;
+    let ww = ww.max(400.0);
+    let wh = wh.max(320.0);
+    let width = drawer_size.0.clamp(360.0, (ww - 16.0).max(360.0));
+    let height = drawer_size.1.clamp(300.0, (wh - 16.0).max(300.0));
+
+    let pill_cx = pill_pos.0 + pill_size.0 / 2.0;
+    let pill_right = pill_pos.0 + pill_size.0;
+    let pill_bottom = pill_pos.1 + pill_size.1;
+
+    let space_below = (wy + wh) - pill_pos.1;
+    let space_above = pill_bottom - wy;
+    let open_up = space_below < height && space_above > space_below;
+
+    let min_y = wy + 6.0;
+    let max_y = (wy + wh - height - 6.0).max(min_y);
+    let y = if open_up {
+        (pill_bottom - height).clamp(min_y, max_y)
+    } else {
+        pill_pos.1.clamp(min_y, max_y)
+    };
+
+    let min_x = wx + 8.0;
+    let max_x = (wx + ww - width - 8.0).max(min_x);
+    let (align, raw_x) = if pill_cx > wx + ww * 0.68 {
+        ("right", pill_right - width)
+    } else if pill_cx < wx + ww * 0.32 {
+        ("left", pill_pos.0)
+    } else {
+        ("center", pill_cx - width / 2.0)
+    };
+    let x = raw_x.clamp(min_x, max_x);
+
+    DrawerLayout {
+        x,
+        y,
+        width,
+        height,
+        open_up,
+        align,
+    }
+}
+
+/// Detects structured research briefs, comparison tables, code deliverables, or long reports
+/// suitable for MIKO Workspace's Report Canvas.
+pub fn is_rich_report(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains("|---") || trimmed.contains("| ---") || trimmed.contains("```") {
+        return true;
+    }
+    let heading_count = trimmed
+        .lines()
+        .filter(|l| {
+            let s = l.trim_start();
+            s.starts_with("## ") || s.starts_with("### ")
+        })
+        .count();
+    heading_count >= 2 || trimmed.chars().count() > 600
+}
+
+fn derive_report_title(prompt: &str, markdown: &str) -> String {
+    for line in markdown.lines() {
+        let s = line.trim();
+        if let Some(h) = s.strip_prefix("# ").or_else(|| s.strip_prefix("## ")) {
+            let clean = h.replace("**", "").trim().to_string();
+            if !clean.is_empty() && clean.chars().count() <= 90 {
+                return clean;
+            }
+        }
+    }
+    let p = prompt.trim();
+    if p.is_empty() {
+        "MIKO Research Brief".to_string()
+    } else {
+        let clipped: String = p.chars().take(72).collect();
+        clipped
+    }
 }
 
 #[derive(Serialize)]
@@ -234,7 +337,7 @@ fn build_prompt_layers(
     );
 
     let static_sys = format!(
-        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Live Research & Post-Cutoff Rule (CRITICAL)\n- **Your training knowledge is older than Today's Date** (see `Current Local Date, Time & Environment` below). For any question about products, smartphones, hardware, software versions, pricing, news, laws, or events from 2025 onward — or whenever uncertain — ALWAYS call `search_web(query, deep=true)` first.\n- **NEVER claim a product, phone, or event \"hasn't launched yet\" or \"doesn't exist\" based on your training cutoff.**\n- Use the returned URLs and dates (call `fetch_webpage(url)` on authoritative links if you need full specs or pricing tables), synthesize facts clearly, and cite sources.\n- If `search_web` reports rate-limiting or unavailability, tell the user live search failed instead of guessing that the topic does not exist.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Concise Action Replies (CRITICAL)\n- After completing a direct desktop, browser, or media action (clicking, switching tabs, scrolling, focusing a window, pausing/skipping media, volume, or hotkeys), reply in 1-3 words (e.g. \"Done.\", \"Switched.\", \"Paused.\"). Do NOT narrate coordinates, tool names, or repeat the user's command unless an error occurred or the user asked a question.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Live Research & Post-Cutoff Rule (CRITICAL)\n- **Your training knowledge is older than Today's Date** (see `Current Local Date, Time & Environment` below). For any question about products, smartphones, hardware, software versions, pricing, news, laws, or events from 2025 onward — or whenever uncertain — ALWAYS call `search_web(query, deep=true)` first.\n- **NEVER claim a product, phone, or event \"hasn't launched yet\" or \"doesn't exist\" based on your training cutoff.**\n- Use the returned URLs and dates (call `fetch_webpage(url)` on authoritative links if you need full specs or pricing tables), synthesize facts clearly, and cite sources.\n- If `search_web` reports rate-limiting or unavailability, tell the user live search failed instead of guessing that the topic does not exist.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Structured Presentation & Anti-Slop Rule\n- For research, comparisons, specs, plans, coding help, or multi-part answers: write clean GitHub-flavored Markdown starting with a crisp **1-2 sentence TL;DR** (no filler like \"Sure! Here is...\"), followed by clear `##` headings, **Markdown comparison tables** (`| Feature | ... |`) when comparing options, concise bullets, and clickable `[Source Title](https://...)` citations.\n- For quick questions or conversational chat, keep replies brief and direct.\n\n## Concise Action Replies (CRITICAL)\n- After completing a direct desktop, browser, or media action (clicking, switching tabs, scrolling, focusing a window, pausing/skipping media, volume, or hotkeys), reply in 1-3 words (e.g. \"Done.\", \"Switched.\", \"Paused.\"). Do NOT narrate coordinates, tool names, or repeat the user's command unless an error occurred or the user asked a question.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
@@ -1184,7 +1287,18 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
             }
             let next_state = if speak_reply { "speaking" } else { "idle" };
             let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": next_state}}));
-            let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": reply, "prompt": clean}}));
+            let _ = app.emit(
+                "miko-event",
+                json!({
+                    "event": "reply",
+                    "data": {
+                        "text": reply,
+                        "prompt": clean,
+                        "steps": [fast_plan.tool],
+                        "rich": false
+                    }
+                }),
+            );
             if speak_reply {
                 speak_with_barge_in(&app, &state, &reply, &cfg_voice, &cfg_llm).await;
             }
@@ -1407,9 +1521,40 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
             }
             let next_state = if speak_reply { "speaking" } else { "idle" };
             let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": next_state}}));
-            let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": reply, "prompt": clean}}));
+            let rich = is_rich_report(&reply);
+            let _ = app.emit(
+                "miko-event",
+                json!({
+                    "event": "reply",
+                    "data": {
+                        "text": reply,
+                        "prompt": clean,
+                        "steps": turn.tool_events,
+                        "rich": rich
+                    }
+                }),
+            );
+            if rich {
+                let artifact = json!({
+                    "title": derive_report_title(&clean, &reply),
+                    "prompt": clean,
+                    "markdown": reply,
+                    "steps": turn.tool_events,
+                    "created_at": Local::now().format("%H:%M").to_string(),
+                });
+                *state.latest_workspace_artifact.lock().unwrap() = Some(artifact.clone());
+                let _ = app.emit("miko-event", json!({"event": "workspace_artifact", "data": artifact}));
+                let auto_open = state.cfg.lock().unwrap().ui.auto_open_workspace;
+                if auto_open {
+                    if let Some(ws_win) = app.get_webview_window("workspace") {
+                        let _ = ws_win.show();
+                        let _ = ws_win.set_focus();
+                    }
+                }
+            }
             if speak_reply {
-                speak_with_barge_in(&app, &state, &reply, &cfg_voice, &cfg_llm).await;
+                let spoken = voice::summarize_for_speech(&reply);
+                speak_with_barge_in(&app, &state, &spoken, &cfg_voice, &cfg_llm).await;
             }
 
             let trace_summary = learning::TurnTraceSummary {
@@ -2341,28 +2486,84 @@ fn clamp_to_monitor(win: &tauri::WebviewWindow, w: f64, h: f64) -> (f64, f64, f6
 }
 
 #[tauri::command]
-fn set_expanded(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, expanded: bool) {
+fn set_expanded(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, expanded: bool) -> Value {
+    let mut open_up = false;
+    let mut align = "center";
     if let Some(win) = app.get_webview_window("main") {
-        let (w, h, _) = if expanded {
+        if expanded {
             let ui = state.cfg.lock().unwrap().ui.clone();
-            clamp_to_monitor(&win, ui.drawer_width as f64, ui.drawer_height as f64)
+            if let (Ok(pos), Ok(size), Ok(sf)) =
+                (win.outer_position(), win.outer_size(), win.scale_factor())
+            {
+                let cur_x = pos.x as f64 / sf;
+                let cur_y = pos.y as f64 / sf;
+                let cur_w = size.width as f64 / sf;
+                let cur_h = size.height as f64 / sf;
+                // Record the collapsed pill anchor before expanding
+                let pill_pos = if cur_w <= 160.0 && cur_h <= 90.0 {
+                    *state.pill_anchor.lock().unwrap() = Some((cur_x, cur_y));
+                    (cur_x, cur_y)
+                } else {
+                    state
+                        .pill_anchor
+                        .lock()
+                        .unwrap()
+                        .unwrap_or((cur_x, cur_y))
+                };
+                let work_area = if let Ok(Some(mon)) = win.current_monitor() {
+                    let mx = mon.position().x as f64 / sf;
+                    let my = mon.position().y as f64 / sf;
+                    let mw = mon.size().width as f64 / sf;
+                    let mh = (mon.size().height as f64 / sf - 48.0).max(320.0);
+                    (mx, my, mw, mh)
+                } else {
+                    (0.0, 0.0, 1440.0, 860.0)
+                };
+                let layout = compute_contextual_drawer_layout(
+                    pill_pos,
+                    (124.0, 64.0),
+                    (ui.drawer_width as f64, ui.drawer_height as f64),
+                    work_area,
+                );
+                open_up = layout.open_up;
+                align = layout.align;
+                state.drawer_open_up.store(open_up, Ordering::SeqCst);
+                let _ = win.set_size(LogicalSize::new(layout.width, layout.height));
+                let _ = win.set_position(LogicalPosition::new(layout.x, layout.y));
+            } else {
+                let (w, h, _) = clamp_to_monitor(&win, ui.drawer_width as f64, ui.drawer_height as f64);
+                let _ = win.set_size(LogicalSize::new(w, h));
+            }
         } else {
-            (124.0, 64.0, 0.0)
-        };
-        if let (Ok(pos), Ok(size), Ok(sf)) = (win.outer_position(), win.outer_size(), win.scale_factor()) {
-            let cur_w = size.width as f64 / sf;
-            let cur_x = pos.x as f64 / sf;
-            let cur_y = pos.y as f64 / sf;
-            let new_x = (cur_x + cur_w / 2.0 - w / 2.0).max(0.0);
-            let _ = win.set_size(LogicalSize::new(w, h));
-            let _ = win.set_position(LogicalPosition::new(new_x, cur_y));
-        } else {
-            let _ = win.set_size(LogicalSize::new(w, h));
+            let anchor = *state.pill_anchor.lock().unwrap();
+            let was_up = state.drawer_open_up.swap(false, Ordering::SeqCst);
+            if let Some((ax, ay)) = anchor {
+                let _ = win.set_size(LogicalSize::new(124.0, 64.0));
+                let _ = win.set_position(LogicalPosition::new(ax, ay));
+            } else if let (Ok(pos), Ok(size), Ok(sf)) =
+                (win.outer_position(), win.outer_size(), win.scale_factor())
+            {
+                let cur_w = size.width as f64 / sf;
+                let cur_h = size.height as f64 / sf;
+                let cur_x = pos.x as f64 / sf;
+                let cur_y = pos.y as f64 / sf;
+                let new_x = (cur_x + cur_w / 2.0 - 62.0).max(0.0);
+                let new_y = if was_up {
+                    (cur_y + cur_h - 64.0).max(0.0)
+                } else {
+                    cur_y
+                };
+                let _ = win.set_size(LogicalSize::new(124.0, 64.0));
+                let _ = win.set_position(LogicalPosition::new(new_x, new_y));
+            } else {
+                let _ = win.set_size(LogicalSize::new(124.0, 64.0));
+            }
         }
     }
     if state.thinking_open.load(Ordering::SeqCst) {
         sync_thinking_position(&app);
     }
+    json!({"expanded": expanded, "open_up": open_up, "align": align})
 }
 
 #[tauri::command]
@@ -2387,6 +2588,7 @@ fn resize_drawer(
     width: f64,
     height: f64,
     x: Option<f64>,
+    y: Option<f64>,
     save: bool,
 ) -> Value {
     let mut final_w = width;
@@ -2396,10 +2598,13 @@ fn resize_drawer(
         final_w = cw;
         final_h = ch;
         let _ = win.set_size(LogicalSize::new(cw, ch));
-        if let Some(nx) = x {
+        if x.is_some() || y.is_some() {
             if let (Ok(pos), Ok(sf)) = (win.outer_position(), win.scale_factor()) {
+                let cur_x = pos.x as f64 / sf;
                 let cur_y = pos.y as f64 / sf;
-                let _ = win.set_position(LogicalPosition::new(nx.max(mon_x), cur_y));
+                let nx = x.map(|v| v.max(mon_x)).unwrap_or(cur_x);
+                let ny = y.map(|v| v.max(4.0)).unwrap_or(cur_y);
+                let _ = win.set_position(LogicalPosition::new(nx, ny));
             }
         }
     }
@@ -2424,6 +2629,7 @@ fn snap_to_notch(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
             let win_w = size.width as f64 / sf;
             let x = (mon_w - win_w) / 2.0;
             let _ = win.set_position(LogicalPosition::new(x, y_off));
+            *state.pill_anchor.lock().unwrap() = Some(((mon_w - 124.0) / 2.0, y_off));
         }
     }
     if state.thinking_open.load(Ordering::SeqCst) {
@@ -2434,15 +2640,124 @@ fn snap_to_notch(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
 #[tauri::command]
 fn move_by(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, dx: f64, dy: f64) {
     if let Some(win) = app.get_webview_window("main") {
-        if let (Ok(pos), Ok(sf)) = (win.outer_position(), win.scale_factor()) {
+        if let (Ok(pos), Ok(size), Ok(sf)) = (win.outer_position(), win.outer_size(), win.scale_factor()) {
             let nx = pos.x as f64 / sf + dx;
             let ny = pos.y as f64 / sf + dy;
             let _ = win.set_position(LogicalPosition::new(nx, ny));
+            let cur_w = size.width as f64 / sf;
+            let cur_h = size.height as f64 / sf;
+            let mut anchor = state.pill_anchor.lock().unwrap();
+            if cur_w <= 160.0 && cur_h <= 90.0 {
+                *anchor = Some((nx, ny));
+            } else if let Some((ax, ay)) = *anchor {
+                *anchor = Some((ax + dx, ay + dy));
+            }
         }
     }
     if state.thinking_open.load(Ordering::SeqCst) {
         sync_thinking_position(&app);
     }
+}
+
+#[tauri::command]
+fn open_workspace(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    artifact: Option<Value>,
+    collapse_drawer: Option<bool>,
+) {
+    if let Some(art) = artifact {
+        *state.latest_workspace_artifact.lock().unwrap() = Some(art.clone());
+        let _ = app.emit("miko-event", json!({"event": "workspace_artifact", "data": art}));
+    }
+    if collapse_drawer.unwrap_or(false) {
+        let _ = set_expanded(app.clone(), state, false);
+        let _ = app.emit("miko-event", json!({"event": "drawer_collapsed", "data": {}}));
+    }
+    if let Some(w) = app.get_webview_window("workspace") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+fn get_workspace_state(state: tauri::State<'_, Arc<AppState>>) -> Value {
+    let artifact = state.latest_workspace_artifact.lock().unwrap().clone();
+    let mut history = state.memory.list_messages("", 40);
+    history.reverse();
+    let cfg = state.cfg.lock().unwrap().clone();
+    json!({
+        "artifact": artifact,
+        "history": history,
+        "theme_mode": cfg.ui.theme_mode,
+        "auto_open_workspace": cfg.ui.auto_open_workspace,
+        "model": cfg.llm.model,
+        "provider": cfg.llm.provider,
+        "tts_enabled": cfg.voice.tts_enabled,
+    })
+}
+
+#[tauri::command]
+fn set_workspace_always_on_top(app: AppHandle, pinned: bool) {
+    if let Some(w) = app.get_webview_window("workspace") {
+        let _ = w.set_always_on_top(pinned);
+    }
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let clean = url.trim();
+    if !(clean.starts_with("https://") || clean.starts_with("http://")) {
+        return Err("Only http:// and https:// URLs are allowed.".to_string());
+    }
+    if clean.contains('"') || clean.contains('\n') || clean.contains('\r') {
+        return Err("Invalid characters in URL.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", clean])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map_err(|e| format!("Failed to open URL: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn export_workspace_report(title: String, markdown: String) -> Result<String, String> {
+    let base = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Documents")
+        .join("MIKO Reports");
+    std::fs::create_dir_all(&base).map_err(|e| format!("Failed to create folder: {}", e))?;
+    let slug: String = title
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug = if slug.is_empty() {
+        "miko-report".to_string()
+    } else {
+        slug.chars().take(54).collect()
+    };
+    let ts = Local::now().format("%Y%m%d-%H%M%S");
+    let file_path = base.join(format!("{}-{}.md", slug, ts));
+    std::fs::write(&file_path, markdown).map_err(|e| format!("Failed to save report: {}", e))?;
+    Ok(file_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn send_report_to_word(title: String, content: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || hands::word_write_draft(&title, &content, None, false, true))
+        .await
+        .map_err(|e| format!("Word export task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -3026,6 +3341,9 @@ pub fn run() {
         last_user_prompt: Mutex::new(String::new()),
         barge_in_prompt: Arc::new(Mutex::new(None)),
         barge_in_stop_only: Arc::new(AtomicBool::new(false)),
+        pill_anchor: Mutex::new(None),
+        drawer_open_up: AtomicBool::new(false),
+        latest_workspace_artifact: Mutex::new(None),
     });
 
     tauri::Builder::default()
@@ -3069,7 +3387,7 @@ pub fn run() {
             }
         })
         .on_window_event(|window, event| {
-            if window.label() == "dashboard" {
+            if window.label() == "dashboard" || window.label() == "workspace" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let _ = window.hide();
                     api.prevent_close();
@@ -3425,6 +3743,12 @@ pub fn run() {
             snap_to_notch,
             move_by,
             open_dashboard,
+            open_workspace,
+            get_workspace_state,
+            set_workspace_always_on_top,
+            open_external_url,
+            export_workspace_report,
+            send_report_to_word,
             get_pending_permission,
             respond_permission,
             set_theme,
@@ -4862,6 +5186,63 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].id, "gemini-3.1-flash-live-preview");
         assert_eq!(list[1].id, "gemini-2.5-flash-native-audio-preview-12-2025");
+    }
+
+    #[test]
+    fn test_contextual_drawer_layout_all_quadrants() {
+        let work = (0.0, 0.0, 1920.0, 1032.0);
+        // 1. Top center (camera notch) -> opens downward, centered
+        let top_c = compute_contextual_drawer_layout((898.0, 6.0), (124.0, 64.0), (460.0, 398.0), work);
+        assert!(!top_c.open_up);
+        assert_eq!(top_c.align, "center");
+        assert!((top_c.y - 6.0).abs() < 1.0);
+        assert!(top_c.x >= 8.0 && top_c.x + top_c.width <= 1912.0);
+
+        // 2. Bottom-right corner -> opens UPWARD, right-aligned, never off-screen
+        let bot_r = compute_contextual_drawer_layout((1780.0, 950.0), (124.0, 64.0), (460.0, 420.0), work);
+        assert!(bot_r.open_up);
+        assert_eq!(bot_r.align, "right");
+        assert!(bot_r.y >= 6.0 && bot_r.y + bot_r.height <= 1026.0);
+        assert!(bot_r.x + bot_r.width <= 1912.0);
+
+        // 3. Bottom-left corner -> opens UPWARD, left-aligned
+        let bot_l = compute_contextual_drawer_layout((16.0, 940.0), (124.0, 64.0), (460.0, 420.0), work);
+        assert!(bot_l.open_up);
+        assert_eq!(bot_l.align, "left");
+        assert!((bot_l.x - 16.0).abs() < 1.0);
+
+        // 4. Top-right corner -> opens downward, right-aligned
+        let top_r = compute_contextual_drawer_layout((1780.0, 12.0), (124.0, 64.0), (460.0, 398.0), work);
+        assert!(!top_r.open_up);
+        assert_eq!(top_r.align, "right");
+        assert!(top_r.x + top_r.width <= 1912.0);
+    }
+
+    #[test]
+    fn test_spoken_summary_strips_tables_and_code_for_long_reports() {
+        assert_eq!(voice::summarize_for_speech("Done."), "Done.");
+        assert_eq!(
+            voice::summarize_for_speech("It is 24 degrees and sunny in Dubai."),
+            "It is 24 degrees and sunny in Dubai."
+        );
+
+        let report = "## Galaxy S26 Ultra vs iPhone 18 Pro\n\nSamsung Galaxy S26 Ultra leads in zoom and display brightness, while iPhone 18 Pro leads in single-core efficiency and video stability. Both models support satellite messaging.\n\n| Feature | S26 Ultra | iPhone 18 Pro |\n|---|---|---|\n| Chip | Snapdragon 8 Elite Gen 2 | A20 Pro |\n\n```json\n{\"winner\": \"depends\"}\n```";
+        let spoken = voice::summarize_for_speech(report);
+        assert!(!spoken.contains('|'), "spoken summary must strip tables: {}", spoken);
+        assert!(!spoken.contains("```"), "spoken summary must strip code blocks: {}", spoken);
+        assert!(spoken.contains("MIKO Workspace"));
+    }
+
+    #[test]
+    fn test_is_rich_report_and_workspace_config_defaults() {
+        let legacy: config::UIConfig = serde_json::from_str(r#"{"theme_mode":"dark"}"#).unwrap();
+        assert!(legacy.auto_open_workspace);
+
+        assert!(!is_rich_report("Done."));
+        assert!(!is_rich_report("Sure, the meeting is at 3 PM."));
+        assert!(is_rich_report("| A | B |\n|---|---|\n| 1 | 2 |"));
+        assert!(is_rich_report("Here is code:\n```rust\nfn main() {}\n```"));
+        assert!(is_rich_report("## Overview\nText\n## Details\nMore text"));
     }
 
     #[test]

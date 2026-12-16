@@ -5,6 +5,13 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-16
+
+### Added
+- **Detachable MIKO Workspace Window (`workspace.html`, `workspace.css`, `workspace.js`, `tauri.conf.json`, `lib.rs`, `config.rs`)**: Adds a dedicated, resizable (`1060×720`) split-pane working window synced live with MIKO's core. Features a formatted left-hand live chat with collapsible **Work Steps** and multiline composer alongside a right-hand editorial **Research & Report Canvas** with **Rendered / Raw** toggle, **Copy Formatted** (rich HTML + plain text), **Copy Markdown**, **Save `.md`** to `Documents\MIKO Reports\`, **Open in Microsoft Word**, **Pin on Top**, **Auto-Open Reports** toggle (`UIConfig.auto_open_workspace`, also synced in Dashboard → Appearance), and clickable source chips opening safely in the system browser (`open_external_url`).
+- **Rich Safe Markdown Presentation & Anti-Slop Formatting (`markdown.js`, `markdown.css`, `lib.rs`, `voice.rs`)**: Eliminates raw plain-text "AI Slop" in both the compact Bento Drawer and MIKO Workspace with a zero-dependency HTML-escaped Markdown renderer supporting headings, bold/italic, nested lists, blockquotes, scrollable side-by-side comparison tables, fenced code blocks with one-click Copy buttons, and clickable source chips. Pairs this with **Structured Presentation & Anti-Slop** prompt rules and `voice::summarize_for_speech` so long reports, tables, and code blocks are spoken as crisp 2-sentence executive summaries aloud while the full formatted report opens on screen.
+- **Quadrant-Aware Smart Contextual Drawer (`lib.rs`, `index.html`, `styles.css`, `app.js`)**: Automatically adapts drawer direction and alignment to where the floating MIKO pill sits on screen — opening **upward** (`flex-direction: column-reverse`) with flipped chevron and top-edge resize handles (`n`, `nw`, `ne`) when docked in the bottom half of the display, aligning left/center/right cleanly within monitor work-area bounds without clipping past screen edges or the taskbar, preserving the exact pill anchor on collapse, and adding a one-click **Pop out MIKO Workspace** button in the drawer header and per-message **Open Report / Copy** actions.
+
 ## [1.6.0] - 2026-12-16
 
 ### Added

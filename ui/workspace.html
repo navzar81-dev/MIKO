@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MIKO Workspace</title>
+  <link rel="stylesheet" href="markdown.css" />
+  <link rel="stylesheet" href="workspace.css" />
+</head>
+<body>
+  <div class="ws-shell">
+    <!-- Top Bar -->
+    <header class="ws-topbar">
+      <div class="ws-brand">
+        <span class="ws-logo-dot" id="ws-status-dot"></span>
+        <strong>MIKO Workspace</strong>
+        <span class="ws-badge" id="ws-model-badge">connecting...</span>
+        <span class="ws-state-pill" id="ws-state-pill">Ready</span>
+      </div>
+      <div class="ws-actions">
+        <label class="ws-toggle" title="Automatically open MIKO Workspace when a long research report, table, or code response arrives">
+          <input id="ws-auto-open" type="checkbox" checked />
+          <span>Auto-Open Reports</span>
+        </label>
+        <button id="btn-ws-pin" type="button" class="ws-btn" title="Pin window on top">Pin</button>
+        <button id="btn-ws-canvas-toggle" type="button" class="ws-btn active" title="Show or hide Report Canvas">Canvas</button>
+        <button id="btn-ws-theme" type="button" class="ws-btn" title="Toggle Dark / Light theme">Theme</button>
+        <button id="btn-ws-clear" type="button" class="ws-btn" title="Clear conversation history">Clear</button>
+        <button id="btn-ws-dashboard" type="button" class="ws-btn" title="Open MIKO Dashboard">Dashboard</button>
+      </div>
+    </header>
+
+    <!-- Main Split Pane -->
+    <main class="ws-main" id="ws-main">
+      <!-- Left Pane: Live Conversation -->
+      <section class="ws-chat-pane">
+        <div class="ws-chat-messages" id="ws-messages"></div>
+
+        <div class="ws-tool-bar hidden" id="ws-tool-bar">
+          <span class="ws-pulse"></span>
+          <span id="ws-tool-text">Working...</span>
+          <button id="btn-ws-stop" type="button" class="ws-btn danger">Stop</button>
+        </div>
+
+        <div class="ws-composer">
+          <button id="btn-ws-mic" type="button" class="ws-icon-btn" title="Toggle Voice Conversation">Mic</button>
+          <textarea id="ws-input" rows="2" placeholder="Ask MIKO to research, compare, analyze, or build... (Enter to send, Shift+Enter for newline)"></textarea>
+          <button id="btn-ws-send" type="button" class="ws-btn primary" title="Send">Send</button>
+        </div>
+      </section>
+
+      <!-- Right Pane: Research & Report Canvas -->
+      <section class="ws-canvas-pane" id="ws-canvas-pane">
+        <div class="ws-canvas-head">
+          <div class="ws-canvas-title-wrap">
+            <h1 class="ws-canvas-title" id="ws-canvas-title">Research &amp; Report Canvas</h1>
+            <div class="ws-canvas-meta" id="ws-canvas-meta">Select any response or ask MIKO to research a topic</div>
+          </div>
+          <div class="ws-canvas-toolbar">
+            <div class="ws-seg" role="group" aria-label="View mode">
+              <button id="btn-view-rendered" type="button" class="ws-seg-btn active">Rendered</button>
+              <button id="btn-view-raw" type="button" class="ws-seg-btn">Raw</button>
+            </div>
+            <button id="btn-copy-rich" type="button" class="ws-btn" title="Copy formatted HTML &amp; plain text">Copy Formatted</button>
+            <button id="btn-copy-md" type="button" class="ws-btn" title="Copy raw Markdown">Copy MD</button>
+            <button id="btn-save-md" type="button" class="ws-btn" title="Save to Documents\MIKO Reports">Save .md</button>
+            <button id="btn-send-word" type="button" class="ws-btn primary" title="Open formatted report in Microsoft Word">Word</button>
+          </div>
+        </div>
+
+        <div class="ws-canvas-body" id="ws-canvas-body">
+          <div class="ws-empty" id="ws-canvas-empty">
+            <div class="ws-empty-title">Your Structured Work Appears Here</div>
+            <p class="ws-empty-sub">Long research answers, side-by-side comparisons, tables, and code guides automatically open in this clean editorial canvas — zero AI slop.</p>
+            <div class="ws-starter-grid">
+              <button type="button" class="ws-starter" data-prompt="Research and compare the latest flagship smartphones in a clean comparison table with pros, cons, and verified sources.">
+                <strong>Compare Flagship Phones</strong>
+                <span>Structured table + TL;DR + clickable sources</span>
+              </button>
+              <button type="button" class="ws-starter" data-prompt="Summarize today's top AI and technology news with key takeaways and source links.">
+                <strong>Daily Tech Briefing</strong>
+                <span>Live web research formatted for fast reading</span>
+              </button>
+              <button type="button" class="ws-starter" data-prompt="Create a 7-day productivity and deep-work plan with a daily schedule table.">
+                <strong>Build a Structured Plan</strong>
+                <span>Export directly to .md or Microsoft Word</span>
+              </button>
+            </div>
+          </div>
+          <article class="ws-canvas-doc hidden" id="ws-canvas-doc"></article>
+          <pre class="ws-canvas-raw hidden" id="ws-canvas-raw"></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="ws-toast hidden" id="ws-toast"></div>
+  <script src="markdown.js"></script>
+  <script src="workspace.js"></script>
+</body>
+</html>

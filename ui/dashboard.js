@@ -1903,6 +1903,8 @@ function renderAppearanceTab() {
 
   const yInp = document.getElementById("app-y-offset");
   if (yInp) yInp.value = currentConfig?.ui?.notch_y_offset ?? 6;
+  const autoWs = document.getElementById("app-auto-open-ws");
+  if (autoWs) autoWs.checked = currentConfig?.ui?.auto_open_workspace !== false;
   applyTheme(currentConfig?.ui?.theme_mode || "dark");
 }
 
@@ -1955,9 +1957,29 @@ document.getElementById("btn-app-snap")?.addEventListener("click", async () => {
   }
 });
 
+document.getElementById("btn-app-open-workspace")?.addEventListener("click", async () => {
+  try {
+    await invoke("open_workspace", { artifact: null, collapseDrawer: false });
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+document.getElementById("app-auto-open-ws")?.addEventListener("change", async (e) => {
+  try {
+    currentConfig = await invoke("get_config");
+    currentConfig.ui = currentConfig.ui || {};
+    currentConfig.ui.auto_open_workspace = Boolean(e.target.checked);
+    await invoke("update_config", { payload: currentConfig });
+    showToast(e.target.checked ? "Workspace will auto-open for rich reports" : "Workspace auto-open disabled");
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
 document.getElementById("btn-app-reset-drawer")?.addEventListener("click", async () => {
   try {
-    await invoke("resize_drawer", { width: 460, height: 398, x: null, save: true });
+    await invoke("resize_drawer", { width: 460, height: 398, x: null, y: null, save: true });
     showToast("Drawer size reset to default (460×398)");
   } catch (err) {
     showToast(String(err), true);

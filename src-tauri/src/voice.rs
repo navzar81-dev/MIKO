@@ -33,6 +33,98 @@ pub fn clean_for_sapi(text: &str) -> String {
         .join(" ")
 }
 
+/// Converts a long structured Markdown report (tables, fenced code, multi-section briefs)
+/// into a crisp 2-3 sentence executive spoken summary while leaving short replies intact.
+pub fn summarize_for_speech(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let has_table = trimmed.contains("|---") || trimmed.contains("| ---");
+    let has_code = trimmed.contains("```");
+    if trimmed.chars().count() <= 380 && !has_table && !has_code {
+        return trimmed.to_string();
+    }
+
+    let mut prose_lines: Vec<String> = Vec::new();
+    let mut in_code = false;
+    for raw_line in trimmed.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code || line.is_empty() || line.starts_with('|') || line.starts_with("---") {
+            continue;
+        }
+        // Skip standalone heading titles so TTS reads the actual summary sentences
+        if line.starts_with('#') {
+            continue;
+        }
+        let cleaned = line
+            .trim_start_matches(['-', '*', '>', '•', ' '])
+            .replace("**", "")
+            .replace("__", "")
+            .replace('`', "");
+        // Strip raw URLs inside markdown links [Label](https://...) -> Label
+        let mut out = String::with_capacity(cleaned.len());
+        let chars: Vec<char> = cleaned.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '[' {
+                if let Some(close_br) = chars[i + 1..].iter().position(|&c| c == ']') {
+                    let close_idx = i + 1 + close_br;
+                    if close_idx + 1 < chars.len() && chars[close_idx + 1] == '(' {
+                        if let Some(close_par) = chars[close_idx + 2..].iter().position(|&c| c == ')') {
+                            let label: String = chars[i + 1..close_idx].iter().collect();
+                            out.push_str(&label);
+                            i = close_idx + 2 + close_par + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            out.push(chars[i]);
+            i += 1;
+        }
+        let s = out.split_whitespace().collect::<Vec<_>>().join(" ");
+        if s.len() >= 18 && !s.starts_with("http://") && !s.starts_with("https://") {
+            prose_lines.push(s);
+        }
+    }
+
+    let joined = prose_lines.join(" ");
+    if joined.is_empty() {
+        return "I've prepared the full report in MIKO Workspace.".to_string();
+    }
+
+    // Take up to 2 sentences (~260 chars max) so voice remains crisp and conversational
+    let mut summary = String::new();
+    let mut sentences = 0usize;
+    for ch in joined.chars() {
+        summary.push(ch);
+        if matches!(ch, '.' | '!' | '?') && summary.len() >= 40 {
+            sentences += 1;
+            if sentences >= 2 || summary.chars().count() >= 220 {
+                break;
+            }
+        }
+        if summary.chars().count() >= 270 {
+            if let Some(sp) = summary.rfind(' ') {
+                summary.truncate(sp);
+            }
+            summary.push('.');
+            break;
+        }
+    }
+    let summary = summary.trim().to_string();
+    if summary.is_empty() {
+        "I've prepared the full report in MIKO Workspace.".to_string()
+    } else {
+        format!("{} Full details are open in MIKO Workspace.", summary)
+    }
+}
+
 pub fn normalize_phrase(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c.to_ascii_lowercase() } else { ' ' })

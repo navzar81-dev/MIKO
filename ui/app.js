@@ -188,14 +188,30 @@ function syncTtsButton() {
 }
 
 function setEyeState(state) {
-  root.className = `state-${state}`;
+  Array.from(root.classList)
+    .filter((c) => c.startsWith("state-"))
+    .forEach((c) => root.classList.remove(c));
+  root.classList.add(`state-${state}`);
+}
+
+function applyDrawerLayout(layout) {
+  if (!layout) return;
+  root.classList.toggle("drawer-up", Boolean(layout.open_up));
+  root.classList.remove("align-left", "align-center", "align-right");
+  const align = layout.align === "left" || layout.align === "right" ? layout.align : "center";
+  root.classList.add(`align-${align}`);
 }
 
 async function setExpanded(next) {
   expanded = next;
   drawer.classList.toggle("hidden", !expanded);
-  await invoke("set_expanded", { expanded });
-  if (expanded) setTimeout(() => promptInput.focus(), 50);
+  const layout = await invoke("set_expanded", { expanded });
+  if (expanded) {
+    applyDrawerLayout(layout);
+    setTimeout(() => promptInput.focus(), 50);
+  } else {
+    root.classList.remove("drawer-up", "align-left", "align-center", "align-right");
+  }
 }
 
 function createSvgIcon(symbolId, cls = "ico ico-xs") {
@@ -208,88 +224,152 @@ function createSvgIcon(symbolId, cls = "ico ico-xs") {
 }
 
 function appendMessage(role, text, meta = {}) {
-  if (role === "assistant" && meta.trackFeedback) {
+  if (window.MikoMarkdown) {
+    window.MikoMarkdown.bindInteractions(messagesEl, invoke);
+  }
+  if (role === "assistant") {
     const wrap = document.createElement("div");
     wrap.className = "msg-wrap";
 
+    if (Array.isArray(meta.steps) && meta.steps.length > 0) {
+      const det = document.createElement("details");
+      det.className = "msg-steps";
+      const sum = document.createElement("summary");
+      sum.textContent = `${meta.steps.length} step${meta.steps.length === 1 ? "" : "s"} completed`;
+      det.appendChild(sum);
+      const ul = document.createElement("ul");
+      for (const st of meta.steps) {
+        const li = document.createElement("li");
+        li.textContent = friendlyActionText(st);
+        ul.appendChild(li);
+      }
+      det.appendChild(ul);
+      wrap.appendChild(det);
+    }
+
     const div = document.createElement("div");
     div.className = "msg assistant";
-    div.textContent = text;
+    if (window.MikoMarkdown) {
+      div.innerHTML = window.MikoMarkdown.render(text);
+    } else {
+      div.textContent = text;
+    }
     wrap.appendChild(div);
 
-    const fbBar = document.createElement("div");
-    fbBar.className = "msg-feedback";
+    if (meta.trackFeedback) {
+      const fbBar = document.createElement("div");
+      fbBar.className = "msg-feedback";
 
-    const upBtn = document.createElement("button");
-    upBtn.type = "button";
-    upBtn.className = "fb-btn";
-    upBtn.title = "Helpful response";
-    upBtn.setAttribute("aria-label", "Helpful response");
-    upBtn.appendChild(createSvgIcon("#i-thumb-up"));
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "fb-btn";
+      upBtn.title = "Helpful response";
+      upBtn.setAttribute("aria-label", "Helpful response");
+      upBtn.appendChild(createSvgIcon("#i-thumb-up"));
 
-    const downBtn = document.createElement("button");
-    downBtn.type = "button";
-    downBtn.className = "fb-btn";
-    downBtn.title = "Not helpful — teach MIKO";
-    downBtn.setAttribute("aria-label", "Not helpful — teach MIKO");
-    downBtn.appendChild(createSvgIcon("#i-thumb-down"));
+      const downBtn = document.createElement("button");
+      downBtn.type = "button";
+      downBtn.className = "fb-btn";
+      downBtn.title = "Not helpful — teach MIKO";
+      downBtn.setAttribute("aria-label", "Not helpful — teach MIKO");
+      downBtn.appendChild(createSvgIcon("#i-thumb-down"));
 
-    const promptForTurn = meta.prompt || lastPromptText || "";
-
-    upBtn.addEventListener("click", async () => {
-      fbBar.classList.add("voted");
-      upBtn.classList.add("voted-up");
-      upBtn.disabled = true;
-      downBtn.disabled = true;
-      await invoke("submit_feedback", {
-        promptText: promptForTurn,
-        replyText: text,
-        helpful: true,
-        correctionNote: null,
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "msg-action-pill";
+      copyBtn.title = "Copy response Markdown";
+      copyBtn.appendChild(createSvgIcon("#i-copy"));
+      const copyLabel = document.createElement("span");
+      copyLabel.textContent = "Copy";
+      copyBtn.appendChild(copyLabel);
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          copyLabel.textContent = "Copied";
+          setTimeout(() => { copyLabel.textContent = "Copy"; }, 1400);
+        } catch (_) {}
       });
-    });
 
-    downBtn.addEventListener("click", () => {
-      fbBar.classList.add("voted");
-      downBtn.classList.add("voted-down");
-      upBtn.disabled = true;
-      downBtn.disabled = true;
+      const isRich = Boolean(meta.rich) || (window.MikoMarkdown && window.MikoMarkdown.isRichReport(text));
+      const wsBtn = document.createElement("button");
+      wsBtn.type = "button";
+      wsBtn.className = isRich ? "msg-action-pill primary-subtle" : "msg-action-pill";
+      wsBtn.title = "Open formatted report in MIKO Workspace";
+      wsBtn.appendChild(createSvgIcon("#i-expand"));
+      const wsLabel = document.createElement("span");
+      wsLabel.textContent = isRich ? "Open Report" : "Workspace";
+      wsBtn.appendChild(wsLabel);
+      const promptForTurn = meta.prompt || lastPromptText || "";
+      wsBtn.addEventListener("click", () => {
+        invoke("open_workspace", {
+          artifact: {
+            title: (promptForTurn || "MIKO Report").slice(0, 72),
+            prompt: promptForTurn,
+            markdown: text,
+            steps: Array.isArray(meta.steps) ? meta.steps : [],
+            created_at: new Date().toISOString(),
+          },
+          collapseDrawer: false,
+        }).catch(() => {});
+      });
 
-      const noteRow = document.createElement("div");
-      noteRow.className = "fb-note-row";
-      const inp = document.createElement("input");
-      inp.type = "text";
-      inp.placeholder = "What should MIKO do instead? (optional)";
-      const saveBtn = document.createElement("button");
-      saveBtn.type = "button";
-      saveBtn.className = "primary";
-      saveBtn.textContent = "Learn";
-
-      const sendCorrection = async () => {
-        const note = inp.value.trim();
-        noteRow.remove();
+      upBtn.addEventListener("click", async () => {
+        fbBar.classList.add("voted");
+        upBtn.classList.add("voted-up");
+        upBtn.disabled = true;
+        downBtn.disabled = true;
         await invoke("submit_feedback", {
           promptText: promptForTurn,
           replyText: text,
-          helpful: false,
-          correctionNote: note || null,
+          helpful: true,
+          correctionNote: null,
         });
-      };
-
-      saveBtn.addEventListener("click", sendCorrection);
-      inp.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") sendCorrection();
       });
 
-      noteRow.appendChild(inp);
-      noteRow.appendChild(saveBtn);
-      wrap.appendChild(noteRow);
-      inp.focus();
-    });
+      downBtn.addEventListener("click", () => {
+        fbBar.classList.add("voted");
+        downBtn.classList.add("voted-down");
+        upBtn.disabled = true;
+        downBtn.disabled = true;
 
-    fbBar.appendChild(upBtn);
-    fbBar.appendChild(downBtn);
-    wrap.appendChild(fbBar);
+        const noteRow = document.createElement("div");
+        noteRow.className = "fb-note-row";
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.placeholder = "What should MIKO do instead? (optional)";
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "primary";
+        saveBtn.textContent = "Learn";
+
+        const sendCorrection = async () => {
+          const note = inp.value.trim();
+          noteRow.remove();
+          await invoke("submit_feedback", {
+            promptText: promptForTurn,
+            replyText: text,
+            helpful: false,
+            correctionNote: note || null,
+          });
+        };
+
+        saveBtn.addEventListener("click", sendCorrection);
+        inp.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") sendCorrection();
+        });
+
+        noteRow.appendChild(inp);
+        noteRow.appendChild(saveBtn);
+        wrap.appendChild(noteRow);
+        inp.focus();
+      });
+
+      fbBar.appendChild(upBtn);
+      fbBar.appendChild(downBtn);
+      fbBar.appendChild(copyBtn);
+      fbBar.appendChild(wsBtn);
+      wrap.appendChild(fbBar);
+    }
     messagesEl.appendChild(wrap);
   } else {
     const div = document.createElement("div");
@@ -394,7 +474,16 @@ listen("miko-event", (e) => {
   } else if (event === "reply") {
     toolStatusEl.classList.add("hidden");
     clearStreamingBubble();
-    appendMessage("assistant", data.text, { trackFeedback: true, prompt: data.prompt || lastPromptText });
+    appendMessage("assistant", data.text, {
+      trackFeedback: true,
+      prompt: data.prompt || lastPromptText,
+      steps: Array.isArray(data.steps) ? data.steps : [],
+      rich: Boolean(data.rich),
+    });
+  } else if (event === "drawer_collapsed") {
+    expanded = false;
+    drawer.classList.add("hidden");
+    root.classList.remove("drawer-up", "align-left", "align-center", "align-right");
   } else if (event === "thinking_toggled" && thinkingBtn) {
     const open = Boolean(data?.open);
     thinkingBtn.classList.toggle("active", open);
@@ -551,6 +640,9 @@ document.getElementById("btn-clear").addEventListener("click", async () => {
   await invoke("clear_history");
 });
 document.getElementById("btn-dashboard").addEventListener("click", () => invoke("open_dashboard"));
+document.getElementById("btn-workspace")?.addEventListener("click", () => {
+  invoke("open_workspace", { artifact: null, collapseDrawer: true }).catch(() => {});
+});
 thinkingBtn?.addEventListener("click", () => invoke("toggle_thinking"));
 notchPill.addEventListener("contextmenu", (e) => {
   e.preventDefault();
@@ -1096,12 +1188,12 @@ document.getElementById("btn-setup-finish").addEventListener("click", async () =
   chatView.classList.remove("hidden");
 });
 
-// Resizable Drawer (bottom edge, left/right edges, bottom-left & bottom-right corners)
+// Resizable Drawer (bottom/top edges, left/right edges, corners)
 document.querySelectorAll(".drawer-resize-handle").forEach((handle) => {
   const dir = handle.dataset.resize || "se";
-  if (dir === "se" || dir === "sw") {
+  if (dir === "se" || dir === "sw" || dir === "ne" || dir === "nw") {
     handle.addEventListener("dblclick", async () => {
-      const res = await invoke("resize_drawer", { width: 460, height: 398, x: null, save: true });
+      const res = await invoke("resize_drawer", { width: 460, height: 398, x: null, y: null, save: true });
       if (currentConfig?.ui && res) {
         currentConfig.ui.drawer_width = Math.round(res.width);
         currentConfig.ui.drawer_height = Math.round(res.height);
@@ -1124,7 +1216,7 @@ document.querySelectorAll(".drawer-resize-handle").forEach((handle) => {
     const minH = 300;
     const maxH = 820;
     let rafPending = false;
-    let lastPayload = { width: bounds.width, height: bounds.height, x: null };
+    let lastPayload = { width: bounds.width, height: bounds.height, x: null, y: null };
 
     const computePayload = (ev) => {
       const dx = ev.screenX - startSX;
@@ -1132,6 +1224,7 @@ document.querySelectorAll(".drawer-resize-handle").forEach((handle) => {
       let w = bounds.width;
       let h = bounds.height;
       let nextX = null;
+      let nextY = null;
 
       if (dir.includes("e")) {
         w = Math.min(maxW, Math.max(minW, bounds.width + dx));
@@ -1143,7 +1236,11 @@ document.querySelectorAll(".drawer-resize-handle").forEach((handle) => {
       if (dir.includes("s")) {
         h = Math.min(maxH, Math.max(minH, bounds.height + dy));
       }
-      return { width: w, height: h, x: nextX };
+      if (dir.includes("n")) {
+        h = Math.min(maxH, Math.max(minH, bounds.height - dy));
+        nextY = bounds.y + (bounds.height - h);
+      }
+      return { width: w, height: h, x: nextX, y: nextY };
     };
 
     const onMove = (ev) => {

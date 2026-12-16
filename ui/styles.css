@@ -94,6 +94,41 @@ html, body {
   height: 100%;
 }
 
+#root.drawer-up {
+  flex-direction: column-reverse;
+}
+
+#root.align-left {
+  align-items: flex-start;
+}
+
+#root.align-left #notch-pill,
+#root.align-left #boot-badge {
+  margin-left: 8px;
+}
+
+#root.align-center {
+  align-items: center;
+}
+
+#root.align-right {
+  align-items: flex-end;
+}
+
+#root.align-right #notch-pill,
+#root.align-right #boot-badge {
+  margin-right: 8px;
+}
+
+#root.drawer-up #drawer {
+  margin-top: 0;
+  margin-bottom: 8px;
+}
+
+#root.drawer-up #btn-collapse svg {
+  transform: rotate(180deg);
+}
+
 /* 3D Glossy Two-Eyes Notch Pill */
 #notch-pill {
   --pill-bg: radial-gradient(circle at 50% 18%, #252b36 0%, #12161e 55%, #090b10 100%);
@@ -567,8 +602,89 @@ html, body {
 }
 
 .drawer-resize-handle.handle-se:hover::after,
-.drawer-resize-handle.handle-sw:hover::after {
+.drawer-resize-handle.handle-sw:hover::after,
+.drawer-resize-handle.handle-ne:hover::after,
+.drawer-resize-handle.handle-nw:hover::after {
   opacity: 0.85;
+}
+
+.drawer-resize-handle.handle-n {
+  left: 16px;
+  right: 16px;
+  top: 0;
+  height: 7px;
+  cursor: ns-resize;
+  display: none;
+}
+
+.drawer-resize-handle.handle-nw {
+  left: 0;
+  top: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  display: none;
+}
+
+.drawer-resize-handle.handle-ne {
+  right: 0;
+  top: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nesw-resize;
+  display: none;
+}
+
+.drawer-resize-handle.handle-nw::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  width: 8px;
+  height: 8px;
+  opacity: 0.35;
+  pointer-events: none;
+  background: linear-gradient(
+    135deg,
+    transparent 0 2px,
+    var(--text-muted) 2px 3px,
+    transparent 3px 5.5px,
+    var(--text-muted) 5.5px 6.5px,
+    transparent 6.5px
+  );
+  transition: opacity 0.16s ease;
+}
+
+.drawer-resize-handle.handle-ne::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  width: 8px;
+  height: 8px;
+  opacity: 0.35;
+  pointer-events: none;
+  background: linear-gradient(
+    -135deg,
+    transparent 0 2px,
+    var(--text-muted) 2px 3px,
+    transparent 3px 5.5px,
+    var(--text-muted) 5.5px 6.5px,
+    transparent 6.5px
+  );
+  transition: opacity 0.16s ease;
+}
+
+#root.drawer-up .handle-s,
+#root.drawer-up .handle-sw,
+#root.drawer-up .handle-se {
+  display: none;
+}
+
+#root.drawer-up .handle-n,
+#root.drawer-up .handle-nw,
+#root.drawer-up .handle-ne {
+  display: block;
 }
 
 .hidden {
@@ -767,7 +883,65 @@ button.danger {
 .msg.assistant {
   align-self: flex-start;
   padding: 3px 6px;
-  max-width: 93%;
+  max-width: 96%;
+  white-space: normal;
+}
+
+.msg.assistant.streaming {
+  white-space: pre-wrap;
+}
+
+.msg-steps {
+  margin: 0 0 4px 6px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-soft);
+  font-size: 11px;
+  color: var(--text-muted);
+  max-width: 95%;
+}
+
+.msg-steps summary {
+  cursor: pointer;
+  font-weight: 600;
+  user-select: none;
+}
+
+.msg-steps ul {
+  margin: 5px 0 2px 16px;
+  padding: 0;
+}
+
+.msg-steps li {
+  margin: 2px 0;
+}
+
+.msg-action-pill {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.msg-action-pill:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-soft);
+  color: var(--text-primary);
+}
+
+.msg-action-pill.primary-subtle {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
 
 .msg.assistant.streaming::after {
