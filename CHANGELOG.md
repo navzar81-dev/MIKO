@@ -5,6 +5,11 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-16
+
+### Added
+- **Gemini Live Real-Time Native Audio Voice Mode (`gemini_live.rs`, `config.rs`, `voice.rs`, `lib.rs`, `dashboard.html`, `dashboard.js`, `index.html`, `app.js`)**: Adds native Rust bidirectional WebSocket (`BidiGenerateContent` via `tungstenite` + `rustls` + `webpki-roots`, IPv4-first connect) streaming 16 kHz mono PCM from MIKO's persistent WASAPI mic ring and playing gapless 24 kHz mono PCM via `rodio::SamplesBuffer`. Features dynamic Live model discovery (`list_gemini_live_models`, defaulting to `gemini-3.1-flash-live-preview`), 8 selectable expressive voices (`Aoede`, `Kore`, `Puck`, `Charon`, `Fenrir`, `Leda`, `Orus`, `Zephyr`), optional separate Live Gemini API key (so non-Gemini Brain users can still use Gemini Live Voice), live input/output transcriptions synced to drawer & SQLite memory, full MIKO tool calling (`toolCall` / `toolResponse` enforced by Dashboard Permissions & Audit Log), instant server-side barge-in playback flush (`interrupted`), Laptop Speaker Echo Guard (using RMS + local Silero VAD), 25-second idle auto-disconnect (`$0` idle audio tokens), a **Test Live Connection** button in Dashboard, and seamless fallback to Standard Voice if offline.
+
 ## [1.5.2] - 2026-12-16
 
 ### Added

@@ -724,6 +724,10 @@ document.getElementById("btn-settings").addEventListener("click", async () => {
   }
   const weSel = document.getElementById("cfg-wake-engine");
   if (weSel) weSel.value = currentConfig.voice.wake_engine || "hybrid";
+  const vmSel = document.getElementById("cfg-voice-mode");
+  if (vmSel) vmSel.value = currentConfig.voice.voice_mode || "standard";
+  const lvSel = document.getElementById("cfg-live-voice");
+  if (lvSel) lvSel.value = currentConfig.voice.gemini_live_voice || "Aoede";
   document.getElementById("cfg-tts").checked = Boolean(currentConfig.voice.tts_enabled);
   document.getElementById("cfg-wake-enabled").checked = Boolean(currentConfig.voice.wake_enabled);
   const bargeEl = document.getElementById("cfg-barge-in");
@@ -839,6 +843,8 @@ document.getElementById("btn-save-settings").addEventListener("click", async () 
   currentConfig.voice.tts_voice = document.getElementById("cfg-tts-voice").value || "en-US-JennyNeural";
   currentConfig.voice.tts_rate = Number(document.getElementById("cfg-tts-rate")?.value ?? 8);
   currentConfig.voice.wake_engine = document.getElementById("cfg-wake-engine")?.value || "hybrid";
+  currentConfig.voice.voice_mode = document.getElementById("cfg-voice-mode")?.value || "standard";
+  currentConfig.voice.gemini_live_voice = document.getElementById("cfg-live-voice")?.value || "Aoede";
   currentConfig.voice.tts_enabled = document.getElementById("cfg-tts").checked;
   currentConfig.voice.wake_enabled = document.getElementById("cfg-wake-enabled").checked;
   currentConfig.voice.voice_barge_in = document.getElementById("cfg-barge-in")?.checked ?? true;

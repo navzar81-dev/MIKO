@@ -1009,6 +1009,48 @@ impl VoiceEngine {
         self.stop_flag.store(true, Ordering::SeqCst);
     }
 
+    /// Clears any buffered 16kHz PCM audio in the persistent mic ring before starting a live stream.
+    pub fn clear_mic_pcm(&self) {
+        if let Ok(mut ring) = self.mic_pcm.lock() {
+            ring.clear();
+        }
+    }
+
+    /// Non-blocking drain of up to `max_samples` 16kHz mono PCM samples from the persistent mic ring.
+    pub fn drain_mic_pcm(&self, max_samples: usize) -> Vec<i16> {
+        if max_samples == 0 {
+            return Vec::new();
+        }
+        if let Ok(mut ring) = self.mic_pcm.lock() {
+            if ring.is_empty() {
+                return Vec::new();
+            }
+            let take_n = ring.len().min(max_samples);
+            ring.drain(0..take_n).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Runs local Silero VAD (if loaded) over 512-sample frames in `pcm` and returns the peak speech probability.
+    pub fn eval_vad_speech_prob(&self, pcm: &[i16]) -> Option<f32> {
+        if pcm.len() < 512 {
+            return None;
+        }
+        let Ok(mut guard) = self.vad.lock() else {
+            return None;
+        };
+        let vad = guard.as_mut()?;
+        let mut max_p = 0.0f32;
+        for chunk in pcm.chunks_exact(512) {
+            let p = vad.speech_prob(chunk);
+            if p > max_p {
+                max_p = p;
+            }
+        }
+        Some(max_p)
+    }
+
     pub fn speak_blocking(&self, text: &str, cfg: &VoiceConfig) {
         if !cfg.tts_enabled {
             return;

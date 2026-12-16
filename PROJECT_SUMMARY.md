@@ -1,19 +1,19 @@
 # MIKO Project Summary & Architecture Guide
 
-**Version:** `1.5.2` (Pure Rust + Tauri v2 Edition)  
+**Version:** `1.6.0` (Pure Rust + Tauri v2 Edition)  
 **Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
 **Website Companion Directory:** `C:\Users\User\Software Projects\miko-assistant\website`  
-**Status:** `v1.5.2` production-built (`3.67 MiB` / `3,850,742` bytes signed NSIS installer), tested (`61 passed; 0 failed`), tagged (`v1.5.2`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
+**Status:** `v1.6.0` production-built (`3.71 MiB` / `3,890,937` bytes signed NSIS installer), tested (`65 passed; 0 failed`), tagged (`v1.6.0`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
 
 ---
 
 ## 1. Project Overview & Live Links
 
-**MIKO** is an ultra-lightweight (`3.67 MiB` / `3,850,742` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
+**MIKO** is an ultra-lightweight (`3.71 MiB` / `3,890,937` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
 
-- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.5.2`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
+- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.6.0`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
 - **Live Website & Auto-Updater (Cloudflare Pages):** https://miko-assistant.pages.dev (`https://miko-assistant.pages.dev/updates/latest.json`)
-  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `23725f13-28a2-4b13-9b47-239d7a6ceaf2`)
+  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `a3d52526-a194-4bee-8bf5-74f1738d8256`)
   - **Cloudflare Account ID:** `16ce5291fa2973025e9e59f160030258` (`navzar81@gmail.com`)
 - **License:** Apache License, Version 2.0 (`LICENSE`)
 - **Legal & EULA:** `TERMS.md`, `website/terms.html`, and bundled NSIS `EULA.txt` (`bundle.licenseFile: "../EULA.txt"`)
@@ -23,8 +23,9 @@
 ## 2. Repository & Directory Layout
 
 ### A. Primary Desktop App (`miko-rust/`)
-- **`src-tauri/src/` (13 Rust Backend Modules)**
+- **`src-tauri/src/` (15 Rust Backend Modules)**
   - `main.rs` — Application entrypoint
+  - `gemini_live.rs` — Native Rust Gemini Live `BidiGenerateContent` real-time bidirectional 16kHz/24kHz audio WebSocket engine (`tungstenite` + `rustls` + `webpki-roots`), dynamic Live model discovery, 8 voices, native MIKO tool calling + Permissions Gate, laptop speaker echo guard, and 25s idle auto-disconnect
   - `lib.rs` — Tauri v2 setup, tray icon, global shortcuts (`Ctrl+Space` drawer, `Ctrl+Shift+T` thinking panel), drop-safe `TaskRunningGuard`, isolated voice stop-watcher, IPC commands, resizable drawer persistence (`get_window_bounds`, `resize_drawer`), and `sync_thinking_position`
   - `config.rs` — Persistent configuration (`%USERPROFILE%\.miko-rust\config.json`) with `#[serde(default)]` upgrade safety (`LLMConfig` defaulting to `gemini-3.5-flash-lite`, `VoiceConfig`, `UIConfig` with `drawer_width`/`drawer_height` + `clamp_drawer_size`, `PermissionsConfig`, `GuardrailsConfig`, `LearningConfig`, `SearchConfig`, `McpServerConfig`)
   - `llm.rs` — Multi-provider SSE LLM client (`Gemini`, `OpenAI`, `Anthropic`, `OpenRouter`, `Ollama`, `Custom`), live API-key `list_provider_models` + ranked Gemini ordering, 503/429 exponential backoff retries (`1.2s` / `2.5s`), fail-fast `format_provider_error`, `merge_consecutive_turns`, bounded Gemini streaming & thinking budgets, `sanitize_gemini_schema`, parallel read-only tool execution (`tokio::task::JoinSet`), and `LoopBreaker`
@@ -50,9 +51,9 @@
 
 ### B. Companion Website (`miko-assistant/website/`)
 - `index.html`, `styles.css`, `app.js`, `terms.html`
-- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.5.2`)
+- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.6.0`)
 - `assets/` — Theme-synced `1080×1080` H.264 looping launch videos & posters (Dark & Light)
-- `downloads/MIKO_1.5.2_x64-setup.exe` (`3.67 MiB` / `3,850,742` bytes; prior `1.0.0`–`1.5.1` installers archived in `downloads/`)
+- `downloads/MIKO_1.6.0_x64-setup.exe` (`3.71 MiB` / `3,890,937` bytes; prior `1.0.0`–`1.5.2` installers archived in `downloads/`)
 
 ### C. Runtime User Data & Local Install (Outside Repo)
 - **User Data (`%USERPROFILE%\.miko-rust\`):** `config.json`, `miko_memory.db`, `custom_skills/`, `voice_debug.log`, `last_click_debug.jpg`

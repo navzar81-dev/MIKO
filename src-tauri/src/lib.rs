@@ -1,4 +1,5 @@
 mod config;
+mod gemini_live;
 mod guardrails;
 mod hands;
 mod learning;
@@ -1903,6 +1904,62 @@ async fn list_tts_voices(language: Option<String>) -> Vec<voice::VoiceOption> {
 }
 
 #[tauri::command]
+async fn list_gemini_live_models(
+    state: tauri::State<'_, Arc<AppState>>,
+    api_key: Option<String>,
+) -> Result<Value, String> {
+    let eff_key = {
+        let k = api_key.unwrap_or_default().trim().to_string();
+        if !k.is_empty() {
+            k
+        } else {
+            let c = state.cfg.lock().unwrap();
+            gemini_live::resolve_live_api_key(&c.voice, &c.llm).unwrap_or_default()
+        }
+    };
+    Ok(match gemini_live::list_gemini_live_models(&eff_key).await {
+        Ok(models) => json!({"ok": true, "models": models, "error": Value::Null}),
+        Err(err) => json!({
+            "ok": false,
+            "models": gemini_live::curated_live_models(),
+            "error": err
+        }),
+    })
+}
+
+#[tauri::command]
+async fn test_gemini_live_connection(
+    state: tauri::State<'_, Arc<AppState>>,
+    api_key: Option<String>,
+    model: Option<String>,
+    voice_name: Option<String>,
+) -> Result<Value, String> {
+    let (eff_key, eff_model, eff_voice) = {
+        let c = state.cfg.lock().unwrap();
+        let k = api_key
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let resolved_k = if !k.is_empty() {
+            k
+        } else {
+            gemini_live::resolve_live_api_key(&c.voice, &c.llm).unwrap_or_default()
+        };
+        let m = model
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| c.voice.gemini_live_model.clone());
+        let v = voice_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| c.voice.gemini_live_voice.clone());
+        (resolved_k, m, v)
+    };
+    Ok(match gemini_live::test_live_connection(&eff_key, &eff_model, &eff_voice).await {
+        Ok(elapsed_ms) => json!({"ok": true, "elapsed_ms": elapsed_ms, "error": Value::Null}),
+        Err(err) => json!({"ok": false, "elapsed_ms": Value::Null, "error": err}),
+    })
+}
+
+#[tauri::command]
 fn get_local_voice_status() -> vad_wake::LocalVoiceStatus {
     vad_wake::get_local_voice_status()
 }
@@ -2048,6 +2105,160 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
     let _ = app.emit("miko-event", json!({"event": "conversation_mode", "data": {"active": true}}));
 
     tauri::async_runtime::spawn(async move {
+        // Gemini Live Real-Time Native Audio Voice Mode
+        let (cfg_voice_init, cfg_llm_init, cfg_perms_init, cfg_search_init) = {
+            let c = state.cfg.lock().unwrap();
+            (
+                c.voice.clone(),
+                c.llm.clone(),
+                c.permissions.clone(),
+                c.search.clone(),
+            )
+        };
+        if cfg_voice_init.voice_mode.trim().eq_ignore_ascii_case("gemini_live") {
+            let mut rem_for_live = initial_remainder.clone();
+            // Still honor zero-LLM instant desktop actions if spoken right after wake phrase
+            if !rem_for_live.trim().is_empty() && match_fast_desktop_action(&rem_for_live).is_some() {
+                let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": rem_for_live}}));
+                run_prompt_cancellable(app.clone(), state.clone(), rem_for_live.clone(), true).await;
+                rem_for_live.clear();
+            }
+
+            if let Some(live_key) = gemini_live::resolve_live_api_key(&cfg_voice_init, &cfg_llm_init) {
+                state.abort_actions.store(false, Ordering::SeqCst);
+                hands::reset_ai_control_session();
+                let (sys_base, dyn_ctx, _, _) = build_prompt_layers(&state, &rem_for_live, false);
+                let live_sys = format!(
+                    "{}\n\n{}\n\n[Gemini Live Voice Mode]\nYou are speaking directly to the user in real-time voice. Keep spoken replies natural, warm, and concise (1-3 short sentences unless asked for detail). Use your tools whenever the user asks for desktop actions, web research, or memory recall.",
+                    sys_base, dyn_ctx
+                );
+                let mut schemas = tools::tool_schemas();
+                schemas.extend(state.mcp.tool_schemas().await);
+                let schemas = tools::filter_schemas_by_policy(schemas, &cfg_perms_init);
+
+                let app_perm = app.clone();
+                let st_perm = state.clone();
+                let ask_cb: tools::PermissionAskFn = Arc::new(move |tool_name, tool_args| {
+                    let a = app_perm.clone();
+                    let st = st_perm.clone();
+                    Box::pin(async move { request_user_permission(a, st, tool_name, tool_args).await })
+                });
+
+                let mem_c = state.memory.clone();
+                let skills_c = state.skills.clone();
+                let mcp_c = state.mcp.clone();
+                let ab_c = state.abort_actions.clone();
+                let psp_c = state.active_ps_pid.clone();
+                let sess_c = state.session.clone();
+                let llm_c = cfg_llm_init.clone();
+                let perms_c = cfg_perms_init.clone();
+                let search_c = cfg_search_init.clone();
+                let exec_cb: llm::ToolExec = Arc::new(move |name, args| {
+                    let m = mem_c.clone();
+                    let s = skills_c.clone();
+                    let mc = mcp_c.clone();
+                    let ab = ab_c.clone();
+                    let psp = psp_c.clone();
+                    let l = llm_c.clone();
+                    let p = perms_c.clone();
+                    let sc = search_c.clone();
+                    let ask = ask_cb.clone();
+                    let sess = sess_c.clone();
+                    Box::pin(async move {
+                        tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, Some(ask), Some(sess)).await
+                    })
+                });
+
+                let app_ui = app.clone();
+                let st_ui = state.clone();
+                let on_ui: Arc<dyn Fn(gemini_live::LiveUiEvent) + Send + Sync> = Arc::new(move |ev| {
+                    match ev {
+                        gemini_live::LiveUiEvent::State(s) => {
+                            let _ = app_ui.emit("miko-event", json!({"event": "state", "data": {"state": s}}));
+                        }
+                        gemini_live::LiveUiEvent::UserTranscript(txt) => {
+                            st_ui.memory.add_message("user", &txt);
+                            if let Ok(mut h) = st_ui.history.lock() {
+                                h.push(("user".to_string(), txt.clone()));
+                            }
+                            let _ = app_ui.emit("miko-event", json!({"event": "user_transcript", "data": {"text": txt}}));
+                        }
+                        gemini_live::LiveUiEvent::ReplyChunk(chunk) => {
+                            let _ = app_ui.emit("miko-event", json!({"event": "reply_chunk", "data": {"text": chunk}}));
+                        }
+                        gemini_live::LiveUiEvent::ReplyFinal { user_prompt, reply } => {
+                            st_ui.memory.add_message("assistant", &reply);
+                            if let Ok(mut h) = st_ui.history.lock() {
+                                h.push(("assistant".to_string(), reply.clone()));
+                                if h.len() > 16 {
+                                    let drain_len = h.len() - 16;
+                                    h.drain(0..drain_len);
+                                }
+                            }
+                            let _ = app_ui.emit("miko-event", json!({"event": "reply", "data": {"text": reply, "prompt": user_prompt}}));
+                        }
+                        gemini_live::LiveUiEvent::ToolCall { name, args } => {
+                            let label = tools::describe_tool_action(&name, &args).title;
+                            push_thinking_entry(&app_ui, &st_ui, "tool", &format!("Live Tool: {}", label), &name);
+                            let _ = app_ui.emit("miko-event", json!({"event": "tool_call", "data": {"name": name, "args": args}}));
+                        }
+                        gemini_live::LiveUiEvent::Info { title, body } => {
+                            push_thinking_entry(&app_ui, &st_ui, "info", &title, &body);
+                        }
+                    }
+                });
+
+                let live_params = gemini_live::LiveSessionParams {
+                    api_key: live_key,
+                    model: cfg_voice_init.gemini_live_model.clone(),
+                    voice_name: cfg_voice_init.gemini_live_voice.clone(),
+                    echo_guard: cfg_voice_init.gemini_live_echo_guard,
+                    mic_threshold: cfg_voice_init.mic_energy_threshold,
+                    system_instruction: live_sys,
+                    tool_schemas: schemas,
+                    initial_text: rem_for_live.clone(),
+                    voice: state.voice.clone(),
+                    abort_actions: state.abort_actions.clone(),
+                    rt_handle: tokio::runtime::Handle::current(),
+                    exec_tool: exec_cb,
+                    on_ui_event: on_ui,
+                };
+
+                let live_res = tokio::task::spawn_blocking(move || {
+                    gemini_live::run_live_session_blocking(live_params)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Live session task error: {}", e)));
+
+                match live_res {
+                    Ok(()) => {
+                        state.voice.in_conversation.store(false, Ordering::SeqCst);
+                        state.conv_running.store(false, Ordering::SeqCst);
+                        let _ = app.emit("miko-event", json!({"event": "conversation_mode", "data": {"active": false}}));
+                        let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+                        return;
+                    }
+                    Err(err) => {
+                        push_thinking_entry(
+                            &app,
+                            &state,
+                            "guardrail",
+                            "Gemini Live Fallback",
+                            &format!("{} — falling back to Standard Voice mode.", err),
+                        );
+                    }
+                }
+            } else {
+                push_thinking_entry(
+                    &app,
+                    &state,
+                    "guardrail",
+                    "Gemini Live Key Missing",
+                    "No Gemini API key configured for Live Voice; using Standard Voice mode.",
+                );
+            }
+        }
+
         if !initial_remainder.trim().is_empty() {
             let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": initial_remainder}}));
             run_prompt_cancellable(app.clone(), state.clone(), initial_remainder, true).await;
@@ -3201,6 +3412,8 @@ pub fn run() {
             calibrate_mic,
             test_voice,
             list_tts_voices,
+            list_gemini_live_models,
+            test_gemini_live_connection,
             get_local_voice_status,
             download_local_voice_models,
             enroll_local_wake_sample,
@@ -4505,6 +4718,150 @@ mod tests {
         let snap_r = match_fast_desktop_action("snap right").unwrap();
         assert_eq!(snap_r.tool, "manage_window");
         assert_eq!(snap_r.args["action"], "snap_right");
+    }
+
+    #[test]
+    fn test_voice_config_gemini_live_defaults_and_legacy_compat() {
+        let legacy: config::VoiceConfig =
+            serde_json::from_str(r#"{"language":"en-US","tts_enabled":true}"#)
+                .expect("legacy VoiceConfig parse failed");
+        assert_eq!(legacy.voice_mode, "standard");
+        assert_eq!(legacy.gemini_live_model, "gemini-3.1-flash-live-preview");
+        assert_eq!(legacy.gemini_live_voice, "Aoede");
+        assert!(legacy.gemini_live_echo_guard);
+        assert!(legacy.gemini_live_api_key.is_empty());
+
+        let mut llm_cfg = config::LLMConfig::default();
+        llm_cfg.provider = "gemini".to_string();
+        llm_cfg.api_key = "AIza-main-key".to_string();
+        assert_eq!(
+            gemini_live::resolve_live_api_key(&legacy, &llm_cfg).as_deref(),
+            Some("AIza-main-key")
+        );
+
+        let mut override_voice = legacy.clone();
+        override_voice.gemini_live_api_key = "AIza-live-override".to_string();
+        llm_cfg.provider = "openai".to_string();
+        assert_eq!(
+            gemini_live::resolve_live_api_key(&override_voice, &llm_cfg).as_deref(),
+            Some("AIza-live-override")
+        );
+    }
+
+    #[test]
+    fn test_gemini_live_setup_and_realtime_payloads() {
+        let tool = json!({
+            "name": "search_web",
+            "description": "Search the web",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"]
+            }
+        });
+        let setup = gemini_live::build_live_setup_json(
+            "gemini-3.1-flash-live-preview",
+            "Kore",
+            "You are MIKO.",
+            &[tool],
+        );
+        assert_eq!(setup["setup"]["model"], "models/gemini-3.1-flash-live-preview");
+        assert_eq!(setup["setup"]["generationConfig"]["responseModalities"], json!(["AUDIO"]));
+        assert_eq!(
+            setup["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
+            "Kore"
+        );
+        assert!(setup["setup"].get("inputAudioTranscription").is_some());
+        assert!(setup["setup"].get("outputAudioTranscription").is_some());
+        assert_eq!(setup["setup"]["tools"][0]["functionDeclarations"][0]["name"], "search_web");
+
+        let audio_msg: Value =
+            serde_json::from_str(&gemini_live::build_realtime_audio_json(&[0, 1000, -1000]))
+                .unwrap();
+        assert_eq!(
+            audio_msg["realtimeInput"]["audio"]["mimeType"],
+            "audio/pcm;rate=16000"
+        );
+        assert!(audio_msg["realtimeInput"].get("media").is_none());
+
+        let text_msg: Value =
+            serde_json::from_str(&gemini_live::build_realtime_text_json("Hello MIKO")).unwrap();
+        assert_eq!(text_msg["realtimeInput"]["text"], "Hello MIKO");
+
+        let resp_msg: Value = serde_json::from_str(&gemini_live::build_tool_response_json(&[(
+            "call-1".to_string(),
+            "search_web".to_string(),
+            "Result OK".to_string(),
+        )]))
+        .unwrap();
+        assert_eq!(resp_msg["toolResponse"]["functionResponses"][0]["id"], "call-1");
+        assert_eq!(
+            resp_msg["toolResponse"]["functionResponses"][0]["response"]["result"],
+            "Result OK"
+        );
+    }
+
+    #[test]
+    fn test_gemini_live_server_event_parsing_multi_part_audio_transcript_tool_interrupt() {
+        let pcm_bytes = gemini_live::i16_to_pcm16_le_bytes(&[120, -340, 512]);
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &pcm_bytes);
+        let raw = json!({
+            "serverContent": {
+                "interrupted": true,
+                "turnComplete": true,
+                "inputTranscription": {"text": "Hey MIKO"},
+                "outputTranscription": {"text": "Hello!"},
+                "modelTurn": {
+                    "parts": [
+                        {"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": b64}}
+                    ]
+                }
+            },
+            "toolCall": {
+                "functionCalls": [
+                    {"id": "fc-9", "name": "list_displays", "args": {}}
+                ]
+            }
+        })
+        .to_string();
+
+        let ev = gemini_live::parse_live_server_event(&raw);
+        assert!(ev.interrupted);
+        assert!(ev.turn_complete);
+        assert_eq!(ev.input_transcript.as_deref(), Some("Hey MIKO"));
+        assert_eq!(ev.output_transcript.as_deref(), Some("Hello!"));
+        assert_eq!(ev.audio_chunks_24k.len(), 1);
+        assert_eq!(ev.audio_chunks_24k[0], vec![120, -340, 512]);
+        assert_eq!(ev.tool_calls.len(), 1);
+        assert_eq!(ev.tool_calls[0].id, "fc-9");
+        assert_eq!(ev.tool_calls[0].name, "list_displays");
+    }
+
+    #[test]
+    fn test_gemini_live_model_discovery_parser_and_ranking() {
+        let raw = json!({
+            "models": [
+                {
+                    "name": "models/gemini-2.5-flash",
+                    "displayName": "Gemini 2.5 Flash",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                    "displayName": "Gemini 2.5 Native Audio",
+                    "supportedGenerationMethods": ["bidiGenerateContent"]
+                },
+                {
+                    "name": "models/gemini-3.1-flash-live-preview",
+                    "displayName": "Gemini 3.1 Flash Live Preview",
+                    "supportedGenerationMethods": ["bidiGenerateContent"]
+                }
+            ]
+        });
+        let list = gemini_live::parse_gemini_live_models(&raw);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "gemini-3.1-flash-live-preview");
+        assert_eq!(list[1].id, "gemini-2.5-flash-native-audio-preview-12-2025");
     }
 
     #[test]

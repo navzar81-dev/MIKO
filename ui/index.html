@@ -263,6 +263,26 @@
               <option value="cloud">Cloud STT Only</option>
             </select>
           </label>
+          <label>
+            Voice Mode
+            <select id="cfg-voice-mode">
+              <option value="standard">Standard (Any LLM + Edge TTS)</option>
+              <option value="gemini_live">Gemini Live (Real-Time Audio)</option>
+            </select>
+          </label>
+          <label>
+            Live Voice
+            <select id="cfg-live-voice">
+              <option value="Aoede">Aoede (Warm)</option>
+              <option value="Kore">Kore (Clear)</option>
+              <option value="Puck">Puck (Upbeat)</option>
+              <option value="Charon">Charon (Deep)</option>
+              <option value="Fenrir">Fenrir (Bold)</option>
+              <option value="Leda">Leda (Bright)</option>
+              <option value="Orus">Orus (Calm)</option>
+              <option value="Zephyr">Zephyr (Crisp)</option>
+            </select>
+          </label>
           <label class="checkbox-row">
             <input id="cfg-tts" type="checkbox" checked />
             Speak Replies (TTS)

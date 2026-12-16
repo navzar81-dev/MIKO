@@ -43,6 +43,11 @@ pub struct VoiceConfig {
     pub local_vad_enabled: bool,      // Silero VAD ONNX gating
     pub local_wake_model: String,     // "enrolled_miko" | "hey_jarvis" | "hey_mycroft" | "alexa" | "hey_rhasspy"
     pub local_wake_sensitivity: f32,  // 0.25..=0.90
+    pub voice_mode: String,           // "standard" | "gemini_live"
+    pub gemini_live_model: String,    // e.g. "gemini-3.1-flash-live-preview"
+    pub gemini_live_voice: String,    // "Aoede" | "Kore" | "Puck" | "Charon" | "Fenrir" | "Leda" | "Orus" | "Zephyr"
+    pub gemini_live_api_key: String,  // optional override; falls back to llm.api_key when provider == gemini
+    pub gemini_live_echo_guard: bool, // true = laptop speakers echo guard, false = headphones full-duplex
 }
 
 impl Default for VoiceConfig {
@@ -65,6 +70,11 @@ impl Default for VoiceConfig {
             local_vad_enabled: true,
             local_wake_model: "enrolled_miko".to_string(),
             local_wake_sensitivity: 0.55,
+            voice_mode: "standard".to_string(),
+            gemini_live_model: "gemini-3.1-flash-live-preview".to_string(),
+            gemini_live_voice: "Aoede".to_string(),
+            gemini_live_api_key: String::new(),
+            gemini_live_echo_guard: true,
         }
     }
 }

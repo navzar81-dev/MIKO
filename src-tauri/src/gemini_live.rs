@@ -1,0 +1,896 @@
+use crate::config::{LLMConfig, VoiceConfig};
+use crate::llm::{sanitize_gemini_schema, ModelOption, ToolExec};
+use crate::voice::VoiceEngine;
+use base64::Engine;
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::io::ErrorKind;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
+
+pub const LIVE_WS_HOST: &str = "generativelanguage.googleapis.com";
+pub const LIVE_WS_PATH: &str =
+    "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+
+pub const LIVE_VOICES: &[(&str, &str)] = &[
+    ("Aoede", "Aoede · Warm & Breezy"),
+    ("Kore", "Kore · Firm & Clear"),
+    ("Puck", "Puck · Upbeat & Lively"),
+    ("Charon", "Charon · Deep & Informative"),
+    ("Fenrir", "Fenrir · Expressive & Bold"),
+    ("Leda", "Leda · Youthful & Bright"),
+    ("Orus", "Orus · Calm & Grounded"),
+    ("Zephyr", "Zephyr · Crisp & Airy"),
+];
+
+pub fn resolve_live_api_key(voice_cfg: &VoiceConfig, llm_cfg: &LLMConfig) -> Option<String> {
+    let explicit = voice_cfg.gemini_live_api_key.trim();
+    if !explicit.is_empty() {
+        return Some(explicit.to_string());
+    }
+    if llm_cfg.provider.trim().eq_ignore_ascii_case("gemini") && !llm_cfg.api_key.trim().is_empty()
+    {
+        return Some(llm_cfg.api_key.trim().to_string());
+    }
+    if let Ok(env_key) = std::env::var("GEMINI_API_KEY") {
+        let k = env_key.trim().to_string();
+        if !k.is_empty() {
+            return Some(k);
+        }
+    }
+    None
+}
+
+pub fn curated_live_models() -> Vec<ModelOption> {
+    vec![
+        ModelOption {
+            id: "gemini-3.1-flash-live-preview".to_string(),
+            label: "gemini-3.1-flash-live-preview (Recommended)".to_string(),
+        },
+        ModelOption {
+            id: "gemini-2.5-flash-native-audio-preview-12-2025".to_string(),
+            label: "gemini-2.5-flash-native-audio-preview-12-2025".to_string(),
+        },
+        ModelOption {
+            id: "gemini-live-2.5-flash-native-audio".to_string(),
+            label: "gemini-live-2.5-flash-native-audio".to_string(),
+        },
+    ]
+}
+
+fn live_model_rank(id: &str) -> i32 {
+    let low = id.to_ascii_lowercase();
+    if low == "gemini-3.1-flash-live-preview" {
+        0
+    } else if low.contains("gemini-4") && low.contains("live") && !low.contains("translate") {
+        1
+    } else if low.contains("gemini-3") && low.contains("live") && !low.contains("translate") {
+        2
+    } else if low.contains("native-audio") && !low.contains("translate") {
+        3
+    } else if low.contains("live") && !low.contains("translate") {
+        4
+    } else {
+        8
+    }
+}
+
+pub fn parse_gemini_live_models(raw_json: &Value) -> Vec<ModelOption> {
+    let Some(arr) = raw_json["models"].as_array() else {
+        return Vec::new();
+    };
+    let mut out: Vec<ModelOption> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for m in arr {
+        let Some(full_name) = m["name"].as_str() else {
+            continue;
+        };
+        let methods = m["supportedGenerationMethods"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let supports_bidi = methods.iter().any(|v| {
+            v.as_str()
+                .map(|s| s.eq_ignore_ascii_case("bidiGenerateContent"))
+                .unwrap_or(false)
+        });
+        if !supports_bidi {
+            continue;
+        }
+        let id = full_name.strip_prefix("models/").unwrap_or(full_name).trim();
+        if id.is_empty() || !seen.insert(id.to_string()) {
+            continue;
+        }
+        let low = id.to_ascii_lowercase();
+        let display = m["displayName"].as_str().unwrap_or("").trim();
+        let label = if low == "gemini-3.1-flash-live-preview" {
+            format!("{} (Recommended)", id)
+        } else if !display.is_empty() && !display.eq_ignore_ascii_case(id) {
+            format!("{} — {}", id, display)
+        } else {
+            id.to_string()
+        };
+        out.push(ModelOption {
+            id: id.to_string(),
+            label,
+        });
+    }
+    out.sort_by(|a, b| {
+        live_model_rank(&a.id)
+            .cmp(&live_model_rank(&b.id))
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    out
+}
+
+pub async fn list_gemini_live_models(api_key: &str) -> Result<Vec<ModelOption>, String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Ok(curated_live_models());
+    }
+    let client = Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| Client::new());
+    let url = format!(
+        "https://{}/v1beta/models?pageSize=200&key={}",
+        LIVE_WS_HOST, key
+    );
+    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("Gemini HTTP {}: {}", code, body.chars().take(180).collect::<String>()));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let parsed = parse_gemini_live_models(&val);
+    if parsed.is_empty() {
+        Ok(curated_live_models())
+    } else {
+        Ok(parsed)
+    }
+}
+
+pub fn i16_to_pcm16_le_bytes(samples: &[i16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+pub fn pcm16_le_bytes_to_i16(bytes: &[u8]) -> Vec<i16> {
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.chunks_exact(2) {
+        out.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    out
+}
+
+pub fn build_live_setup_json(
+    model: &str,
+    voice_name: &str,
+    system_instruction: &str,
+    tool_schemas: &[Value],
+) -> Value {
+    let clean_model = model.trim();
+    let full_model = if clean_model.is_empty() {
+        "models/gemini-3.1-flash-live-preview".to_string()
+    } else if clean_model.starts_with("models/") {
+        clean_model.to_string()
+    } else {
+        format!("models/{}", clean_model)
+    };
+    let voice = if voice_name.trim().is_empty() {
+        "Aoede"
+    } else {
+        voice_name.trim()
+    };
+
+    let mut setup = serde_json::Map::new();
+    setup.insert("model".to_string(), json!(full_model));
+    setup.insert(
+        "generationConfig".to_string(),
+        json!({
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": voice
+                    }
+                }
+            }
+        }),
+    );
+    if !system_instruction.trim().is_empty() {
+        setup.insert(
+            "systemInstruction".to_string(),
+            json!({
+                "parts": [{ "text": system_instruction }]
+            }),
+        );
+    }
+    if !tool_schemas.is_empty() {
+        let decls: Vec<Value> = tool_schemas
+            .iter()
+            .filter_map(|s| {
+                let name = s["name"].as_str()?;
+                let desc = s["description"].as_str().unwrap_or("");
+                let params = sanitize_gemini_schema(&s["parameters"]);
+                Some(json!({
+                    "name": name,
+                    "description": desc,
+                    "parameters": params
+                }))
+            })
+            .collect();
+        if !decls.is_empty() {
+            setup.insert("tools".to_string(), json!([{ "functionDeclarations": decls }]));
+        }
+    }
+    setup.insert("inputAudioTranscription".to_string(), json!({}));
+    setup.insert("outputAudioTranscription".to_string(), json!({}));
+
+    json!({ "setup": Value::Object(setup) })
+}
+
+pub fn build_realtime_audio_json(pcm_16k: &[i16]) -> String {
+    let raw = i16_to_pcm16_le_bytes(pcm_16k);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
+    json!({
+        "realtimeInput": {
+            "audio": {
+                "data": b64,
+                "mimeType": "audio/pcm;rate=16000"
+            }
+        }
+    })
+    .to_string()
+}
+
+pub fn build_realtime_text_json(text: &str) -> String {
+    json!({
+        "realtimeInput": {
+            "text": text
+        }
+    })
+    .to_string()
+}
+
+pub fn build_realtime_audio_end_json() -> String {
+    json!({
+        "realtimeInput": {
+            "audioStreamEnd": true
+        }
+    })
+    .to_string()
+}
+
+pub fn build_tool_response_json(responses: &[(String, String, String)]) -> String {
+    let arr: Vec<Value> = responses
+        .iter()
+        .map(|(id, name, result)| {
+            json!({
+                "id": id,
+                "name": name,
+                "response": { "result": result }
+            })
+        })
+        .collect();
+    json!({
+        "toolResponse": {
+            "functionResponses": arr
+        }
+    })
+    .to_string()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveToolCall {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct LiveServerEvent {
+    pub setup_complete: bool,
+    pub audio_chunks_24k: Vec<Vec<i16>>,
+    pub input_transcript: Option<String>,
+    pub output_transcript: Option<String>,
+    pub interrupted: bool,
+    pub turn_complete: bool,
+    pub tool_calls: Vec<LiveToolCall>,
+    pub go_away: bool,
+}
+
+/// Parses a Gemini Live BidiGenerateContent server JSON frame, processing ALL content parts simultaneously.
+pub fn parse_live_server_event(raw: &str) -> LiveServerEvent {
+    let mut ev = LiveServerEvent::default();
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return ev;
+    };
+
+    if val.get("setupComplete").is_some() {
+        ev.setup_complete = true;
+    }
+    if val.get("goAway").is_some() {
+        ev.go_away = true;
+    }
+
+    if let Some(sc) = val.get("serverContent") {
+        if sc["interrupted"].as_bool().unwrap_or(false) {
+            ev.interrupted = true;
+        }
+        if sc["turnComplete"].as_bool().unwrap_or(false) {
+            ev.turn_complete = true;
+        }
+        if let Some(it) = sc.pointer("/inputTranscription/text").and_then(|v| v.as_str()) {
+            if !it.is_empty() {
+                ev.input_transcript = Some(it.to_string());
+            }
+        }
+        if let Some(ot) = sc.pointer("/outputTranscription/text").and_then(|v| v.as_str()) {
+            if !ot.is_empty() {
+                ev.output_transcript = Some(ot.to_string());
+            }
+        }
+        if let Some(parts) = sc.pointer("/modelTurn/parts").and_then(|v| v.as_array()) {
+            for part in parts {
+                if let Some(inline) = part.get("inlineData") {
+                    if let Some(b64) = inline["data"].as_str() {
+                        let mime = inline["mimeType"].as_str().unwrap_or("audio/pcm");
+                        if mime.to_ascii_lowercase().starts_with("audio/pcm") || mime.is_empty() {
+                            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                                let samples = pcm16_le_bytes_to_i16(&bytes);
+                                if !samples.is_empty() {
+                                    ev.audio_chunks_24k.push(samples);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(fcs) = val.pointer("/toolCall/functionCalls").and_then(|v| v.as_array()) {
+        for fc in fcs {
+            let name = fc["name"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let id = fc["id"].as_str().unwrap_or("").to_string();
+            let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+            ev.tool_calls.push(LiveToolCall { id, name, args });
+        }
+    }
+
+    ev
+}
+
+fn connect_tcp_ipv4_first(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
+    let mut addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for {}: {}", host, e))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("No IP addresses resolved for {}", host));
+    }
+    addrs.sort_by_key(|a| if a.is_ipv4() { 0 } else { 1 });
+
+    let mut last_err = String::new();
+    for addr in addrs.into_iter().take(4) {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(stream) => {
+                let _ = stream.set_nodelay(true);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                return Ok(stream);
+            }
+            Err(e) => {
+                last_err = format!("{} ({})", e, addr);
+            }
+        }
+    }
+    Err(format!("TCP connect failed: {}", last_err))
+}
+
+fn set_ws_nonblocking(ws: &WebSocket<MaybeTlsStream<TcpStream>>, nonblocking: bool) {
+    match ws.get_ref() {
+        MaybeTlsStream::Rustls(s) => {
+            let _ = s.sock.set_nonblocking(nonblocking);
+        }
+        MaybeTlsStream::Plain(s) => {
+            let _ = s.set_nonblocking(nonblocking);
+        }
+        _ => {}
+    }
+}
+
+fn build_rustls_connector() -> tungstenite::Connector {
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    tungstenite::Connector::Rustls(Arc::new(cfg))
+}
+
+fn connect_live_ws(api_key: &str) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    let tcp = connect_tcp_ipv4_first(LIVE_WS_HOST, 443, Duration::from_secs(6))?;
+    let uri = format!("wss://{}{}?key={}", LIVE_WS_HOST, LIVE_WS_PATH, api_key.trim());
+    let (ws, _resp) =
+        tungstenite::client_tls_with_config(uri, tcp, None, Some(build_rustls_connector()))
+            .map_err(|e| format!("Gemini Live WebSocket handshake failed: {}", e))?;
+    set_ws_nonblocking(&ws, true);
+    Ok(ws)
+}
+
+fn ws_send_text_nonblocking(
+    ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    text: String,
+) -> Result<(), String> {
+    match ws.send(Message::Text(text.into())) {
+        Ok(()) => Ok(()),
+        Err(tungstenite::Error::Io(e))
+            if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+        {
+            // Flush retry briefly
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(250) {
+                match ws.flush() {
+                    Ok(()) => return Ok(()),
+                    Err(tungstenite::Error::Io(e2))
+                        if matches!(e2.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e2) => return Err(format!("WebSocket flush failed: {}", e2)),
+                }
+            }
+            Ok(())
+        }
+        Err(e) => Err(format!("WebSocket send failed: {}", e)),
+    }
+}
+
+fn wait_for_setup_complete(
+    ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    timeout: Duration,
+) -> Result<(), String> {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        match ws.read() {
+            Ok(Message::Text(txt)) => {
+                let ev = parse_live_server_event(txt.as_str());
+                if ev.setup_complete {
+                    return Ok(());
+                }
+            }
+            Ok(Message::Binary(bin)) => {
+                if let Ok(txt) = std::str::from_utf8(&bin) {
+                    let ev = parse_live_server_event(txt);
+                    if ev.setup_complete {
+                        return Ok(());
+                    }
+                }
+            }
+            Ok(Message::Ping(p)) => {
+                let _ = ws.send(Message::Pong(p));
+            }
+            Ok(Message::Close(cf)) => {
+                let reason = cf
+                    .map(|c| format!("code={} reason={}", c.code, c.reason))
+                    .unwrap_or_else(|| "closed".to_string());
+                return Err(format!("Gemini Live closed during setup ({})", reason));
+            }
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(e) => return Err(format!("Gemini Live setup read error: {}", e)),
+        }
+    }
+    Err("Timed out waiting for Gemini Live setupComplete (8s).".to_string())
+}
+
+pub async fn test_live_connection(
+    api_key: &str,
+    model: &str,
+    voice_name: &str,
+) -> Result<u64, String> {
+    let key = api_key.trim().to_string();
+    if key.is_empty() {
+        return Err("Enter a Gemini API key first.".to_string());
+    }
+    let mdl = model.trim().to_string();
+    let voice = voice_name.trim().to_string();
+    tokio::task::spawn_blocking(move || {
+        let t0 = Instant::now();
+        let mut ws = connect_live_ws(&key)?;
+        let setup = build_live_setup_json(
+            &mdl,
+            &voice,
+            "You are MIKO, a concise desktop voice companion.",
+            &[],
+        );
+        ws_send_text_nonblocking(&mut ws, setup.to_string())?;
+        wait_for_setup_complete(&mut ws, Duration::from_secs(8))?;
+        let _ = ws.close(None);
+        Ok(t0.elapsed().as_millis() as u64)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {}", e))?
+}
+
+fn pcm_rms(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
+    (sum / samples.len() as f64).sqrt() as f32
+}
+
+pub enum LiveUiEvent {
+    State(String),
+    UserTranscript(String),
+    ReplyChunk(String),
+    ReplyFinal { user_prompt: String, reply: String },
+    ToolCall { name: String, args: Value },
+    Info { title: String, body: String },
+}
+
+pub struct LiveSessionParams {
+    pub api_key: String,
+    pub model: String,
+    pub voice_name: String,
+    pub echo_guard: bool,
+    pub mic_threshold: i32,
+    pub system_instruction: String,
+    pub tool_schemas: Vec<Value>,
+    pub initial_text: String,
+    pub voice: Arc<VoiceEngine>,
+    pub abort_actions: Arc<AtomicBool>,
+    pub rt_handle: tokio::runtime::Handle,
+    pub exec_tool: ToolExec,
+    pub on_ui_event: Arc<dyn Fn(LiveUiEvent) + Send + Sync>,
+}
+
+/// Runs a full-duplex Gemini Live voice session on a dedicated blocking thread until stopped or 25s idle.
+pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<(), String> {
+    let mut ws = connect_live_ws(&params.api_key)?;
+    let setup = build_live_setup_json(
+        &params.model,
+        &params.voice_name,
+        &params.system_instruction,
+        &params.tool_schemas,
+    );
+    ws_send_text_nonblocking(&mut ws, setup.to_string())?;
+    wait_for_setup_complete(&mut ws, Duration::from_secs(8))?;
+
+    let (_out_stream, out_handle) = rodio::OutputStream::try_default()
+        .map_err(|e| format!("Audio output device unavailable: {}", e))?;
+    let sink = rodio::Sink::try_new(&out_handle)
+        .map_err(|e| format!("Audio sink creation failed: {}", e))?;
+
+    params.voice.clear_mic_pcm();
+    params.voice.is_speaking.store(false, Ordering::SeqCst);
+    (params.on_ui_event)(LiveUiEvent::Info {
+        title: "Gemini Live Connected".to_string(),
+        body: format!(
+            "Model: {} · Voice: {} · Echo Guard: {}",
+            params.model,
+            params.voice_name,
+            if params.echo_guard { "Laptop Speakers" } else { "Headphones" }
+        ),
+    });
+    (params.on_ui_event)(LiveUiEvent::State("listening".to_string()));
+
+    if !params.initial_text.trim().is_empty() {
+        let txt = params.initial_text.trim().to_string();
+        let _ = ws_send_text_nonblocking(&mut ws, build_realtime_text_json(&txt));
+    }
+
+    let (tool_tx, tool_rx) = mpsc::channel::<Vec<(String, String, String)>>();
+    let mut pending_mic: Vec<i16> = Vec::with_capacity(3200);
+    let mut cur_user_transcript = String::new();
+    let mut last_user_prompt = params.initial_text.trim().to_string();
+    let mut cur_ai_transcript = String::new();
+    let mut was_speaking = false;
+    let mut tool_in_flight = false;
+    let mut last_activity = Instant::now();
+    let idle_limit = Duration::from_secs(25);
+    let thresh = params.mic_threshold.clamp(60, 1200) as f32;
+
+    while params.voice.in_conversation.load(Ordering::SeqCst)
+        && !params.abort_actions.load(Ordering::SeqCst)
+    {
+        let mut did_work = false;
+
+        // 1. Check audio playback state
+        let is_speaking_now = !sink.empty();
+        if is_speaking_now != was_speaking {
+            was_speaking = is_speaking_now;
+            params.voice.is_speaking.store(is_speaking_now, Ordering::SeqCst);
+            if is_speaking_now {
+                (params.on_ui_event)(LiveUiEvent::State("speaking".to_string()));
+            } else if !tool_in_flight {
+                (params.on_ui_event)(LiveUiEvent::State("listening".to_string()));
+            }
+        }
+        if is_speaking_now {
+            last_activity = Instant::now();
+        }
+
+        // 2. Drain completed async tool responses and send back to Gemini Live
+        while let Ok(tool_resps) = tool_rx.try_recv() {
+            did_work = true;
+            tool_in_flight = false;
+            last_activity = Instant::now();
+            if let Err(e) = ws_send_text_nonblocking(&mut ws, build_tool_response_json(&tool_resps)) {
+                (params.on_ui_event)(LiveUiEvent::Info {
+                    title: "Gemini Live Tool Send Error".to_string(),
+                    body: e,
+                });
+                break;
+            }
+        }
+
+        // 3. Stream 16kHz mic PCM chunks (80ms = 1280 samples per frame)
+        let freshly_drained = params.voice.drain_mic_pcm(3200);
+        if !freshly_drained.is_empty() {
+            pending_mic.extend_from_slice(&freshly_drained);
+        }
+        while pending_mic.len() >= 1280 {
+            let chunk: Vec<i16> = pending_mic.drain(0..1280).collect();
+            let rms = pcm_rms(&chunk);
+            let should_send = if params.echo_guard && is_speaking_now {
+                // Laptop speaker echo guard: only forward loud close-mic speech (barge-in) while MIKO speaks
+                let loud_enough = rms >= (thresh * 2.5).max(480.0);
+                if loud_enough {
+                    params
+                        .voice
+                        .eval_vad_speech_prob(&chunk)
+                        .map(|p| p >= 0.70)
+                        .unwrap_or(true)
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+
+            if should_send {
+                did_work = true;
+                if rms >= (thresh * 1.25).max(150.0) {
+                    last_activity = Instant::now();
+                }
+                if let Err(e) = ws_send_text_nonblocking(&mut ws, build_realtime_audio_json(&chunk))
+                {
+                    (params.on_ui_event)(LiveUiEvent::Info {
+                        title: "Gemini Live Disconnected".to_string(),
+                        body: e,
+                    });
+                    params.voice.in_conversation.store(false, Ordering::SeqCst);
+                    break;
+                }
+            }
+        }
+
+        // 4. Drain all incoming server events (non-blocking)
+        let mut closed = false;
+        loop {
+            match ws.read() {
+                Ok(Message::Text(txt)) => {
+                    did_work = true;
+                    let ev = parse_live_server_event(txt.as_str());
+                    handle_server_event(
+                        ev,
+                        &sink,
+                        &params,
+                        &tool_tx,
+                        &mut cur_user_transcript,
+                        &mut last_user_prompt,
+                        &mut cur_ai_transcript,
+                        &mut tool_in_flight,
+                        &mut last_activity,
+                        &mut closed,
+                    );
+                    if closed {
+                        break;
+                    }
+                }
+                Ok(Message::Binary(bin)) => {
+                    did_work = true;
+                    if let Ok(txt) = std::str::from_utf8(&bin) {
+                        let ev = parse_live_server_event(txt);
+                        handle_server_event(
+                            ev,
+                            &sink,
+                            &params,
+                            &tool_tx,
+                            &mut cur_user_transcript,
+                            &mut last_user_prompt,
+                            &mut cur_ai_transcript,
+                            &mut tool_in_flight,
+                            &mut last_activity,
+                            &mut closed,
+                        );
+                        if closed {
+                            break;
+                        }
+                    }
+                }
+                Ok(Message::Ping(p)) => {
+                    did_work = true;
+                    let _ = ws.send(Message::Pong(p));
+                }
+                Ok(Message::Close(_)) => {
+                    closed = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    break;
+                }
+                Err(e) => {
+                    (params.on_ui_event)(LiveUiEvent::Info {
+                        title: "Gemini Live Ended".to_string(),
+                        body: format!("{}", e),
+                    });
+                    closed = true;
+                    break;
+                }
+            }
+        }
+        if closed {
+            break;
+        }
+
+        // 5. Idle auto-disconnect after 25s of silence ($0 idle audio token cost)
+        if !is_speaking_now && !tool_in_flight && last_activity.elapsed() >= idle_limit {
+            let _ = ws_send_text_nonblocking(&mut ws, build_realtime_audio_end_json());
+            (params.on_ui_event)(LiveUiEvent::Info {
+                title: "Gemini Live Idle".to_string(),
+                body: "Closed live audio stream after 25s of silence (say Hey MIKO to resume).".to_string(),
+            });
+            break;
+        }
+
+        if !did_work {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    // Flush any remaining AI transcript cleanly on exit
+    let final_ai = cur_ai_transcript.trim().to_string();
+    if !final_ai.is_empty() {
+        (params.on_ui_event)(LiveUiEvent::ReplyFinal {
+            user_prompt: last_user_prompt,
+            reply: final_ai,
+        });
+    }
+
+    sink.stop();
+    params.voice.is_speaking.store(false, Ordering::SeqCst);
+    let _ = ws.close(None);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_server_event(
+    ev: LiveServerEvent,
+    sink: &rodio::Sink,
+    params: &LiveSessionParams,
+    tool_tx: &mpsc::Sender<Vec<(String, String, String)>>,
+    cur_user_transcript: &mut String,
+    last_user_prompt: &mut String,
+    cur_ai_transcript: &mut String,
+    tool_in_flight: &mut bool,
+    last_activity: &mut Instant,
+    closed: &mut bool,
+) {
+    if ev.go_away {
+        *closed = true;
+        return;
+    }
+
+    if ev.interrupted {
+        sink.clear();
+        sink.play();
+        cur_ai_transcript.clear();
+        params.voice.is_speaking.store(false, Ordering::SeqCst);
+        (params.on_ui_event)(LiveUiEvent::State("listening".to_string()));
+        *last_activity = Instant::now();
+    }
+
+    if let Some(in_txt) = ev.input_transcript {
+        cur_user_transcript.push_str(&in_txt);
+        *last_activity = Instant::now();
+    }
+
+    if !ev.audio_chunks_24k.is_empty() {
+        // Flush pending user transcript as soon as Gemini begins answering
+        let u = cur_user_transcript.trim().to_string();
+        if !u.is_empty() {
+            *last_user_prompt = u.clone();
+            cur_user_transcript.clear();
+            (params.on_ui_event)(LiveUiEvent::UserTranscript(u));
+        }
+        for samples in ev.audio_chunks_24k {
+            sink.append(rodio::buffer::SamplesBuffer::new(1, 24_000, samples));
+        }
+        params.voice.is_speaking.store(true, Ordering::SeqCst);
+        (params.on_ui_event)(LiveUiEvent::State("speaking".to_string()));
+        *last_activity = Instant::now();
+    }
+
+    if let Some(out_txt) = ev.output_transcript {
+        let u = cur_user_transcript.trim().to_string();
+        if !u.is_empty() {
+            *last_user_prompt = u.clone();
+            cur_user_transcript.clear();
+            (params.on_ui_event)(LiveUiEvent::UserTranscript(u));
+        }
+        cur_ai_transcript.push_str(&out_txt);
+        (params.on_ui_event)(LiveUiEvent::ReplyChunk(cur_ai_transcript.clone()));
+        *last_activity = Instant::now();
+    }
+
+    if !ev.tool_calls.is_empty() {
+        let u = cur_user_transcript.trim().to_string();
+        if !u.is_empty() {
+            *last_user_prompt = u.clone();
+            cur_user_transcript.clear();
+            (params.on_ui_event)(LiveUiEvent::UserTranscript(u));
+        }
+        *tool_in_flight = true;
+        *last_activity = Instant::now();
+        (params.on_ui_event)(LiveUiEvent::State("acting".to_string()));
+
+        let calls = ev.tool_calls;
+        let exec = params.exec_tool.clone();
+        let ui_cb = params.on_ui_event.clone();
+        let tx = tool_tx.clone();
+        params.rt_handle.spawn(async move {
+            let mut results = Vec::with_capacity(calls.len());
+            for call in calls {
+                (ui_cb)(LiveUiEvent::ToolCall {
+                    name: call.name.clone(),
+                    args: call.args.clone(),
+                });
+                let out = (exec)(call.name.clone(), call.args.clone()).await;
+                results.push((call.id, call.name, out));
+            }
+            let _ = tx.send(results);
+        });
+    }
+
+    if ev.turn_complete {
+        let u = cur_user_transcript.trim().to_string();
+        if !u.is_empty() {
+            *last_user_prompt = u.clone();
+            cur_user_transcript.clear();
+            (params.on_ui_event)(LiveUiEvent::UserTranscript(u));
+        }
+        let reply = cur_ai_transcript.trim().to_string();
+        cur_ai_transcript.clear();
+        if !reply.is_empty() {
+            (params.on_ui_event)(LiveUiEvent::ReplyFinal {
+                user_prompt: last_user_prompt.clone(),
+                reply,
+            });
+        }
+        *last_activity = Instant::now();
+    }
+}

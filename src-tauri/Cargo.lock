@@ -2562,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "miko-rust"
-version = "1.5.2"
+version = "1.6.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -2585,6 +2585,8 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "tts",
+ "tungstenite",
+ "webpki-roots",
  "windows-sys 0.59.0",
  "xcap",
 ]

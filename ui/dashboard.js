@@ -1149,9 +1149,65 @@ async function loadSettingsTab() {
   const sensVal = Number(currentConfig.voice.local_wake_sensitivity ?? 0.55);
   document.getElementById("d-wake-sensitivity").value = sensVal.toFixed(2);
   document.getElementById("d-wake-sens-val").textContent = sensVal.toFixed(2);
+  const vmEl = document.getElementById("d-voice-mode");
+  if (vmEl) vmEl.value = currentConfig.voice.voice_mode || "standard";
+  const lvEl = document.getElementById("d-live-voice");
+  if (lvEl) lvEl.value = currentConfig.voice.gemini_live_voice || "Aoede";
+  const lkEl = document.getElementById("d-live-apikey");
+  if (lkEl) lkEl.value = currentConfig.voice.gemini_live_api_key || "";
+  const legEl = document.getElementById("d-live-echo-guard");
+  if (legEl) legEl.checked = currentConfig.voice.gemini_live_echo_guard !== false;
+  const lmInp = document.getElementById("d-live-model");
+  const curLiveModel = currentConfig.voice.gemini_live_model || "gemini-3.1-flash-live-preview";
+  if (lmInp) lmInp.value = curLiveModel;
+  syncDashLiveModelSelect([], curLiveModel);
   populateDashVoiceSelect(lang, currentConfig.voice.tts_voice || "en-US-JennyNeural");
   refreshDashLocalVoiceStatus();
   refreshDashModels(false);
+  refreshDashLiveModels(false);
+}
+
+function syncDashLiveModelSelect(models, currentVal) {
+  const sel = document.getElementById("d-live-model-select");
+  const inp = document.getElementById("d-live-model");
+  if (!sel || !inp) return;
+  const cur = (currentVal ?? inp.value ?? "gemini-3.1-flash-live-preview").trim();
+  const list = Array.isArray(models) && models.length
+    ? models
+    : [
+        { id: "gemini-3.1-flash-live-preview", label: "gemini-3.1-flash-live-preview (Recommended)" },
+        { id: "gemini-2.5-flash-native-audio-preview-12-2025", label: "gemini-2.5-flash-native-audio-preview-12-2025" },
+        { id: "gemini-live-2.5-flash-native-audio", label: "gemini-live-2.5-flash-native-audio" },
+      ];
+  const opts = list.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`);
+  if (cur && !list.some((m) => m.id === cur)) {
+    opts.unshift(`<option value="${escapeHtml(cur)}">${escapeHtml(cur)}</option>`);
+  }
+  opts.push(`<option value="__custom__">Custom Live model ID...</option>`);
+  sel.innerHTML = opts.join("");
+  sel.value = cur || list[0].id;
+  inp.value = sel.value;
+  inp.classList.add("hidden");
+}
+
+async function refreshDashLiveModels(showFeedback = false) {
+  const btn = document.getElementById("btn-dash-fetch-live-models");
+  const cur = document.getElementById("d-live-model")?.value.trim() || "gemini-3.1-flash-live-preview";
+  const apiKey = document.getElementById("d-live-apikey")?.value.trim() || "";
+  if (btn) { btn.disabled = true; btn.textContent = "..."; }
+  try {
+    const res = await invoke("list_gemini_live_models", { apiKey: apiKey || null });
+    if (Array.isArray(res?.models) && res.models.length) {
+      syncDashLiveModelSelect(res.models, cur);
+      if (showFeedback) showToast(`Loaded ${res.models.length} Gemini Live model(s)`);
+    } else if (showFeedback && res?.error) {
+      showToast(res.error, true);
+    }
+  } catch (err) {
+    if (showFeedback) showToast(String(err), true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "↻"; }
+  }
 }
 
 async function populateDashVoiceSelect(language, preferredVoice) {
@@ -1358,6 +1414,52 @@ document.getElementById("d-test-voice").addEventListener("click", () => {
   });
 });
 
+document.getElementById("d-live-model-select")?.addEventListener("change", (e) => {
+  const inp = document.getElementById("d-live-model");
+  if (!inp) return;
+  if (e.target.value === "__custom__") {
+    inp.classList.remove("hidden");
+    inp.focus();
+  } else {
+    inp.value = e.target.value;
+    inp.classList.add("hidden");
+  }
+});
+
+document.getElementById("btn-dash-fetch-live-models")?.addEventListener("click", () => {
+  refreshDashLiveModels(true);
+});
+
+document.getElementById("btn-dash-test-live")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-dash-test-live");
+  const st = document.getElementById("d-live-test-status");
+  if (!btn || !st) return;
+  btn.disabled = true;
+  st.textContent = "Connecting WebSocket...";
+  try {
+    const apiKey = document.getElementById("d-live-apikey")?.value.trim() || "";
+    const model = document.getElementById("d-live-model")?.value.trim() || "gemini-3.1-flash-live-preview";
+    const voiceName = document.getElementById("d-live-voice")?.value || "Aoede";
+    const res = await invoke("test_gemini_live_connection", {
+      apiKey: apiKey || null,
+      model,
+      voiceName,
+    });
+    if (res?.ok) {
+      st.textContent = `Connected (${res.elapsed_ms} ms)`;
+      showToast(`Gemini Live connected in ${res.elapsed_ms} ms`);
+    } else {
+      st.textContent = res?.error || "Connection failed";
+      showToast(res?.error || "Gemini Live connection failed", true);
+    }
+  } catch (err) {
+    st.textContent = String(err);
+    showToast(String(err), true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 document.getElementById("btn-dash-save-cfg").addEventListener("click", async () => {
   if (!currentConfig) return;
   currentConfig.llm.provider = document.getElementById("d-provider").value;
@@ -1381,6 +1483,11 @@ document.getElementById("btn-dash-save-cfg").addEventListener("click", async () 
   currentConfig.voice.wake_engine = document.getElementById("d-wake-engine").value || "hybrid";
   currentConfig.voice.local_wake_model = document.getElementById("d-local-wake-model").value || "enrolled_miko";
   currentConfig.voice.local_wake_sensitivity = Number(document.getElementById("d-wake-sensitivity").value) || 0.55;
+  currentConfig.voice.voice_mode = document.getElementById("d-voice-mode")?.value || "standard";
+  currentConfig.voice.gemini_live_model = document.getElementById("d-live-model")?.value.trim() || "gemini-3.1-flash-live-preview";
+  currentConfig.voice.gemini_live_voice = document.getElementById("d-live-voice")?.value || "Aoede";
+  currentConfig.voice.gemini_live_api_key = document.getElementById("d-live-apikey")?.value.trim() || "";
+  currentConfig.voice.gemini_live_echo_guard = document.getElementById("d-live-echo-guard")?.checked ?? true;
   await invoke("update_config", { payload: currentConfig });
   document.getElementById("d-save-status").textContent = "Settings saved.";
   showToast("Settings saved");
