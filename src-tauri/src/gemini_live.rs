@@ -579,6 +579,163 @@ pub async fn test_live_connection(
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
+pub const ECHO_TAIL_HOLD_MS: u64 = 750;
+pub const MODEL_TURN_STALE_MS: u64 = 4000;
+pub const AUDIO_PREBUFFER_SAMPLES: usize = 2880; // ~120ms @ 24kHz
+pub const AUDIO_PREBUFFER_MAX_WAIT_MS: u64 = 140;
+
+/// Half-duplex acoustic echo gate for laptop speakers.
+/// Blocks mic PCM forwarding while Gemini is mid-turn (even across transient network jitter),
+/// while `rodio::Sink` is playing, and for a 750ms acoustic echo-tail hold afterward,
+/// then signals a one-shot mic ring flush before reopening the mic.
+#[derive(Debug, Clone)]
+pub struct EchoGate {
+    echo_guard: bool,
+    model_turn_active: bool,
+    last_model_activity: Option<Instant>,
+    hold_until: Option<Instant>,
+    needs_mic_flush: bool,
+}
+
+impl EchoGate {
+    pub fn new(echo_guard: bool) -> Self {
+        Self {
+            echo_guard,
+            model_turn_active: false,
+            last_model_activity: None,
+            hold_until: None,
+            needs_mic_flush: false,
+        }
+    }
+
+    pub fn is_model_turn_active(&self) -> bool {
+        self.model_turn_active
+    }
+
+    pub fn on_model_output(&mut self, now: Instant) {
+        self.model_turn_active = true;
+        self.last_model_activity = Some(now);
+        if self.echo_guard {
+            self.hold_until = Some(now + Duration::from_millis(ECHO_TAIL_HOLD_MS));
+            self.needs_mic_flush = true;
+        }
+    }
+
+    pub fn on_model_turn_end(&mut self, now: Instant) {
+        self.model_turn_active = false;
+        if self.echo_guard {
+            self.hold_until = Some(now + Duration::from_millis(ECHO_TAIL_HOLD_MS));
+            self.needs_mic_flush = true;
+        }
+    }
+
+    pub fn on_user_abort(&mut self, now: Instant) {
+        self.model_turn_active = false;
+        if self.echo_guard {
+            self.hold_until = Some(now + Duration::from_millis(350));
+            self.needs_mic_flush = true;
+        }
+    }
+
+    /// Returns `(mic_blocked, should_flush_mic)`.
+    pub fn poll_mic_gate(&mut self, sink_playing: bool, now: Instant) -> (bool, bool) {
+        if !self.echo_guard {
+            return (false, false);
+        }
+        if self.model_turn_active && !sink_playing {
+            if self
+                .last_model_activity
+                .map(|t| now.saturating_duration_since(t) >= Duration::from_millis(MODEL_TURN_STALE_MS))
+                .unwrap_or(false)
+            {
+                self.model_turn_active = false;
+            }
+        }
+        if self.model_turn_active || sink_playing {
+            self.hold_until = Some(now + Duration::from_millis(ECHO_TAIL_HOLD_MS));
+            self.needs_mic_flush = true;
+            return (true, false);
+        }
+        if let Some(until) = self.hold_until {
+            if now < until {
+                return (true, false);
+            }
+            self.hold_until = None;
+            let flush = std::mem::take(&mut self.needs_mic_flush);
+            return (false, flush);
+        }
+        (false, false)
+    }
+}
+
+/// Smooths initial 24kHz Gemini Live playback startup by pre-buffering ~120ms when the sink is empty,
+/// eliminating choppy micro-underruns while passing chunks through immediately once playing.
+#[derive(Debug, Default)]
+pub struct AudioJitterBuffer {
+    buf: Vec<i16>,
+    first_pushed_at: Option<Instant>,
+}
+
+impl AudioJitterBuffer {
+    pub fn new() -> Self {
+        Self {
+            buf: Vec::with_capacity(AUDIO_PREBUFFER_SAMPLES * 2),
+            first_pushed_at: None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    pub fn push(&mut self, samples: Vec<i16>, sink_empty: bool, now: Instant) -> Option<Vec<i16>> {
+        if samples.is_empty() {
+            return None;
+        }
+        if !sink_empty && self.buf.is_empty() {
+            return Some(samples);
+        }
+        if self.first_pushed_at.is_none() {
+            self.first_pushed_at = Some(now);
+        }
+        self.buf.extend_from_slice(&samples);
+        if !sink_empty || self.buf.len() >= AUDIO_PREBUFFER_SAMPLES {
+            self.flush()
+        } else {
+            None
+        }
+    }
+
+    pub fn poll_timeout(&mut self, now: Instant) -> Option<Vec<i16>> {
+        if self.buf.is_empty() {
+            return None;
+        }
+        if self
+            .first_pushed_at
+            .map(|t| now.saturating_duration_since(t) >= Duration::from_millis(AUDIO_PREBUFFER_MAX_WAIT_MS))
+            .unwrap_or(false)
+        {
+            self.flush()
+        } else {
+            None
+        }
+    }
+
+    pub fn flush(&mut self) -> Option<Vec<i16>> {
+        self.first_pushed_at = None;
+        if self.buf.is_empty() {
+            None
+        } else {
+            Some(std::mem::take(&mut self.buf))
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.buf.clear();
+        self.first_pushed_at = None;
+    }
+}
+
 fn pcm_rms(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.0;
@@ -671,6 +828,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
         let act_ms_c = last_activity_ms.clone();
         let priv_c = params.privacy.clone();
         let ov_c = params.overlay.clone();
+        let speaking_c = params.voice.is_speaking.clone();
         std::thread::spawn(move || {
             // Let initial voice greeting settle before streaming first video frame
             for _ in 0..20 {
@@ -683,8 +841,11 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
             while !stop_c.load(Ordering::SeqCst) {
                 let elapsed_since_start = session_start.elapsed().as_millis() as u64;
                 let last_act = act_ms_c.load(Ordering::Relaxed);
-                // Pause screen capture when quiet for > 15s to save tokens & CPU
-                if elapsed_since_start.saturating_sub(last_act) <= 15_000 {
+                // Pause screen capture while MIKO is speaking (saves WS bandwidth & prevents mid-reply interruptions)
+                // or when quiet for > 15s (saves tokens & CPU)
+                if !speaking_c.load(Ordering::SeqCst)
+                    && elapsed_since_start.saturating_sub(last_act) <= 15_000
+                {
                     let pcfg = priv_c.lock().map(|g| g.clone()).unwrap_or_default();
                     if let Ok(cap) = hands::capture_screen_with_privacy(&pcfg) {
                         if cap.held_reason.is_none() {
@@ -737,24 +898,36 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
     let idle_limit = Duration::from_secs(45);
     let mut exit_reason = LiveExitReason::UserStopped;
     let thresh = params.mic_threshold.clamp(60, 1200) as f32;
+    let mut echo_gate = EchoGate::new(params.echo_guard);
+    let mut jitter_buf = AudioJitterBuffer::new();
 
     while params.voice.in_conversation.load(Ordering::SeqCst) {
         let mut did_work = false;
+        let now = Instant::now();
 
         // If user pressed Esc / Stop to interrupt current speech or action, stop playback
         // cleanly and KEEP continuous listening active (never kill in_conversation).
         if params.abort_actions.swap(false, Ordering::SeqCst) {
             sink.clear();
             sink.play();
+            jitter_buf.clear();
+            echo_gate.on_user_abort(now);
             params.voice.is_speaking.store(false, Ordering::SeqCst);
             was_speaking = false;
             (params.on_ui_event)(LiveUiEvent::State("listening".to_string()));
-            last_activity = Instant::now();
+            last_activity = now;
             hands::reset_ai_control_session();
         }
 
-        // 1. Check audio playback state
-        let is_speaking_now = !sink.empty();
+        // 0. Flush jitter pre-buffer if its max wait elapsed (e.g. short reply)
+        if let Some(samples) = jitter_buf.poll_timeout(now) {
+            did_work = true;
+            sink.append(rodio::buffer::SamplesBuffer::new(1, 24_000, samples));
+        }
+
+        // 1. Check audio playback state & half-duplex EchoGate
+        let sink_playing = !sink.empty() || !jitter_buf.is_empty();
+        let is_speaking_now = sink_playing || echo_gate.is_model_turn_active();
         if is_speaking_now != was_speaking {
             was_speaking = is_speaking_now;
             params.voice.is_speaking.store(is_speaking_now, Ordering::SeqCst);
@@ -765,15 +938,23 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
             }
         }
         if is_speaking_now {
-            last_activity = Instant::now();
+            last_activity = now;
             last_activity_ms.store(session_start.elapsed().as_millis() as u64, Ordering::Relaxed);
         }
 
-        // 1b. Drain change-gated Live Vision JPEG frame (non-blocking)
+        let (mic_blocked, should_flush_mic) = echo_gate.poll_mic_gate(sink_playing, now);
+        if should_flush_mic {
+            params.voice.clear_mic_pcm();
+            pending_mic.clear();
+        }
+
+        // 1b. Drain change-gated Live Vision JPEG frame (non-blocking, paused while speaking or running a tool)
         if let Some(ref vrx) = vision_rx {
-            if let Ok(jpeg_b64) = vrx.try_recv() {
-                did_work = true;
-                let _ = ws_send_text_nonblocking(&mut ws, build_realtime_image_json(&jpeg_b64));
+            if !is_speaking_now && !mic_blocked && !tool_in_flight {
+                if let Ok(jpeg_b64) = vrx.try_recv() {
+                    did_work = true;
+                    let _ = ws_send_text_nonblocking(&mut ws, build_realtime_image_json(&jpeg_b64));
+                }
             }
         }
 
@@ -793,29 +974,17 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
 
         // 3. Stream 16kHz mic PCM chunks (80ms = 1280 samples per frame)
         let freshly_drained = params.voice.drain_mic_pcm(3200);
-        if !freshly_drained.is_empty() {
-            pending_mic.extend_from_slice(&freshly_drained);
-        }
-        while pending_mic.len() >= 1280 {
-            let chunk: Vec<i16> = pending_mic.drain(0..1280).collect();
-            let rms = pcm_rms(&chunk);
-            let should_send = if params.echo_guard && is_speaking_now {
-                // Laptop speaker echo guard: only forward loud close-mic speech (barge-in) while MIKO speaks
-                let loud_enough = rms >= (thresh * 2.5).max(480.0);
-                if loud_enough {
-                    params
-                        .voice
-                        .eval_vad_speech_prob(&chunk)
-                        .map(|p| p >= 0.70)
-                        .unwrap_or(true)
-                } else {
-                    false
-                }
-            } else {
-                true
-            };
-
-            if should_send {
+        if mic_blocked {
+            // Hard-mute mic forwarding while MIKO is speaking / in 750ms acoustic echo tail
+            // so Surface speakers can never leak back and self-interrupt Gemini Live.
+            pending_mic.clear();
+        } else {
+            if !freshly_drained.is_empty() {
+                pending_mic.extend_from_slice(&freshly_drained);
+            }
+            while pending_mic.len() >= 1280 {
+                let chunk: Vec<i16> = pending_mic.drain(0..1280).collect();
+                let rms = pcm_rms(&chunk);
                 did_work = true;
                 if rms >= (thresh * 1.25).max(150.0) {
                     last_activity = Instant::now();
@@ -823,6 +992,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
                 }
                 if let Err(e) = ws_send_text_nonblocking(&mut ws, build_realtime_audio_json(&chunk))
                 {
+                    params.voice.log_diag(&format!("Gemini Live audio send error: {}", e));
                     (params.on_ui_event)(LiveUiEvent::Info {
                         title: "Gemini Live Disconnected".to_string(),
                         body: e,
@@ -843,6 +1013,8 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
                     handle_server_event(
                         ev,
                         &sink,
+                        &mut jitter_buf,
+                        &mut echo_gate,
                         &params,
                         &tool_tx,
                         &mut cur_user_transcript,
@@ -863,6 +1035,8 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
                         handle_server_event(
                             ev,
                             &sink,
+                            &mut jitter_buf,
+                            &mut echo_gate,
                             &params,
                             &tool_tx,
                             &mut cur_user_transcript,
@@ -963,6 +1137,8 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
 fn handle_server_event(
     ev: LiveServerEvent,
     sink: &rodio::Sink,
+    jitter_buf: &mut AudioJitterBuffer,
+    echo_gate: &mut EchoGate,
     params: &LiveSessionParams,
     tool_tx: &mpsc::Sender<Vec<(String, String, String)>>,
     cur_user_transcript: &mut String,
@@ -972,24 +1148,29 @@ fn handle_server_event(
     last_activity: &mut Instant,
     closed: &mut bool,
 ) {
+    let now = Instant::now();
     if ev.go_away {
+        params.voice.log_diag("Gemini Live received goAway from server.");
         *closed = true;
         return;
     }
 
     if ev.interrupted {
+        params.voice.log_diag("Gemini Live server signaled interrupted=true.");
         sink.clear();
         sink.play();
+        jitter_buf.clear();
+        echo_gate.on_model_turn_end(now);
         cur_ai_transcript.clear();
         params.voice.is_speaking.store(false, Ordering::SeqCst);
         (params.on_ui_event)(LiveUiEvent::State("listening".to_string()));
-        *last_activity = Instant::now();
+        *last_activity = now;
     }
 
     if let Some(in_txt) = ev.input_transcript {
         hands::reset_ai_control_session();
         cur_user_transcript.push_str(&in_txt);
-        *last_activity = Instant::now();
+        *last_activity = now;
         if crate::voice::is_sleep_command(cur_user_transcript) {
             let u = cur_user_transcript.trim().to_string();
             cur_user_transcript.clear();
@@ -1003,6 +1184,7 @@ fn handle_server_event(
     }
 
     if !ev.audio_chunks_24k.is_empty() {
+        echo_gate.on_model_output(now);
         // Flush pending user transcript as soon as Gemini begins answering
         let u = cur_user_transcript.trim().to_string();
         if !u.is_empty() {
@@ -1011,14 +1193,17 @@ fn handle_server_event(
             (params.on_ui_event)(LiveUiEvent::UserTranscript(u));
         }
         for samples in ev.audio_chunks_24k {
-            sink.append(rodio::buffer::SamplesBuffer::new(1, 24_000, samples));
+            if let Some(ready) = jitter_buf.push(samples, sink.empty(), now) {
+                sink.append(rodio::buffer::SamplesBuffer::new(1, 24_000, ready));
+            }
         }
         params.voice.is_speaking.store(true, Ordering::SeqCst);
         (params.on_ui_event)(LiveUiEvent::State("speaking".to_string()));
-        *last_activity = Instant::now();
+        *last_activity = now;
     }
 
     if let Some(out_txt) = ev.output_transcript {
+        echo_gate.on_model_output(now);
         let u = cur_user_transcript.trim().to_string();
         if !u.is_empty() {
             *last_user_prompt = u.clone();
@@ -1027,7 +1212,7 @@ fn handle_server_event(
         }
         cur_ai_transcript.push_str(&out_txt);
         (params.on_ui_event)(LiveUiEvent::ReplyChunk(cur_ai_transcript.clone()));
-        *last_activity = Instant::now();
+        *last_activity = now;
     }
 
     if !ev.tool_calls.is_empty() {
@@ -1038,7 +1223,7 @@ fn handle_server_event(
             (params.on_ui_event)(LiveUiEvent::UserTranscript(u));
         }
         *tool_in_flight = true;
-        *last_activity = Instant::now();
+        *last_activity = now;
         (params.on_ui_event)(LiveUiEvent::State("acting".to_string()));
 
         let calls = ev.tool_calls;
@@ -1060,6 +1245,10 @@ fn handle_server_event(
     }
 
     if ev.turn_complete {
+        if let Some(remaining) = jitter_buf.flush() {
+            sink.append(rodio::buffer::SamplesBuffer::new(1, 24_000, remaining));
+        }
+        echo_gate.on_model_turn_end(now);
         let u = cur_user_transcript.trim().to_string();
         if !u.is_empty() {
             *last_user_prompt = u.clone();
@@ -1074,6 +1263,6 @@ fn handle_server_event(
                 reply,
             });
         }
-        *last_activity = Instant::now();
+        *last_activity = now;
     }
 }

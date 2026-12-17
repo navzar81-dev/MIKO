@@ -1962,3 +1962,62 @@ pub fn is_sleep_command(text: &str) -> bool {
     .iter()
     .any(|sp| norm.contains(sp))
 }
+
+/// Drops noisy 1-word wake-mishearing fragments (like `"call"` from `"wake up me call"` or
+/// echoed `"wake up"`) so they are never injected as phantom `initial_text` into Gemini Live,
+/// while preserving genuine multi-word requests and single-word fast desktop commands.
+pub fn sanitize_wake_remainder(rem: &str, is_fast_action: bool) -> String {
+    let trimmed = rem.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if is_fast_action {
+        return trimmed.to_string();
+    }
+    let norm = normalize_phrase(trimmed);
+    if norm.is_empty() {
+        return String::new();
+    }
+    if matches!(
+        norm.as_str(),
+        "wake up"
+            | "hey miko"
+            | "miko"
+            | "make up"
+            | "me call"
+            | "wake"
+            | "call"
+            | "up"
+            | "hey"
+            | "hi"
+            | "ok"
+            | "okay"
+            | "hello"
+            | "um"
+            | "uh"
+            | "the"
+            | "a"
+    ) {
+        return String::new();
+    }
+    if norm.split_whitespace().count() < 2 {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
+/// Filters stray 1-word room noise/coughs during local standby so only genuine spoken requests,
+/// sleep commands, or fast desktop actions resume Gemini Live with `initial_text`.
+pub fn is_valid_standby_resume(text: &str, is_fast_action: bool) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if is_sleep_command(trimmed) || is_fast_action {
+        return true;
+    }
+    let norm = normalize_phrase(trimmed);
+    let words = norm.split_whitespace().count();
+    let non_ws_chars = norm.chars().filter(|c| !c.is_whitespace()).count();
+    words >= 2 && non_ws_chars >= 7
+}

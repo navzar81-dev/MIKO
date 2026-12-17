@@ -2488,7 +2488,10 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
 
     tauri::async_runtime::spawn(async move {
         // Gemini Live Real-Time Native Audio Voice Mode (Always-On with Zero-Cost Local Standby)
-        let mut rem_for_live = initial_remainder.clone();
+        let mut rem_for_live = voice::sanitize_wake_remainder(
+            &initial_remainder,
+            match_fast_desktop_action(&initial_remainder).is_some(),
+        );
         let initial_voice_mode = state.cfg.lock().unwrap().voice.voice_mode.clone();
         if initial_voice_mode.trim().eq_ignore_ascii_case("gemini_live") {
             // Still honor zero-LLM instant desktop actions if spoken right after wake phrase
@@ -2524,7 +2527,11 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 hands::reset_ai_control_session();
                 let (sys_base, dyn_ctx, _, _) = build_prompt_layers(&state, &rem_for_live, false);
                 let live_sys = format!(
-                    "{}\n\n{}\n\n[Gemini Live Voice Mode]\nYou are speaking directly to the user in real-time voice. Keep spoken replies natural, warm, and concise (1-3 short sentences unless asked for detail). Use your tools whenever the user asks for desktop actions, web research, or memory recall.",
+                    "{}\n\n{}\n\n[Gemini Live Voice Mode]\n\
+                     - You are speaking directly to the user in real-time voice. Keep spoken replies natural, warm, and concise (1-3 short sentences unless asked for detail).\n\
+                     - **Live Vision is Passive Context Only**: Incoming screen frames give you visual context so you can answer if the user asks about their screen. NEVER proactively open apps, switch browser tabs, draw on screen, click, or run tools just because something is visible on screen — ONLY run tools when the user explicitly asks in their current spoken turn.\n\
+                     - **Never Resume Old Tasks Automatically**: Do not execute, continue, or bring up previous tasks from memory/facts unless the user explicitly mentions them right now.\n\
+                     - **MIKO's Own Settings (Self-Awareness)**: If the user asks how to change MIKO's voice, AI model, wake words, appearance, or permissions, tell them directly to open **MIKO Dashboard** (right-click MIKO -> Open Dashboard, or click the Dashboard button in MIKO's drawer) -> **Brain, Voice & AI** -> **Voice & Audio**. Never confuse MIKO's Dashboard with the Gemini website.",
                     sys_base, dyn_ctx
                 );
                 let mut schemas = tools::tool_schemas();
@@ -2709,11 +2716,20 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                             }
                             let (re_woke, rem) = match_wake_phrase(&cmd, &voice_cfg.wake_phrases);
                             if re_woke {
-                                if rem.trim().is_empty() {
+                                let clean_rem = voice::sanitize_wake_remainder(
+                                    &rem,
+                                    match_fast_desktop_action(&rem).is_some(),
+                                );
+                                if clean_rem.is_empty() {
                                     VoiceEngine::play_wake_chime();
                                     break; // reconnect Gemini Live immediately
                                 }
-                                cmd = rem;
+                                cmd = clean_rem;
+                            } else if !voice::is_valid_standby_resume(
+                                &cmd,
+                                match_fast_desktop_action(&cmd).is_some(),
+                            ) {
+                                continue;
                             }
                             if match_fast_desktop_action(&cmd).is_some() {
                                 let _ = app.emit("miko-event", json!({"event": "user_transcript", "data": {"text": cmd}}));
@@ -6136,5 +6152,91 @@ mod tests {
         // Out-of-bounds saved coordinates clamp safely inside monitor bounds
         let (cx, cy) = config::compute_hud_position(Some((2500.0, -40.0)), 0.0, 0.0, 1920.0, 1080.0, 380.0, 44.0);
         assert_eq!((cx, cy), (1532.0, 8.0));
+    }
+
+    #[test]
+    fn test_gemini_live_echo_gate_blocks_speech_jitter_and_tail_then_flushes() {
+        let t0 = std::time::Instant::now();
+        let mut gate = gemini_live::EchoGate::new(true);
+        assert_eq!(gate.poll_mic_gate(false, t0), (false, false));
+
+        // Model starts speaking: mic must be hard-muted even if sink momentarily underruns (sink_playing=false)
+        gate.on_model_output(t0);
+        assert_eq!(gate.poll_mic_gate(true, t0 + std::time::Duration::from_millis(50)), (true, false));
+        assert_eq!(gate.poll_mic_gate(false, t0 + std::time::Duration::from_millis(90)), (true, false));
+
+        // Turn completes, sink empties: 750ms acoustic echo-tail hold must keep mic blocked
+        let t_end = t0 + std::time::Duration::from_millis(500);
+        gate.on_model_turn_end(t_end);
+        assert_eq!(gate.poll_mic_gate(false, t_end + std::time::Duration::from_millis(400)), (true, false));
+        assert_eq!(gate.poll_mic_gate(false, t_end + std::time::Duration::from_millis(740)), (true, false));
+
+        // Right after 750ms tail expires: gate opens and requests one-shot mic ring flush
+        assert_eq!(gate.poll_mic_gate(false, t_end + std::time::Duration::from_millis(760)), (false, true));
+        // Subsequent polls stay open with no repeated flush
+        assert_eq!(gate.poll_mic_gate(false, t_end + std::time::Duration::from_millis(800)), (false, false));
+
+        // Stale-turn safety valve: if server drops turnComplete for >4s with empty sink, mic recovers & flushes immediately
+        let t_stale = t_end + std::time::Duration::from_secs(2);
+        gate.on_model_output(t_stale);
+        assert_eq!(gate.poll_mic_gate(false, t_stale + std::time::Duration::from_millis(4100)), (false, true));
+        assert_eq!(gate.poll_mic_gate(false, t_stale + std::time::Duration::from_millis(4200)), (false, false));
+
+        // Headphones mode (echo_guard=false) never blocks mic
+        let mut h_gate = gemini_live::EchoGate::new(false);
+        h_gate.on_model_output(t0);
+        assert_eq!(h_gate.poll_mic_gate(true, t0), (false, false));
+    }
+
+    #[test]
+    fn test_gemini_live_audio_jitter_buffer() {
+        let t0 = std::time::Instant::now();
+        let mut jb = gemini_live::AudioJitterBuffer::new();
+        // Initial small chunks while sink is empty stay buffered until ~120ms (2880 samples)
+        assert!(jb.push(vec![10i16; 1000], true, t0).is_none());
+        assert!(jb.push(vec![20i16; 1000], true, t0 + std::time::Duration::from_millis(30)).is_none());
+        let ready = jb
+            .push(vec![30i16; 1000], true, t0 + std::time::Duration::from_millis(60))
+            .expect("should release once >= 2880 samples");
+        assert_eq!(ready.len(), 3000);
+
+        // Once sink is already playing, chunks pass through immediately for zero lag
+        let direct = jb
+            .push(vec![40i16; 480], false, t0 + std::time::Duration::from_millis(80))
+            .expect("direct pass-through when sink is playing");
+        assert_eq!(direct.len(), 480);
+
+        // Short reply flushes on timeout (140ms) or explicit flush()
+        assert!(jb.push(vec![50i16; 600], true, t0 + std::time::Duration::from_millis(200)).is_none());
+        assert!(jb.poll_timeout(t0 + std::time::Duration::from_millis(260)).is_none());
+        let timed = jb
+            .poll_timeout(t0 + std::time::Duration::from_millis(350))
+            .expect("should flush after 140ms max wait");
+        assert_eq!(timed.len(), 600);
+    }
+
+    #[test]
+    fn test_wake_remainder_and_standby_noise_filters() {
+        // Spurious wake fragments must be dropped
+        assert_eq!(voice::sanitize_wake_remainder("call", false), "");
+        assert_eq!(voice::sanitize_wake_remainder("wake up", false), "");
+        assert_eq!(voice::sanitize_wake_remainder("up", false), "");
+        assert_eq!(voice::sanitize_wake_remainder("hey", false), "");
+
+        // Genuine commands and single-word fast actions are preserved
+        assert_eq!(voice::sanitize_wake_remainder("pause", true), "pause");
+        assert_eq!(voice::sanitize_wake_remainder("open downloads", false), "open downloads");
+        assert_eq!(
+            voice::sanitize_wake_remainder("what is on my screen", false),
+            "what is on my screen"
+        );
+
+        // Standby noise filter rejects stray 1-word ambient words, accepts real requests & fast actions
+        assert!(!voice::is_valid_standby_resume("um", false));
+        assert!(!voice::is_valid_standby_resume("hello", false));
+        assert!(!voice::is_valid_standby_resume("hi ok", false));
+        assert!(voice::is_valid_standby_resume("pause", true));
+        assert!(voice::is_valid_standby_resume("go to sleep", false));
+        assert!(voice::is_valid_standby_resume("what time is it", false));
     }
 }
