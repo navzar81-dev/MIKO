@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.9.2%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Installer](https://img.shields.io/badge/Installer-v1.9.3%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
 **Website & Windows Installer:** https://miko-assistant.pages.dev
@@ -17,7 +17,7 @@
 
 ## Why Rust + Tauri v2?
 
-| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.9.2`) |
+| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.9.3`) |
 |---|---|---|
 | **Installer Size** | ~353 MB | **3.83 MB** (~92× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
@@ -193,7 +193,7 @@ npx tauri build -- --offline
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.9.2_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.9.3_x64-setup.exe`
 
 ---
 
@@ -215,9 +215,10 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.9.2`)
+## Versioning & Signed Auto-Updates (`v1.9.3`)
 
-- **Latest (`v1.9.2`)**: **Continuous Voice Listening Stability Hotfix** (`gemini_live.rs`, `hands.rs`, `tools.rs`): Decouples `abort_actions` from exiting Gemini Live so interrupting speech or yielding a click never turns off continuous listening; scopes physical mouse takeover strictly to active 2.5s pointer bursts (`mouse_click`, `mouse_drag`, `click_text` — never `type_text` or `press_hotkey`); and resets AI cursor tracking on each new spoken turn.
+- **Latest (`v1.9.3`)**: **Redesigned Brain, Voice & AI Dashboard Screen (Clean Sub-Tabs)** (`ui/dashboard.html`, `ui/dashboard.css`, `ui/dashboard.js`): Organizes settings into **4 focused sub-tabs** (`1. AI Brain`, `2. Voice & Audio`, `3. Wake & Mic`, `4. Search & Display`) with a live status ribbon + instant auto-save, dynamic 2-card Gemini Live vs Standard Voice switcher, clean single-line slider headers, quiet `✓ Local Models Ready` badge, and collapsed Advanced drawers.
+- **`v1.9.2`**: **Continuous Voice Listening Stability Hotfix** (`gemini_live.rs`, `hands.rs`, `tools.rs`): Decouples `abort_actions` from exiting Gemini Live so interrupting speech or yielding a click never turns off continuous listening; scopes physical mouse takeover strictly to active 2.5s pointer bursts (`mouse_click`, `mouse_drag`, `click_text` — never `type_text` or `press_hotkey`); and resets AI cursor tracking on each new spoken turn.
 - **`v1.9.1`**: **Hotfix for Dashboard Interactivity & Gemini Live Vision Schema** (`ui/dashboard.js`, `gemini_live.rs`, `overlay.rs`): Fixes duplicate `lvEl` JS declaration in `dashboard.js`, switches Gemini Live Vision frames to `realtimeInput.video` (preventing `gemini-3.1-flash-live-preview` close code `1007` mid-reply), adds WebSocket close diagnostics, and auto-hides the AR overlay when inactive.
 - **`v1.9.0`**: **Animated AR Working Window v2, 4 Execution Modes, Privacy Shield, Live Vision & Per-App Notes** (`overlay.rs`, `ui/overlay.html/css/js`, `hands.rs`, `tools.rs`, `gemini_live.rs`, `config.rs`, `lib.rs`, `ui/index.html/styles.css/app.js`, `ui/dashboard.html/css/js`): 60 FPS Flying Mini-MIKO quadratic Bezier arc + comet trail + click ripple, animated corner-bracket reticles, curved SVG arrows, pen/highlighter ink, numbered step badges, MIKO-branded frosted glass cards, 3 Hz UIA element-anchored tracking, Working Aura & Guide Spotlight, and 12-colorway palette sync; **4 Execution Modes** (`Drive`, `Background` pointerless UIA, `Dry-Run` visual preview, `Guide` explain & draw only) switchable from the Drawer, Dashboard, or voice; **Fail-Closed Privacy Shield** (Auto-Mask Password Fields + Single-App Private Mode with local `🔒 Password hidden from AI` badges); **Change-Gated ~1 FPS Live Screen Vision** inside Gemini Live; **Per-App Notes** (active-app only, never overrides safety); **Semantic Risk Floor** (`Send`/`Delete`/`Pay` & messaging newline guard); **Double-Esc** emergency clear; and stateful 15s instant repeat commands (`"again"`, `"a little more"`).
 - **`v1.8.0`**: **Live AR Screen Overlay & Real-Time Moving Head-Tagging** (`overlay.rs`, `ui/overlay.html/css/js`, `tauri.conf.json`, `capabilities/default.json`, `tools.rs`, `lib.rs`): Adds a transparent, frameless, always-on-top, 100% click-through full-screen Tauri v2 `"overlay"` window (`setIgnoreCursorEvents(true)`) so MIKO can draw and write over ANY open window (Camera app, Zoom, Teams, browser, or desktop) without stealing focus or blocking clicks (`draw_on_screen` for floating badges, text, arrows, boxes, circles; `clear_screen_overlay` via tool, `Esc`, or zero-LLM voice commands). Powered by OpenCV Zoo's Apache-2.0 **YuNet** ONNX face detector (`face_detection_yunet_2023mar.onnx`, ~227 KB auto-downloaded on first use, running 100% locally via `ort` + Windows 11's `onnxruntime.dll`), `track_faces_on_screen` tracks moving faces in real time (~12 FPS capture + IoU/centroid matching + EMA smoothing + 60 FPS frontend interpolation) to float crisp glowing name tags directly above people's heads.

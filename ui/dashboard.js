@@ -1341,6 +1341,8 @@ async function loadSettingsTab() {
   refreshDashLocalVoiceStatus();
   refreshDashModels(false);
   refreshDashLiveModels(false);
+  syncVoiceModeCards(currentConfig.voice.voice_mode || "standard");
+  updateSettingsRibbon();
 }
 
 function syncDashLiveModelSelect(models, currentVal) {
@@ -1436,6 +1438,18 @@ async function refreshDashLocalVoiceStatus() {
     const vadTxt = st.silero_vad_ready ? "Silero VAD: Ready" : "Silero VAD: Not installed";
     const owwTxt = st.oww_backbone_ready ? "openWakeWord: Ready" : "openWakeWord: Not installed";
     el.textContent = `${ortTxt} · ${vadTxt} · ${owwTxt} · Enrolled Samples: ${st.enrolled_samples}/5`;
+    const allReady = Boolean(st.ort_available && st.silero_vad_ready && st.oww_backbone_ready);
+    const badgeEl = document.getElementById("d-local-ready-badge");
+    if (badgeEl) {
+      badgeEl.textContent = allReady ? "✓ Local Models Ready" : "Setup Needed";
+      badgeEl.classList.toggle("ready", allReady);
+      badgeEl.classList.toggle("missing", !allReady);
+    }
+    const dlBtn = document.getElementById("btn-dash-download-local");
+    if (dlBtn) {
+      dlBtn.classList.toggle("primary", !allReady);
+      dlBtn.textContent = allReady ? "Re-download Models (~4.5 MB)" : "Download Local Models (~4.5 MB)";
+    }
   } catch (err) {
     el.textContent = `Status check failed: ${err}`;
   }
@@ -1636,7 +1650,7 @@ document.getElementById("btn-dash-test-live")?.addEventListener("click", async (
   }
 });
 
-document.getElementById("btn-dash-save-cfg").addEventListener("click", async () => {
+async function saveDashboardSettings(silent = false) {
   if (!currentConfig) return;
   currentConfig.llm.provider = document.getElementById("d-provider").value;
   currentConfig.llm.model = document.getElementById("d-model").value.trim() || "gemini-3.5-flash-lite";
@@ -1666,8 +1680,14 @@ document.getElementById("btn-dash-save-cfg").addEventListener("click", async () 
   currentConfig.voice.gemini_live_echo_guard = document.getElementById("d-live-echo-guard")?.checked ?? true;
   currentConfig.voice.live_vision_enabled = document.getElementById("d-live-vision")?.checked ?? true;
   await invoke("update_config", { payload: currentConfig });
-  document.getElementById("d-save-status").textContent = "Settings saved.";
-  showToast("Settings saved");
+  updateSettingsRibbon();
+  const stEl = document.getElementById("d-save-status");
+  if (stEl) stEl.textContent = silent ? "✓ Auto-saved" : "✓ Settings saved";
+  if (!silent) showToast("Settings saved");
+}
+
+document.getElementById("btn-dash-save-cfg").addEventListener("click", () => {
+  saveDashboardSettings(false);
 });
 
 // Token Usage Analytics
@@ -2333,3 +2353,96 @@ document.getElementById("btn-add-app-note")?.addEventListener("click", async () 
     showToast(`Failed to save note: ${e}`);
   }
 });
+
+/* ============================================================================
+   v1.9.3 Brain, Voice & AI — Option A Clean Sub-Tabs & Auto-Save Controller
+   ============================================================================ */
+
+function switchSettingsSubtab(subKey) {
+  const key = subKey || "brain";
+  document.querySelectorAll("#settings-subtabs .settings-subtab").forEach((btn) => {
+    const active = btn.dataset.sub === key;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  document.querySelectorAll("#tab-settings .settings-subpanel").forEach((panel) => {
+    panel.classList.toggle("hidden", panel.id !== `set-panel-${key}`);
+  });
+}
+
+document.querySelectorAll("#settings-subtabs .settings-subtab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    switchSettingsSubtab(btn.dataset.sub);
+  });
+});
+
+function syncVoiceModeCards(mode) {
+  const norm = mode === "gemini_live" ? "gemini_live" : "standard";
+  const hiddenSel = document.getElementById("d-voice-mode");
+  if (hiddenSel) hiddenSel.value = norm;
+  document.querySelectorAll("#voice-mode-cards [data-vmode]").forEach((card) => {
+    const active = card.dataset.vmode === norm;
+    card.classList.toggle("active", active);
+    card.setAttribute("aria-checked", active ? "true" : "false");
+  });
+  document.getElementById("voice-panel-live")?.classList.toggle("hidden", norm !== "gemini_live");
+  document.getElementById("voice-panel-standard")?.classList.toggle("hidden", norm === "gemini_live");
+  updateSettingsRibbon();
+}
+
+document.querySelectorAll("#voice-mode-cards [data-vmode]").forEach((card) => {
+  card.addEventListener("click", () => {
+    syncVoiceModeCards(card.dataset.vmode);
+    scheduleSettingsAutoSave();
+  });
+});
+
+function updateSettingsRibbon() {
+  const provEl = document.getElementById("d-provider");
+  const modelEl = document.getElementById("d-model");
+  const brainChip = document.getElementById("d-ribbon-brain");
+  if (brainChip && provEl && modelEl) {
+    const provLabel = provEl.options[provEl.selectedIndex]?.text || provEl.value || "Gemini";
+    const modelName = modelEl.value.trim() || "default";
+    brainChip.textContent = `${provLabel} · ${modelName}`;
+  }
+  const voiceChip = document.getElementById("d-ribbon-voice");
+  if (voiceChip) {
+    const vMode = document.getElementById("d-voice-mode")?.value || "standard";
+    if (vMode === "gemini_live") {
+      const lv = document.getElementById("d-live-voice")?.value || "Zephyr";
+      voiceChip.textContent = `Gemini Live · ${lv}`;
+    } else {
+      const svSel = document.getElementById("d-voice");
+      const svLabel = svSel?.options[svSel.selectedIndex]?.text?.split("(")[0]?.trim() || svSel?.value || "Neural";
+      voiceChip.textContent = `Standard · ${svLabel}`;
+    }
+  }
+}
+
+let settingsAutoSaveTimer = null;
+function scheduleSettingsAutoSave() {
+  updateSettingsRibbon();
+  const stEl = document.getElementById("d-save-status");
+  if (stEl) stEl.textContent = "Saving…";
+  if (settingsAutoSaveTimer) clearTimeout(settingsAutoSaveTimer);
+  settingsAutoSaveTimer = setTimeout(() => {
+    saveDashboardSettings(true).catch(() => {});
+  }, 350);
+}
+
+const settingsTabRoot = document.getElementById("tab-settings");
+if (settingsTabRoot) {
+  settingsTabRoot.addEventListener("change", (ev) => {
+    const tag = ev.target?.tagName;
+    if (tag === "SELECT" || tag === "INPUT") {
+      scheduleSettingsAutoSave();
+    }
+  });
+  settingsTabRoot.addEventListener("input", (ev) => {
+    const el = ev.target;
+    if (el && el.tagName === "INPUT" && (el.type === "range" || el.type === "text" || el.type === "number" || el.type === "password")) {
+      scheduleSettingsAutoSave();
+    }
+  });
+}

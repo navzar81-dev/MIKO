@@ -65,12 +65,12 @@
         <button class="nav-item" data-tab="learning"><span class="nav-left"><svg class="nav-ico"><use href="#ico-learning"/></svg>Learning &amp; Guardrails</span></button>
 
         <div class="nav-group">System</div>
-        <button class="nav-item" data-tab="settings"><span class="nav-left"><svg class="nav-ico"><use href="#ico-settings"/></svg>Brain, Voice &amp; UI</span></button>
+        <button class="nav-item" data-tab="settings"><span class="nav-left"><svg class="nav-ico"><use href="#ico-settings"/></svg>Brain, Voice &amp; AI</span></button>
         <button class="nav-item" data-tab="appearance"><span class="nav-left"><svg class="nav-ico"><use href="#ico-palette"/></svg>Appearance</span></button>
       </nav>
       <div class="sb-footer">
         <div class="sb-version-row">
-          <span id="dash-version" class="version-pill">v1.9.2</span>
+          <span id="dash-version" class="version-pill">v1.9.3</span>
           <button id="btn-check-update" class="update-check-btn">Check Updates</button>
         </div>
         <button id="dash-theme-btn" class="theme-btn">🌙 Dark Mode</button>
@@ -505,176 +505,311 @@
         <div id="schedules-list" class="list-stack"></div>
       </section>
 
-      <!-- 7. Voice, Brain & UI -->
+      <!-- 7. Brain, Voice & AI (Option A — Clean Sub-Tabs Redesign) -->
       <section id="tab-settings" class="tab-panel hidden">
-        <div class="panel-head">
-          <h1>Voice, Brain &amp; UI</h1>
-          <div class="row">
+        <div class="panel-head" style="align-items:flex-start;">
+          <div>
+            <h1 style="margin-bottom:6px;">Brain, Voice &amp; AI</h1>
+            <div class="settings-ribbon">
+              <span class="settings-pill-chip"><span class="ribbon-dot"></span><span id="d-ribbon-brain">Gemini · Loading…</span></span>
+              <span class="settings-pill-chip">Voice: <strong id="d-ribbon-voice">Loading…</strong></span>
+              <span id="d-save-status" class="settings-autosave-tag">✓ Auto-saved</span>
+            </div>
+          </div>
+          <div class="row" style="gap:8px; align-items:center;">
             <span id="d-conn-status" class="item-meta"></span>
             <button id="btn-dash-test-conn" type="button">Test Connection</button>
             <button id="btn-dash-save-cfg" class="primary">Save Settings</button>
           </div>
         </div>
-        <div class="card">
-          <div class="perm-grid">
-            <label>AI Provider
-              <select id="d-provider">
-                <option value="gemini">Gemini</option>
-                <option value="openai">OpenAI</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="openrouter">OpenRouter</option>
-                <option value="ollama">Ollama (Local)</option>
-                <option value="custom">Custom OpenAI-Compatible</option>
-              </select>
-            </label>
-            <label>Model
-              <div class="row">
-                <select id="d-model-select" style="flex:1;"></select>
-                <button id="btn-d-fetch-models" type="button" title="Load models for this API key">↻</button>
-              </div>
-              <input id="d-model" type="text" class="hidden" placeholder="Enter custom model ID" style="margin-top:6px;" />
-            </label>
-            <label class="full">API Key <input id="d-apikey" type="password" /></label>
-            <label class="full">Base URL (optional) <input id="d-baseurl" type="text" /></label>
-            <label>Web Search Engine
-              <select id="d-search-provider">
-                <option value="auto">Auto (Free Open-Web Cascade)</option>
-                <option value="tavily">Tavily Search API (Optional Key)</option>
-                <option value="brave">Brave Search API (Optional Key)</option>
-                <option value="serper">Serper Google API (Optional Key)</option>
-              </select>
-            </label>
-            <label>Search API Key (optional) <input id="d-search-apikey" type="password" placeholder="Leave blank for free multi-engine search" /></label>
-            <label>Voice Language
-              <select id="d-lang">
-                <option value="en-US">English (US)</option>
-                <option value="en-GB">English (UK)</option>
-                <option value="en-IN">English (India)</option>
-                <option value="en-AU">English (Australia)</option>
-                <option value="hi-IN">Hindi (hi-IN)</option>
-                <option value="ar-AE">Arabic (UAE)</option>
-                <option value="ar-SA">Arabic (Saudi)</option>
-                <option value="es-ES">Spanish (Spain)</option>
-                <option value="es-MX">Spanish (Mexico)</option>
-                <option value="fr-FR">French (fr-FR)</option>
-                <option value="de-DE">German (de-DE)</option>
-                <option value="it-IT">Italian (it-IT)</option>
-                <option value="pt-BR">Portuguese (Brazil)</option>
-                <option value="ja-JP">Japanese (ja-JP)</option>
-                <option value="ko-KR">Korean (ko-KR)</option>
-                <option value="zh-CN">Chinese (Mandarin)</option>
-                <option value="ru-RU">Russian (ru-RU)</option>
-                <option value="tr-TR">Turkish (tr-TR)</option>
-              </select>
-            </label>
-            <label>Neural Voice
-              <div class="row">
-                <select id="d-voice" style="flex:1;">
-                  <option value="en-US-AvaNeural">Ava (US · Warm &amp; Natural)</option>
-                  <option value="en-US-JennyNeural">Jenny (US · Energetic)</option>
-                  <option value="en-US-AndrewNeural">Andrew (US · Warm Male)</option>
-                </select>
-                <button id="d-test-voice" type="button" title="Preview selected voice in language">▶</button>
-              </div>
-            </label>
-            <label>Speech Speed (<span id="d-tts-rate-val">+8%</span>)
-              <input id="d-tts-rate" type="range" min="-30" max="40" step="2" value="8" />
-            </label>
-            <label>Voice Pitch (<span id="d-tts-pitch-val">+4 Hz</span>)
-              <input id="d-tts-pitch" type="range" min="-20" max="20" step="2" value="4" />
-            </label>
-            <label class="full">Wake Phrases (comma-separated) <input id="d-wake-phrases" type="text" /></label>
-            <label>Notch Y-Offset (px) <input id="d-y-offset" type="number" min="0" max="120" /></label>
-            <div class="row" style="gap:14px; padding-top:16px; flex-wrap:wrap;">
-              <label class="inline-check"><input id="d-tts" type="checkbox" /> Speak Replies</label>
-              <label class="inline-check"><input id="d-wake" type="checkbox" /> Wake Listener</label>
-              <label class="inline-check"><input id="d-barge-in" type="checkbox" /> Voice Interrupt</label>
-              <label class="inline-check"><input id="d-local-vad" type="checkbox" /> Local Neural VAD</label>
-            </div>
-          </div>
 
-          <div style="margin-top:16px; padding:14px; border:1px solid var(--border); border-radius:12px; background:rgba(148,163,184,0.05);">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; flex-wrap:wrap;">
-              <div>
-                <div style="font-weight:600; font-size:13.5px;">Local Offline Wake &amp; Neural VAD (Silero + openWakeWord ONNX)</div>
-                <div id="d-local-voice-status" class="muted-text" style="font-size:12px;">Checking local ONNX runtime &amp; models...</div>
-              </div>
-              <div class="row" style="gap:8px;">
-                <button id="btn-dash-download-local" type="button" class="primary">Download Local Models (~4.5 MB)</button>
-                <button id="btn-dash-enroll-wake" type="button">Enroll &ldquo;Hey MIKO&rdquo; (1.8s)</button>
-                <button id="btn-dash-clear-enroll" type="button">Clear Samples</button>
-              </div>
-            </div>
-            <div class="form-grid">
-              <label>Wake Engine Mode
-                <select id="d-wake-engine">
-                  <option value="hybrid">Hybrid (Local VAD + Local Wake + STT Fallback)</option>
-                  <option value="local">Local Offline Only (Zero Cloud Idle Calls)</option>
-                  <option value="cloud">Cloud STT Only</option>
-                </select>
-              </label>
-              <label>Local Wake Model
-                <select id="d-local-wake-model">
-                  <option value="enrolled_miko">Personal &ldquo;Hey MIKO&rdquo; (Voice Enrolled)</option>
-                  <option value="hey_jarvis">Hey Jarvis (openWakeWord ONNX)</option>
-                  <option value="hey_mycroft">Hey Mycroft (openWakeWord ONNX)</option>
-                  <option value="alexa">Alexa (openWakeWord ONNX)</option>
-                  <option value="hey_rhasspy">Hey Rhasspy (openWakeWord ONNX)</option>
-                </select>
-              </label>
-              <label class="full">Wake Sensitivity (<span id="d-wake-sens-val">0.55</span>)
-                <input id="d-wake-sensitivity" type="range" min="0.25" max="0.90" step="0.05" value="0.55" />
-              </label>
-            </div>
-          </div>
+        <!-- 4 Clean Sub-Tabs -->
+        <div id="settings-subtabs" class="settings-subtabs" role="tablist" aria-label="Brain, Voice and AI sections">
+          <button type="button" class="settings-subtab active" data-sub="brain" role="tab" aria-selected="true">1. AI Brain</button>
+          <button type="button" class="settings-subtab" data-sub="voice" role="tab" aria-selected="false">2. Voice &amp; Audio</button>
+          <button type="button" class="settings-subtab" data-sub="wake" role="tab" aria-selected="false">3. Wake &amp; Mic</button>
+          <button type="button" class="settings-subtab" data-sub="more" role="tab" aria-selected="false">4. Search &amp; Display</button>
+        </div>
 
-          <div style="margin-top:16px; padding:14px; border:1px solid var(--border); border-radius:12px; background:rgba(56,189,248,0.05);">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; flex-wrap:wrap;">
-              <div>
-                <div style="font-weight:600; font-size:13.5px;">Gemini Live Real-Time Voice (Native Audio · BidiGenerateContent)</div>
-                <div class="muted-text" style="font-size:12px;">Sub-second full-duplex speech-to-speech with native interruption &amp; MIKO tool calling. Idle wake stays free &amp; offline; auto-disconnects after 25s of silence.</div>
-              </div>
-              <div class="row" style="gap:8px; align-items:center;">
-                <button id="btn-dash-test-live" type="button">Test Live Connection</button>
-                <span id="d-live-test-status" class="muted-text" style="font-size:12px;"></span>
-              </div>
-            </div>
-            <div class="form-grid">
-              <label>Voice Conversation Mode
-                <select id="d-voice-mode">
-                  <option value="standard">Standard (STT + Any LLM + Edge TTS)</option>
-                  <option value="gemini_live">Gemini Live (Real-Time Native Audio)</option>
+        <div class="card settings-stage">
+          <!-- Sub-Tab 1: AI Brain -->
+          <div id="set-panel-brain" class="settings-subpanel">
+            <div class="settings-grid-2">
+              <div class="settings-field">
+                <label for="d-provider">AI Provider</label>
+                <select id="d-provider">
+                  <option value="gemini">Google Gemini</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="anthropic">Anthropic Claude</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="ollama">Ollama (Local)</option>
+                  <option value="custom">Custom OpenAI-Compatible</option>
                 </select>
-              </label>
-              <label>Gemini Live Voice
-                <select id="d-live-voice">
-                  <option value="Aoede">Aoede · Warm &amp; Breezy</option>
-                  <option value="Kore">Kore · Firm &amp; Clear</option>
-                  <option value="Puck">Puck · Upbeat &amp; Lively</option>
-                  <option value="Charon">Charon · Deep &amp; Informative</option>
-                  <option value="Fenrir">Fenrir · Expressive &amp; Bold</option>
-                  <option value="Leda">Leda · Youthful &amp; Bright</option>
-                  <option value="Orus">Orus · Calm &amp; Grounded</option>
-                  <option value="Zephyr">Zephyr · Crisp &amp; Airy</option>
-                </select>
-              </label>
-              <label>Gemini Live Model
-                <div class="row">
-                  <select id="d-live-model-select" style="flex:1;"></select>
-                  <button id="btn-dash-fetch-live-models" type="button" title="Load Gemini Live models for your API key">↻</button>
+              </div>
+              <div class="settings-field">
+                <label for="d-model-select">Model</label>
+                <div class="row" style="gap:6px;">
+                  <select id="d-model-select" style="flex:1; min-width:0;"></select>
+                  <button id="btn-d-fetch-models" type="button" title="Refresh available models for this API key">↻</button>
                 </div>
-                <input id="d-live-model" type="text" class="hidden" placeholder="Custom Gemini Live model ID" style="margin-top:6px;" />
-              </label>
-              <label>Live Gemini API Key (optional)
-                <input id="d-live-apikey" type="password" placeholder="Leave blank to reuse Brain's Gemini key" />
-              </label>
-              <div class="row full" style="gap:14px; padding-top:4px; flex-wrap:wrap;">
-                <label class="inline-check"><input id="d-live-echo-guard" type="checkbox" checked /> Laptop Speaker Echo Guard (uncheck when using headphones for full-duplex)</label>
-                <label class="inline-check"><input id="d-live-vision" type="checkbox" checked /> Live Screen Vision (~1 FPS change-gated frames while talking; respects Privacy Shield)</label>
+                <input id="d-model" type="text" class="hidden" placeholder="Enter custom model ID" style="margin-top:6px;" />
+              </div>
+            </div>
+
+            <div class="settings-field" style="margin-top:14px;">
+              <label for="d-apikey">API Key</label>
+              <input id="d-apikey" type="password" placeholder="Paste your provider API key" />
+            </div>
+
+            <details class="perm-advanced" style="margin-top:16px;">
+              <summary>Advanced Provider Options (Custom Base URL)</summary>
+              <div class="settings-field" style="margin-top:12px;">
+                <label for="d-baseurl">Custom Base URL (optional — for local gateways or OpenAI-compatible proxies)</label>
+                <input id="d-baseurl" type="text" placeholder="Leave blank for default provider endpoint" />
+              </div>
+            </details>
+          </div>
+
+          <!-- Sub-Tab 2: Voice & Audio -->
+          <div id="set-panel-voice" class="settings-subpanel hidden">
+            <div class="perm-section-label" style="margin-bottom:8px;">Choose how MIKO talks with you</div>
+            <div id="voice-mode-cards" class="voice-mode-grid" role="radiogroup" aria-label="Voice conversation mode">
+              <button type="button" class="perm-preset-card" data-vmode="gemini_live">
+                <div class="perm-preset-head"><strong>Gemini Live · Real-Time Native Audio</strong><span class="perm-rec-tag">Fastest</span></div>
+                <p>Sub-second speech-to-speech with natural interruption, Live Vision, and full desktop tools.</p>
+              </button>
+              <button type="button" class="perm-preset-card" data-vmode="standard">
+                <div class="perm-preset-head"><strong>Standard Voice · Classic Neural TTS</strong><span class="perm-tag-muted">18 Languages</span></div>
+                <p>Works with any AI provider (OpenAI, Claude, Ollama) using customizable neural voices.</p>
+              </button>
+            </div>
+            <select id="d-voice-mode" class="hidden" aria-hidden="true">
+              <option value="standard">Standard (STT + Any LLM + Edge TTS)</option>
+              <option value="gemini_live">Gemini Live (Real-Time Native Audio)</option>
+            </select>
+
+            <!-- Dynamic Panel A: Gemini Live -->
+            <div id="voice-panel-live" class="voice-subcard">
+              <div class="settings-grid-2">
+                <div class="settings-field">
+                  <label for="d-live-voice">Live Voice</label>
+                  <select id="d-live-voice">
+                    <option value="Aoede">Aoede · Warm &amp; Breezy</option>
+                    <option value="Kore">Kore · Firm &amp; Clear</option>
+                    <option value="Puck">Puck · Upbeat &amp; Lively</option>
+                    <option value="Charon">Charon · Deep &amp; Informative</option>
+                    <option value="Fenrir">Fenrir · Expressive &amp; Bold</option>
+                    <option value="Leda">Leda · Youthful &amp; Bright</option>
+                    <option value="Orus">Orus · Calm &amp; Grounded</option>
+                    <option value="Zephyr">Zephyr · Crisp &amp; Airy</option>
+                  </select>
+                </div>
+                <div class="settings-field">
+                  <label for="d-live-model-select">Live Model</label>
+                  <div class="row" style="gap:6px;">
+                    <select id="d-live-model-select" style="flex:1; min-width:0;"></select>
+                    <button id="btn-dash-fetch-live-models" type="button" title="Refresh Gemini Live models">↻</button>
+                    <button id="btn-dash-test-live" type="button">Test Live</button>
+                  </div>
+                  <input id="d-live-model" type="text" class="hidden" placeholder="Custom Gemini Live model ID" style="margin-top:6px;" />
+                  <div id="d-live-test-status" class="muted-text" style="font-size:11.5px; margin-top:4px;"></div>
+                </div>
+              </div>
+
+              <div class="settings-toggle-stack">
+                <label class="settings-toggle-row">
+                  <div>
+                    <strong>Live Screen Vision (~1 FPS while talking)</strong>
+                    <div class="muted-text">Streams changed frames automatically so MIKO sees what you point at; respects Privacy Shield.</div>
+                  </div>
+                  <input id="d-live-vision" type="checkbox" checked />
+                </label>
+                <label class="settings-toggle-row">
+                  <div>
+                    <strong>Laptop Speaker Echo Guard</strong>
+                    <div class="muted-text">Prevents MIKO from hearing its own speakers. Uncheck when using headphones for full-duplex.</div>
+                  </div>
+                  <input id="d-live-echo-guard" type="checkbox" checked />
+                </label>
+              </div>
+
+              <details class="perm-advanced" style="margin-top:12px;">
+                <summary>Separate Gemini Live API Key (optional — only if main Brain isn't Gemini)</summary>
+                <div class="settings-field" style="margin-top:10px;">
+                  <label for="d-live-apikey">Live Gemini API Key</label>
+                  <input id="d-live-apikey" type="password" placeholder="Leave blank to reuse your main Gemini API key" />
+                </div>
+              </details>
+            </div>
+
+            <!-- Dynamic Panel B: Standard Voice -->
+            <div id="voice-panel-standard" class="voice-subcard hidden">
+              <div class="settings-grid-2">
+                <div class="settings-field">
+                  <label for="d-lang">Voice Language</label>
+                  <select id="d-lang">
+                    <option value="en-US">English (US)</option>
+                    <option value="en-GB">English (UK)</option>
+                    <option value="en-IN">English (India)</option>
+                    <option value="en-AU">English (Australia)</option>
+                    <option value="hi-IN">Hindi (hi-IN)</option>
+                    <option value="ar-AE">Arabic (UAE)</option>
+                    <option value="ar-SA">Arabic (Saudi)</option>
+                    <option value="es-ES">Spanish (Spain)</option>
+                    <option value="es-MX">Spanish (Mexico)</option>
+                    <option value="fr-FR">French (fr-FR)</option>
+                    <option value="de-DE">German (de-DE)</option>
+                    <option value="it-IT">Italian (it-IT)</option>
+                    <option value="pt-BR">Portuguese (Brazil)</option>
+                    <option value="ja-JP">Japanese (ja-JP)</option>
+                    <option value="ko-KR">Korean (ko-KR)</option>
+                    <option value="zh-CN">Chinese (Mandarin)</option>
+                    <option value="ru-RU">Russian (ru-RU)</option>
+                    <option value="tr-TR">Turkish (tr-TR)</option>
+                  </select>
+                </div>
+                <div class="settings-field">
+                  <label for="d-voice">Neural Voice</label>
+                  <div class="row" style="gap:6px;">
+                    <select id="d-voice" style="flex:1; min-width:0;">
+                      <option value="en-US-AvaNeural">Ava (US · Warm &amp; Natural)</option>
+                      <option value="en-US-JennyNeural">Jenny (US · Energetic)</option>
+                      <option value="en-US-AndrewNeural">Andrew (US · Warm Male)</option>
+                    </select>
+                    <button id="d-test-voice" type="button" title="Preview selected voice in language">▶ Preview</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-grid-2" style="margin-top:14px;">
+                <div class="settings-field">
+                  <div class="settings-slider-head">
+                    <label for="d-tts-rate">Speech Speed</label>
+                    <span id="d-tts-rate-val" class="slider-readout">+8%</span>
+                  </div>
+                  <input id="d-tts-rate" type="range" min="-30" max="40" step="2" value="8" />
+                </div>
+                <div class="settings-field">
+                  <div class="settings-slider-head">
+                    <label for="d-tts-pitch">Voice Pitch</label>
+                    <span id="d-tts-pitch-val" class="slider-readout">+4 Hz</span>
+                  </div>
+                  <input id="d-tts-pitch" type="range" min="-20" max="20" step="2" value="4" />
+                </div>
+              </div>
+
+              <div class="settings-toggle-stack">
+                <label class="settings-toggle-row">
+                  <div>
+                    <strong>Speak Replies Aloud</strong>
+                    <div class="muted-text">Reads short answers and crisp 2-sentence executive summaries for long reports.</div>
+                  </div>
+                  <input id="d-tts" type="checkbox" />
+                </label>
+                <label class="settings-toggle-row">
+                  <div>
+                    <strong>Voice Interrupt (Barge-In)</strong>
+                    <div class="muted-text">Speak over MIKO mid-sentence to interrupt and give a new instruction immediately.</div>
+                  </div>
+                  <input id="d-barge-in" type="checkbox" />
+                </label>
               </div>
             </div>
           </div>
-          <div id="d-save-status" class="muted-text" style="margin-top:8px;"></div>
+
+          <!-- Sub-Tab 3: Wake & Mic -->
+          <div id="set-panel-wake" class="settings-subpanel hidden">
+            <label class="settings-toggle-row" style="margin-top:0;">
+              <div>
+                <strong>Always-On Wake Word Listener</strong>
+                <div class="muted-text">Say a wake phrase anytime to start talking. Stays listening until you say &ldquo;go to sleep&rdquo; or click Mic off.</div>
+              </div>
+              <input id="d-wake" type="checkbox" />
+            </label>
+
+            <div class="settings-field" style="margin-top:14px;">
+              <label for="d-wake-phrases">Wake Phrases (comma-separated)</label>
+              <input id="d-wake-phrases" type="text" placeholder="hey miko, miko wake up, wake up buddy" />
+            </div>
+
+            <div class="voice-subcard" style="margin-top:14px;">
+              <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:10px; align-items:center;">
+                <div>
+                  <div class="row" style="gap:8px; align-items:center;">
+                    <strong style="font-size:13.5px;">Personal &ldquo;Hey MIKO&rdquo; Voice Enrollment</strong>
+                    <span id="d-local-ready-badge" class="local-ready-badge">Checking…</span>
+                  </div>
+                  <div id="d-local-voice-status" class="muted-text" style="font-size:12px; margin-top:3px;">Checking local ONNX runtime &amp; models...</div>
+                </div>
+                <div class="row" style="gap:8px;">
+                  <button id="btn-dash-enroll-wake" type="button" class="primary">Enroll &ldquo;Hey MIKO&rdquo; (1.8s)</button>
+                  <button id="btn-dash-clear-enroll" type="button">Clear</button>
+                </div>
+              </div>
+            </div>
+
+            <details class="perm-advanced" style="margin-top:14px;">
+              <summary>Advanced Local Wake &amp; ONNX Tuning (Engine Mode, Sensitivity, Re-download)</summary>
+              <div style="margin-top:12px;" class="settings-grid-2">
+                <div class="settings-field">
+                  <label for="d-wake-engine">Wake Engine Mode</label>
+                  <select id="d-wake-engine">
+                    <option value="hybrid">Hybrid (Local VAD + Local Wake + STT Fallback)</option>
+                    <option value="local">Local Offline Only (Zero Cloud Idle Calls)</option>
+                    <option value="cloud">Cloud STT Only</option>
+                  </select>
+                </div>
+                <div class="settings-field">
+                  <label for="d-local-wake-model">Local Wake Model</label>
+                  <select id="d-local-wake-model">
+                    <option value="enrolled_miko">Personal &ldquo;Hey MIKO&rdquo; (Voice Enrolled)</option>
+                    <option value="hey_jarvis">Hey Jarvis (openWakeWord ONNX)</option>
+                    <option value="hey_mycroft">Hey Mycroft (openWakeWord ONNX)</option>
+                    <option value="alexa">Alexa (openWakeWord ONNX)</option>
+                    <option value="hey_rhasspy">Hey Rhasspy (openWakeWord ONNX)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="settings-field" style="margin-top:12px;">
+                <div class="settings-slider-head">
+                  <label for="d-wake-sensitivity">Wake Sensitivity</label>
+                  <span id="d-wake-sens-val" class="slider-readout">0.55</span>
+                </div>
+                <input id="d-wake-sensitivity" type="range" min="0.25" max="0.90" step="0.05" value="0.55" />
+              </div>
+              <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:10px; margin-top:12px; align-items:center;">
+                <label class="inline-check"><input id="d-local-vad" type="checkbox" /> Local Neural VAD (Silero ONNX)</label>
+                <button id="btn-dash-download-local" type="button">Download Local Models (~4.5 MB)</button>
+              </div>
+            </details>
+          </div>
+
+          <!-- Sub-Tab 4: Search & Display -->
+          <div id="set-panel-more" class="settings-subpanel hidden">
+            <div class="settings-grid-2">
+              <div class="settings-field">
+                <label for="d-search-provider">Web Search Engine</label>
+                <select id="d-search-provider">
+                  <option value="auto">Auto (Free Open-Web Cascade)</option>
+                  <option value="tavily">Tavily Search API (Optional Key)</option>
+                  <option value="brave">Brave Search API (Optional Key)</option>
+                  <option value="serper">Serper Google API (Optional Key)</option>
+                </select>
+              </div>
+              <div class="settings-field">
+                <label for="d-search-apikey">Search API Key (optional)</label>
+                <input id="d-search-apikey" type="password" placeholder="Leave blank for free multi-engine search" />
+              </div>
+            </div>
+
+            <div class="settings-toggle-row" style="margin-top:14px;">
+              <div>
+                <strong>Notch Vertical Offset (px)</strong>
+                <div class="muted-text">Distance from the top of your screen below your laptop camera notch.</div>
+              </div>
+              <input id="d-y-offset" type="number" min="0" max="120" style="width:86px; text-align:center;" />
+            </div>
+          </div>
         </div>
       </section>
 
