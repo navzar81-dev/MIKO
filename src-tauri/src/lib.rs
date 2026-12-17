@@ -3104,6 +3104,72 @@ fn clear_screen_overlay(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) 
 }
 
 #[tauri::command]
+fn move_hud_by(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, dx: f64, dy: f64) {
+    if let Some(win) = app.get_webview_window("hud") {
+        if let (Ok(pos), Ok(size), Ok(sf)) = (win.outer_position(), win.outer_size(), win.scale_factor()) {
+            let mut nx = pos.x as f64 / sf + dx;
+            let mut ny = pos.y as f64 / sf + dy;
+            let hw = size.width as f64 / sf;
+            let hh = size.height as f64 / sf;
+            let mon_opt = win
+                .current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| win.primary_monitor().ok().flatten());
+            if let Some(mon) = mon_opt {
+                let mx = mon.position().x as f64 / sf;
+                let my = mon.position().y as f64 / sf;
+                let mw = mon.size().width as f64 / sf;
+                let mh = mon.size().height as f64 / sf;
+                let (cx, cy) = config::compute_hud_position(Some((nx, ny)), mx, my, mw, mh, hw, hh);
+                nx = cx;
+                ny = cy;
+            }
+            let _ = win.set_position(LogicalPosition::new(nx, ny));
+            state.overlay.set_hud_saved_pos(Some((nx, ny)));
+        }
+    }
+}
+
+#[tauri::command]
+fn save_hud_position(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    if let Some(win) = app.get_webview_window("hud") {
+        if let (Ok(pos), Ok(sf)) = (win.outer_position(), win.scale_factor()) {
+            let x = (pos.x as f64 / sf).round();
+            let y = (pos.y as f64 / sf).round();
+            state.overlay.set_hud_saved_pos(Some((x, y)));
+            let mut cfg = state.cfg.lock().unwrap();
+            cfg.ui.hud_x = Some(x);
+            cfg.ui.hud_y = Some(y);
+            save_config(&cfg);
+        }
+    }
+}
+
+#[tauri::command]
+fn reset_hud_position(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    {
+        let mut cfg = state.cfg.lock().unwrap();
+        cfg.ui.hud_x = None;
+        cfg.ui.hud_y = None;
+        save_config(&cfg);
+    }
+    state.overlay.set_hud_saved_pos(None);
+    state.overlay.reposition_hud(&app);
+}
+
+#[tauri::command]
+fn resize_hud(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, width: f64, height: f64) {
+    let w = width.clamp(180.0, 680.0);
+    let h = height.clamp(38.0, 56.0);
+    state.overlay.set_hud_size(w, h);
+    if let Some(win) = app.get_webview_window("hud") {
+        let _ = win.set_size(LogicalSize::new(w, h));
+    }
+    state.overlay.reposition_hud(&app);
+}
+
+#[tauri::command]
 fn set_execution_mode(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, mode: String) -> String {
     let norm = config::normalize_execution_mode(&mode).to_string();
     let updated = {
@@ -3769,6 +3835,7 @@ pub fn run() {
         cfg.privacy.private_app.clone(),
         cfg.ui.pill_theme.clone(),
     );
+    overlay_mgr.set_hud_saved_pos(cfg.ui.hud_x.zip(cfg.ui.hud_y));
 
     let state = Arc::new(AppState {
         cfg: Mutex::new(cfg),
@@ -3855,6 +3922,11 @@ pub fn run() {
                     let st = window.state::<Arc<AppState>>();
                     st.thinking_open.store(false, Ordering::SeqCst);
                     let _ = window.app_handle().emit("miko-event", json!({"event": "thinking_toggled", "data": {"open": false}}));
+                }
+            } else if window.label() == "hud" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let _ = window.hide();
+                    api.prevent_close();
                 }
             } else if window.label() == "permission" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
@@ -4207,6 +4279,10 @@ pub fn run() {
             send_report_to_word,
             get_overlay_state,
             clear_screen_overlay,
+            move_hud_by,
+            save_hud_position,
+            reset_hud_position,
+            resize_hud,
             set_execution_mode,
             save_privacy_config,
             save_app_notes,
@@ -6044,5 +6120,21 @@ mod tests {
         hands::record_ai_cursor(500, 500);
         hands::reset_ai_control_session();
         assert!(hands::check_human_takeover(85).is_none());
+    }
+
+    #[test]
+    fn test_hud_default_position_and_config_compat() {
+        let legacy_json = r#"{"notch_y_offset": 8, "theme_mode": "dark"}"#;
+        let ui: config::UIConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(ui.hud_x, None);
+        assert_eq!(ui.hud_y, None);
+
+        // Default placement: Bottom-Center above taskbar, completely clear of top-right window controls
+        let (dx, dy) = config::compute_hud_position(None, 0.0, 0.0, 1920.0, 1080.0, 380.0, 44.0);
+        assert_eq!((dx, dy), (770.0, 974.0));
+
+        // Out-of-bounds saved coordinates clamp safely inside monitor bounds
+        let (cx, cy) = config::compute_hud_position(Some((2500.0, -40.0)), 0.0, 0.0, 1920.0, 1080.0, 380.0, 44.0);
+        assert_eq!((cx, cy), (1532.0, 8.0));
     }
 }

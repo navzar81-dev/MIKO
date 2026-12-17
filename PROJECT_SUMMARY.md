@@ -1,19 +1,19 @@
 # MIKO Project Summary & Architecture Guide
 
-**Version:** `1.9.3` (Pure Rust + Tauri v2 Edition)  
+**Version:** `1.9.4` (Pure Rust + Tauri v2 Edition)  
 **Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
 **Website Companion Directory:** `C:\Users\User\Software Projects\miko-assistant\website`  
-**Status:** `v1.9.3` production-built (`3.83 MiB` / `4,013,192` bytes signed NSIS installer), tested (`84 passed; 0 failed`), tagged (`v1.9.3`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
+**Status:** `v1.9.4` production-built (`3.84 MiB` / `4,021,520` bytes signed NSIS installer), tested (`85 passed; 0 failed`), tagged (`v1.9.4`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
 
 ---
 
 ## 1. Project Overview & Live Links
 
-**MIKO** is an ultra-lightweight (`3.83 MiB` / `4,013,192` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
+**MIKO** is an ultra-lightweight (`3.84 MiB` / `4,021,520` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
 
-- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.9.3`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
+- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.9.4`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
 - **Live Website & Auto-Updater (Cloudflare Pages):** https://miko-assistant.pages.dev (`https://miko-assistant.pages.dev/updates/latest.json`)
-  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `c31ed222-7a1c-4c65-a63a-286d64cc3072`)
+  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `1b4a6a57-293c-4a88-aa3f-2b8d472f49d4`)
   - **Cloudflare Account ID:** `16ce5291fa2973025e9e59f160030258` (`navzar81@gmail.com`)
 - **License:** Apache License, Version 2.0 (`LICENSE`)
 - **Legal & EULA:** `TERMS.md`, `website/terms.html`, and bundled NSIS `EULA.txt` (`bundle.licenseFile: "../EULA.txt"`)
@@ -39,8 +39,9 @@
   - `memory.rs` — Persistent SQLite + FTS5 database (`messages`/`messages_fts`, `facts`/`facts_fts`, `session_summaries`, `token_usage`, `audit_log`, `lessons`, `scheduled_jobs`, `skill_drafts`)
   - `mcp.rs` — Model Context Protocol (MCP) Hub supporting `stdio`/HTTP servers, Streamable HTTP/SSE parsing, custom headers, `Mcp-Session-Id`, and `mcp_config.json` import
   - `skills.rs` — Bundled & custom Markdown skills loader (`%USERPROFILE%\.miko-rust\custom_skills/`)
-- **`ui/` (22 Vanilla HTML/CSS/JS Frontend Files)**
-  - `overlay.html`, `overlay.css`, `overlay.js` — Transparent, frameless, always-on-top, 100% click-through full-screen AR overlay (`setIgnoreCursorEvents(true)`) with 60 FPS `requestAnimationFrame` interpolation for floating head-tracked name pills, static badges/text/boxes/circles/arrows, subtle top-right HUD, and auto-expiry
+- **`ui/` (25 Vanilla HTML/CSS/JS Frontend Files)**
+  - `hud.html`, `hud.css`, `hud.js` — Dedicated tight-fitting frameless floating `"hud"` window for the Live AR Status Dock: defaults to Bottom-Center above the taskbar, pointer-capture draggable anywhere on screen with persisted `(hud_x, hud_y)` coordinates, auto-resized to hug pill content, double-click reset to Bottom-Center, 12-colorway theme sync, and one-click `×` dismiss button
+  - `overlay.html`, `overlay.css`, `overlay.js` — Transparent, frameless, always-on-top, 100% click-through full-screen AR overlay (`setIgnoreCursorEvents(true)`) with 60 FPS `requestAnimationFrame` interpolation for floating head-tracked name pills, Flying Mini-MIKO Bezier flights, static badges/text/boxes/circles/arrows/cards/steps/ink, Working Aura & privacy shields, and auto-expiry
   - `index.html`, `styles.css`, `app.js` — Floating pill (`124×64`), startup countdown `#boot-badge`, quadrant-aware drag-resizable Bento Companion Drawer (8 edge/corner handles incl. top handles when opened upward + double-click reset), rich Markdown chat + collapsible Work Steps + Copy/Open Report + `#btn-workspace` pop-out, live `.msg.assistant.streaming` bubble, 3-step Setup Wizard, Stop button, 👍/👎 feedback, quick settings
   - `workspace.html`, `workspace.css`, `workspace.js` — Detachable `1060×720` split-pane MIKO Workspace window (left live-synced chat + composer; right editorial Research & Report Canvas with Rendered/Raw, Copy Formatted, Copy MD, Save `.md`, Open in Word, Pin on Top, Auto-Open Reports)
   - `markdown.js`, `markdown.css` — Shared zero-dependency HTML-escaped Markdown renderer (headings, lists, blockquotes, scrollable tables, fenced code blocks w/ Copy, clickable links & source chips)
@@ -55,9 +56,9 @@
 
 ### B. Companion Website (`miko-assistant/website/`)
 - `index.html`, `styles.css`, `app.js`, `terms.html`
-- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.9.3`)
+- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.9.4`)
 - `assets/` — Theme-synced `1080×1080` H.264 looping launch videos & posters (Dark & Light)
-- `downloads/MIKO_1.9.3_x64-setup.exe` (`3.83 MiB` / `4,013,192` bytes; prior `1.0.0`–`1.9.2` installers archived in `downloads/`)
+- `downloads/MIKO_1.9.4_x64-setup.exe` (`3.84 MiB` / `4,021,520` bytes; prior `1.0.0`–`1.9.3` installers archived in `downloads/`)
 
 ### C. Runtime User Data & Local Install (Outside Repo)
 - **User Data (`%USERPROFILE%\.miko-rust\`):** `config.json`, `miko_memory.db`, `custom_skills/`, `voice_debug.log`, `last_click_debug.jpg`

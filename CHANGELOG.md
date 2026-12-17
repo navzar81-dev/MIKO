@@ -5,6 +5,11 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.4] - 2026-12-17
+
+### Added
+- **Floating, Draggable Live AR Status Dock (`hud.html`, `hud.css`, `hud.js`, `overlay.rs`, `lib.rs`, `config.rs`)**: Moved the Live AR Status Dock (`DRIVE · Live Vision · Watching screen | Esc ×2`) out of the full-screen click-through overlay into a dedicated, tight-fitting frameless floating `"hud"` window that **defaults to Bottom-Center** above the taskbar (never blocking window Minimize/Maximize/Close controls), can be **dragged freely anywhere on screen** with persistent coordinates (`hud_x`, `hud_y`), auto-resizes to hug its pill content with zero invisible click-blocking margins, snaps back to Bottom-Center on **double-click**, syncs with all 12 capsule colorways, and adds a one-click **`×` dismiss button** to hide the dock and clear screen overlays.
+
 ## [1.9.3] - 2026-12-17
 
 ### Added

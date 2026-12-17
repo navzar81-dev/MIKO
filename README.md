@@ -2,12 +2,12 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.9.3%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Installer](https://img.shields.io/badge/Installer-v1.9.4%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
 **Website & Windows Installer:** https://miko-assistant.pages.dev
 
-**MIKO** is an ultra-lightweight (**3.83 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot (**12 customizable glossy capsule colorways** via **Dashboard → Appearance** and Quick Settings), orbiting state borders, **Animated AR Working Window v2** (Flying Mini-MIKO Bezier arc + comet trail + click ripple, animated corner-bracket reticles, curved SVG arrows, pen/highlighter ink, numbered step badges, MIKO-branded frosted glass cards, UIA element anchoring, Working Aura & Guide Spotlight, and **Live Moving Head-Tagging** via OpenCV Zoo's local ONNX **YuNet**), **4 Execution Modes** (`Drive`, `Background` pointerless UIA, `Dry-Run` visual preview, `Guide` explain & draw only), **Fail-Closed Privacy Shield** (Auto-Mask Password Fields + Single-App Private Mode), **Change-Gated ~1 FPS Live Screen Vision inside Gemini Live**, **Per-App Notes**, **Semantic Risk Floor** (`Send`/`Delete`/`Pay` & messaging newline guard), **Always-On Auto-Listening**, **Smart Folder Opening**, **Ultra-Simple Permissions & Safety**, a **quadrant-aware drag-resizable Bento Companion Drawer**, a **Detachable MIKO Workspace Window (`1060×720`)** with a split-pane **Research & Report Canvas**, **spoken executive summaries**, **Native Windows Hands v2**, **local offline Silero VAD + openWakeWord ONNX**, **18-language neural voices**, **SQLite FTS5 memory**, **Token Usage & Cost Analytics**, a **Proactive Local Scheduler**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
+**MIKO** is an ultra-lightweight (**3.84 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot (**12 customizable glossy capsule colorways** via **Dashboard → Appearance** and Quick Settings), orbiting state borders, **Animated AR Working Window v2** (Flying Mini-MIKO Bezier arc + comet trail + click ripple, animated corner-bracket reticles, curved SVG arrows, pen/highlighter ink, numbered step badges, MIKO-branded frosted glass cards, UIA element anchoring, Working Aura & Guide Spotlight, and **Live Moving Head-Tagging** via OpenCV Zoo's local ONNX **YuNet**), **4 Execution Modes** (`Drive`, `Background` pointerless UIA, `Dry-Run` visual preview, `Guide` explain & draw only), **Fail-Closed Privacy Shield** (Auto-Mask Password Fields + Single-App Private Mode), **Change-Gated ~1 FPS Live Screen Vision inside Gemini Live**, **Per-App Notes**, **Semantic Risk Floor** (`Send`/`Delete`/`Pay` & messaging newline guard), **Always-On Auto-Listening**, **Smart Folder Opening**, **Ultra-Simple Permissions & Safety**, a **quadrant-aware drag-resizable Bento Companion Drawer**, a **Detachable MIKO Workspace Window (`1060×720`)** with a split-pane **Research & Report Canvas**, **spoken executive summaries**, **Native Windows Hands v2**, **local offline Silero VAD + openWakeWord ONNX**, **18-language neural voices**, **SQLite FTS5 memory**, **Token Usage & Cost Analytics**, a **Proactive Local Scheduler**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
 
 <p align="center">
   <img src="docs/screenshots/website-hero.png" alt="MIKO Floating Pill Companion Showcase" width="820" />
@@ -17,9 +17,9 @@
 
 ## Why Rust + Tauri v2?
 
-| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.9.3`) |
+| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.9.4`) |
 |---|---|---|
-| **Installer Size** | ~353 MB | **3.83 MB** (~92× smaller) |
+| **Installer Size** | ~353 MB | **3.84 MB** (~92× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
 | **Startup & RAM** | Heavy multi-process | Instant launch, minimal memory |
 | **Security & Control** | Direct tool execution | 5-Layer Cross-Tool Guardrails + 3-Tier Permissions Gate + SQLite Audit Log |
@@ -193,7 +193,7 @@ npx tauri build -- --offline
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.9.3_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.9.4_x64-setup.exe`
 
 ---
 
@@ -215,9 +215,10 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.9.3`)
+## Versioning & Signed Auto-Updates (`v1.9.4`)
 
-- **Latest (`v1.9.3`)**: **Redesigned Brain, Voice & AI Dashboard Screen (Clean Sub-Tabs)** (`ui/dashboard.html`, `ui/dashboard.css`, `ui/dashboard.js`): Organizes settings into **4 focused sub-tabs** (`1. AI Brain`, `2. Voice & Audio`, `3. Wake & Mic`, `4. Search & Display`) with a live status ribbon + instant auto-save, dynamic 2-card Gemini Live vs Standard Voice switcher, clean single-line slider headers, quiet `✓ Local Models Ready` badge, and collapsed Advanced drawers.
+- **Latest (`v1.9.4`)**: **Floating, Draggable Live AR Status Dock** (`ui/hud.html`, `ui/hud.css`, `ui/hud.js`, `overlay.rs`, `lib.rs`, `config.rs`): Moves the Live AR Status Dock out of the full-screen click-through overlay into a dedicated, tight-fitting frameless floating `"hud"` window defaulting to **Bottom-Center** above the taskbar (never blocking window Minimize/Maximize/Close controls), draggable anywhere on screen with persisted `(hud_x, hud_y)` coordinates, auto-fitted to its pill width with zero dead click-blocking margins, double-click to reset to Bottom-Center, 12-colorway theme sync, and a one-click `×` dismiss button.
+- **`v1.9.3`**: **Redesigned Brain, Voice & AI Dashboard Screen (Clean Sub-Tabs)** (`ui/dashboard.html`, `ui/dashboard.css`, `ui/dashboard.js`): Organizes settings into **4 focused sub-tabs** (`1. AI Brain`, `2. Voice & Audio`, `3. Wake & Mic`, `4. Search & Display`) with a live status ribbon + instant auto-save, dynamic 2-card Gemini Live vs Standard Voice switcher, clean single-line slider headers, quiet `✓ Local Models Ready` badge, and collapsed Advanced drawers.
 - **`v1.9.2`**: **Continuous Voice Listening Stability Hotfix** (`gemini_live.rs`, `hands.rs`, `tools.rs`): Decouples `abort_actions` from exiting Gemini Live so interrupting speech or yielding a click never turns off continuous listening; scopes physical mouse takeover strictly to active 2.5s pointer bursts (`mouse_click`, `mouse_drag`, `click_text` — never `type_text` or `press_hotkey`); and resets AI cursor tracking on each new spoken turn.
 - **`v1.9.1`**: **Hotfix for Dashboard Interactivity & Gemini Live Vision Schema** (`ui/dashboard.js`, `gemini_live.rs`, `overlay.rs`): Fixes duplicate `lvEl` JS declaration in `dashboard.js`, switches Gemini Live Vision frames to `realtimeInput.video` (preventing `gemini-3.1-flash-live-preview` close code `1007` mid-reply), adds WebSocket close diagnostics, and auto-hides the AR overlay when inactive.
 - **`v1.9.0`**: **Animated AR Working Window v2, 4 Execution Modes, Privacy Shield, Live Vision & Per-App Notes** (`overlay.rs`, `ui/overlay.html/css/js`, `hands.rs`, `tools.rs`, `gemini_live.rs`, `config.rs`, `lib.rs`, `ui/index.html/styles.css/app.js`, `ui/dashboard.html/css/js`): 60 FPS Flying Mini-MIKO quadratic Bezier arc + comet trail + click ripple, animated corner-bracket reticles, curved SVG arrows, pen/highlighter ink, numbered step badges, MIKO-branded frosted glass cards, 3 Hz UIA element-anchored tracking, Working Aura & Guide Spotlight, and 12-colorway palette sync; **4 Execution Modes** (`Drive`, `Background` pointerless UIA, `Dry-Run` visual preview, `Guide` explain & draw only) switchable from the Drawer, Dashboard, or voice; **Fail-Closed Privacy Shield** (Auto-Mask Password Fields + Single-App Private Mode with local `🔒 Password hidden from AI` badges); **Change-Gated ~1 FPS Live Screen Vision** inside Gemini Live; **Per-App Notes** (active-app only, never overrides safety); **Semantic Risk Floor** (`Send`/`Delete`/`Pay` & messaging newline guard); **Double-Esc** emergency clear; and stateful 15s instant repeat commands (`"again"`, `"a little more"`).

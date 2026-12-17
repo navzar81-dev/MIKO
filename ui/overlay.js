@@ -13,25 +13,26 @@ const layerEl = document.getElementById("overlay-layer");
 const privacyEl = document.getElementById("privacy-layer");
 const facesEl = document.getElementById("faces-layer");
 const flightEl = document.getElementById("flight-layer");
-const hudEl = document.getElementById("overlay-hud");
-const hudModeEl = document.getElementById("hud-mode-pill");
-const hudPrivateEl = document.getElementById("hud-private-pill");
-const hudVisionEl = document.getElementById("hud-vision-pill");
-const hudTextEl = document.getElementById("overlay-hud-text");
 
 const THEME_PALETTES = {
-  obsidian: { accent: "#34d399", glow: "rgba(52,211,153,0.38)", bg: "linear-gradient(155deg,#1e293b,#090d16)", eye: "#e0f2fe" },
-  pearl:    { accent: "#38bdf8", glow: "rgba(56,189,248,0.38)", bg: "linear-gradient(155deg,#f8fafc,#cbd5e1)", eye: "#0f172a" },
-  emerald:  { accent: "#10b981", glow: "rgba(16,185,129,0.42)", bg: "linear-gradient(155deg,#065f46,#022c22)", eye: "#a7f3d0" },
-  cobalt:   { accent: "#60a5fa", glow: "rgba(96,165,250,0.42)", bg: "linear-gradient(155deg,#1e3a8a,#0f172a)", eye: "#dbeafe" },
-  sakura:   { accent: "#f472b6", glow: "rgba(244,114,182,0.42)", bg: "linear-gradient(155deg,#fce7f3,#fbcfe8)", eye: "#831843" },
-  amber:    { accent: "#fbbf24", glow: "rgba(251,191,36,0.42)", bg: "linear-gradient(155deg,#78350f,#451a03)", eye: "#fef3c7" },
-  violet:   { accent: "#a78bfa", glow: "rgba(167,139,250,0.42)", bg: "linear-gradient(155deg,#4c1d95,#1e1b4b)", eye: "#ede9fe" },
-  crimson:  { accent: "#fb7185", glow: "rgba(251,113,133,0.42)", bg: "linear-gradient(155deg,#881337,#4c0519)", eye: "#ffe4e6" },
+  obsidian: { accent: "#34d399", glow: "rgba(52,211,153,0.38)",  bg: "linear-gradient(155deg,#1e293b,#090d16)", eye: "#e0f2fe" },
+  sapphire: { accent: "#60a5fa", glow: "rgba(96,165,250,0.42)",  bg: "linear-gradient(155deg,#1e3a8a,#0f172a)", eye: "#dbeafe" },
+  cobalt:   { accent: "#60a5fa", glow: "rgba(96,165,250,0.42)",  bg: "linear-gradient(155deg,#1e3a8a,#0f172a)", eye: "#dbeafe" },
+  emerald:  { accent: "#10b981", glow: "rgba(16,185,129,0.42)",  bg: "linear-gradient(155deg,#065f46,#022c22)", eye: "#a7f3d0" },
+  pearl:    { accent: "#38bdf8", glow: "rgba(56,189,248,0.38)",  bg: "linear-gradient(155deg,#f8fafc,#cbd5e1)", eye: "#0f172a" },
   titanium: { accent: "#94a3b8", glow: "rgba(148,163,184,0.38)", bg: "linear-gradient(155deg,#e2e8f0,#94a3b8)", eye: "#0f172a" },
+  amethyst: { accent: "#a78bfa", glow: "rgba(167,139,250,0.42)", bg: "linear-gradient(155deg,#4c1d95,#1e1b4b)", eye: "#ede9fe" },
+  violet:   { accent: "#a78bfa", glow: "rgba(167,139,250,0.42)", bg: "linear-gradient(155deg,#4c1d95,#1e1b4b)", eye: "#ede9fe" },
+  coral:    { accent: "#fb7185", glow: "rgba(251,113,133,0.42)", bg: "linear-gradient(155deg,#9f1239,#4c0519)", eye: "#ffe4e6" },
+  crimson:  { accent: "#fb7185", glow: "rgba(251,113,133,0.42)", bg: "linear-gradient(155deg,#881337,#4c0519)", eye: "#ffe4e6" },
+  copper:   { accent: "#fbbf24", glow: "rgba(251,191,36,0.42)",  bg: "linear-gradient(155deg,#78350f,#451a03)", eye: "#fef3c7" },
+  amber:    { accent: "#fbbf24", glow: "rgba(251,191,36,0.42)",  bg: "linear-gradient(155deg,#78350f,#451a03)", eye: "#fef3c7" },
+  teal:     { accent: "#22d3ee", glow: "rgba(34,211,238,0.42)",  bg: "linear-gradient(155deg,#115e59,#042f2e)", eye: "#cffafe" },
+  sakura:   { accent: "#f472b6", glow: "rgba(244,114,182,0.42)", bg: "linear-gradient(155deg,#fce7f3,#fbcfe8)", eye: "#831843" },
+  cyber:    { accent: "#c084fc", glow: "rgba(192,132,252,0.44)", bg: "linear-gradient(155deg,#3b0764,#020617)", eye: "#f3e8ff" },
   midnight: { accent: "#818cf8", glow: "rgba(129,140,248,0.42)", bg: "linear-gradient(155deg,#1e1b4b,#020617)", eye: "#e0e7ff" },
   sage:     { accent: "#6ee7b7", glow: "rgba(110,231,183,0.38)", bg: "linear-gradient(155deg,#14532d,#052e16)", eye: "#dcfce7" },
-  arctic:   { accent: "#22d3ee", glow: "rgba(34,211,238,0.42)", bg: "linear-gradient(155deg,#ecfeff,#cffafe)", eye: "#164e63" },
+  arctic:   { accent: "#22d3ee", glow: "rgba(34,211,238,0.42)",  bg: "linear-gradient(155deg,#ecfeff,#cffafe)", eye: "#164e63" },
 };
 
 let currentAnnotations = [];
@@ -441,53 +442,6 @@ function renderAnnotations() {
   }
 }
 
-function updateHud() {
-  if (!hudEl) return;
-  const h = currentHud || {};
-  const mode = String(h.mode || "drive");
-  const modeLabel = mode === "dry_run" ? "Dry-Run" : mode.charAt(0).toUpperCase() + mode.slice(1);
-  if (hudModeEl) {
-    hudModeEl.textContent = modeLabel;
-    hudModeEl.className = `hud-mode-pill mode-${mode}`;
-  }
-  if (hudPrivateEl) {
-    hudPrivateEl.classList.toggle("hidden", !h.private_mode);
-    hudPrivateEl.textContent = h.private_app ? `🔒 ${h.private_app}` : "🔒 Private";
-  }
-  if (hudVisionEl) {
-    hudVisionEl.classList.toggle("hidden", !h.live_vision);
-  }
-
-  const hasContent =
-    trackingActive ||
-    currentAnnotations.length > 0 ||
-    activeFlights.size > 0 ||
-    !!currentAura ||
-    currentPasswordShields.length > 0 ||
-    h.live_vision ||
-    h.private_mode ||
-    mode === "guide" ||
-    mode === "dry_run";
-
-  hudEl.classList.toggle("hidden", !hasContent);
-  if (!hasContent || !hudTextEl) return;
-
-  if (h.step_text) {
-    hudTextEl.textContent = h.step_text;
-  } else if (trackingActive) {
-    const n = targetFaces.size;
-    hudTextEl.textContent = `Tracking ${n} ${n === 1 ? "person" : "people"}`;
-  } else if (mode === "guide") {
-    hudTextEl.textContent = "Guide Mode (draw only)";
-  } else if (mode === "dry_run") {
-    hudTextEl.textContent = "Dry-Run Preview";
-  } else if (h.live_vision) {
-    hudTextEl.textContent = "Watching screen";
-  } else {
-    hudTextEl.textContent = "MIKO AR Active";
-  }
-}
-
 function ensureFaceElement(id, face) {
   let st = smoothFaces.get(id);
   const cx = normToPxX(face.x + face.w * 0.5);
@@ -623,7 +577,6 @@ function animationTick(nowTs) {
         if (fl.rippleEl) fl.rippleEl.remove();
         if (fl.bubbleEl) fl.bubbleEl.remove();
         activeFlights.delete(id);
-        updateHud();
       }
     }
   }
@@ -676,7 +629,6 @@ function applyOverlayPayload(payload) {
   renderAura();
   renderPrivacyShields();
   renderAnnotations();
-  updateHud();
   if (smoothFaces.size > 0 || activeFlights.size > 0) {
     ensureRaf();
   }
@@ -684,16 +636,12 @@ function applyOverlayPayload(payload) {
 
 setInterval(() => {
   const now = Date.now();
-  let changed = false;
   if (currentAnnotations.some((a) => a.expires_at_ms && a.expires_at_ms <= now)) {
     renderAnnotations();
-    changed = true;
   }
   if (currentAura && currentAura.expires_at_ms && currentAura.expires_at_ms <= now) {
     renderAura();
-    changed = true;
   }
-  if (changed) updateHud();
 }, 400);
 
 window.addEventListener("resize", () => {

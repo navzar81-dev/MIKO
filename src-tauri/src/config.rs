@@ -90,6 +90,8 @@ pub struct UIConfig {
     pub drawer_width: u32,
     pub drawer_height: u32,
     pub auto_open_workspace: bool,
+    pub hud_x: Option<f64>,
+    pub hud_y: Option<f64>,
 }
 
 impl Default for UIConfig {
@@ -101,12 +103,35 @@ impl Default for UIConfig {
             drawer_width: 460,
             drawer_height: 398,
             auto_open_workspace: true,
+            hud_x: None,
+            hud_y: None,
         }
     }
 }
 
 pub fn clamp_drawer_size(w: f64, h: f64) -> (f64, f64) {
     (w.clamp(360.0, 920.0), h.clamp(300.0, 820.0))
+}
+
+pub fn compute_hud_position(
+    saved: Option<(f64, f64)>,
+    mon_x: f64,
+    mon_y: f64,
+    mon_w: f64,
+    mon_h: f64,
+    hud_w: f64,
+    hud_h: f64,
+) -> (f64, f64) {
+    let m = 8.0;
+    let max_x = (mon_x + mon_w - hud_w - m).max(mon_x + m);
+    let max_y = (mon_y + mon_h - hud_h - m).max(mon_y + m);
+    if let Some((sx, sy)) = saved {
+        (sx.clamp(mon_x + m, max_x), sy.clamp(mon_y + m, max_y))
+    } else {
+        let x = (mon_x + (mon_w - hud_w) / 2.0).clamp(mon_x + m, max_x);
+        let y = (mon_y + mon_h - hud_h - 62.0).clamp(mon_y + m, max_y);
+        (x, y)
+    }
 }
 
 pub fn default_tool_policies() -> BTreeMap<String, String> {

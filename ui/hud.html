@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MIKO Status Dock</title>
+  <link rel="stylesheet" href="hud.css" />
+</head>
+<body>
+  <div id="hud-pill" class="hud-pill" title="Drag anywhere to move · Double-click to reset to bottom-center">
+    <span id="hud-grip" class="hud-grip" aria-hidden="true">
+      <svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor">
+        <circle cx="2" cy="2" r="1.15" />
+        <circle cx="6" cy="2" r="1.15" />
+        <circle cx="2" cy="6" r="1.15" />
+        <circle cx="6" cy="6" r="1.15" />
+        <circle cx="2" cy="10" r="1.15" />
+        <circle cx="6" cy="10" r="1.15" />
+      </svg>
+    </span>
+    <span class="hud-miko-mark" aria-hidden="true"><span></span><span></span></span>
+    <span id="hud-mode-pill" class="hud-mode-pill">Drive</span>
+    <span id="hud-private-pill" class="hud-private-pill hidden">Private</span>
+    <span id="hud-vision-pill" class="hud-vision-pill hidden"><span class="hud-vision-dot"></span>Live Vision</span>
+    <span id="hud-text" class="hud-text">Watching screen</span>
+    <span class="hud-esc">Esc ×2</span>
+    <button id="hud-close" class="hud-close" type="button" aria-label="Hide status dock and clear overlay" title="Hide status dock &amp; clear overlay (Esc ×2)">×</button>
+  </div>
+
+  <script src="hud.js"></script>
+</body>
+</html>

@@ -591,6 +591,8 @@ pub struct OverlayManager {
     aura: Mutex<Option<WorkingAura>>,
     password_shields: Mutex<Vec<[f32; 4]>>,
     hud: Mutex<OverlayHudState>,
+    hud_saved_pos: Mutex<Option<(f64, f64)>>,
+    hud_size: Mutex<(f64, f64)>,
     anchor_thread_active: Arc<AtomicBool>,
 }
 
@@ -606,7 +608,83 @@ impl OverlayManager {
             aura: Mutex::new(None),
             password_shields: Mutex::new(Vec::new()),
             hud: Mutex::new(OverlayHudState::default()),
+            hud_saved_pos: Mutex::new(None),
+            hud_size: Mutex::new((380.0, 44.0)),
             anchor_thread_active: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn set_hud_saved_pos(&self, pos: Option<(f64, f64)>) {
+        *self.hud_saved_pos.lock().unwrap() = pos;
+    }
+
+    pub fn set_hud_size(&self, w: f64, h: f64) {
+        *self.hud_size.lock().unwrap() = (w, h);
+    }
+
+    pub fn is_hud_active(&self) -> bool {
+        if self.tracking_active.load(Ordering::SeqCst) {
+            return true;
+        }
+        let now = now_ms();
+        let has_anns = {
+            let mut anns = self.annotations.lock().unwrap();
+            anns.retain(|a| a.expires_at_ms.map(|e| e > now).unwrap_or(true));
+            !anns.is_empty()
+        };
+        if has_anns {
+            return true;
+        }
+        let has_aura = {
+            let mut au = self.aura.lock().unwrap();
+            if let Some(ref a) = *au {
+                if a.expires_at_ms.map(|e| e <= now).unwrap_or(false) {
+                    *au = None;
+                }
+            }
+            au.is_some()
+        };
+        if has_aura {
+            return true;
+        }
+        if !self.password_shields.lock().unwrap().is_empty() {
+            return true;
+        }
+        let hud = self.hud.lock().unwrap();
+        hud.live_vision || hud.private_mode || hud.mode == "guide" || hud.mode == "dry_run"
+    }
+
+    pub fn reposition_hud(&self, app: &AppHandle) {
+        if let Some(win) = app.get_webview_window("hud") {
+            let saved = *self.hud_saved_pos.lock().unwrap();
+            let (hw, hh) = *self.hud_size.lock().unwrap();
+            let mon_opt = win
+                .current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| win.primary_monitor().ok().flatten());
+            if let (Some(mon), Ok(sf)) = (mon_opt, win.scale_factor()) {
+                let mx = mon.position().x as f64 / sf;
+                let my = mon.position().y as f64 / sf;
+                let mw = mon.size().width as f64 / sf;
+                let mh = mon.size().height as f64 / sf;
+                let (x, y) = crate::config::compute_hud_position(saved, mx, my, mw, mh, hw, hh);
+                let _ = win.set_position(LogicalPosition::new(x, y));
+            }
+        }
+    }
+
+    pub fn show_hud_window(&self, app: &AppHandle) {
+        if let Some(win) = app.get_webview_window("hud") {
+            self.reposition_hud(app);
+            let _ = win.set_always_on_top(true);
+            let _ = win.show();
+        }
+    }
+
+    pub fn hide_hud_window(app: &AppHandle) {
+        if let Some(win) = app.get_webview_window("hud") {
+            let _ = win.hide();
         }
     }
 
@@ -694,7 +772,9 @@ impl OverlayManager {
     }
 
     pub fn emit_state(&self, app: &AppHandle) {
-        let _ = app.emit_to("overlay", "overlay-update", self.snapshot_json());
+        let snap = self.snapshot_json();
+        let _ = app.emit_to("overlay", "overlay-update", snap.clone());
+        let _ = app.emit_to("hud", "overlay-update", snap);
     }
 
     pub fn trigger_flight(
@@ -777,6 +857,7 @@ impl OverlayManager {
             });
         }
         show_overlay_window(app);
+        self.show_hud_window(app);
         self.emit_state(app);
     }
 
@@ -794,6 +875,7 @@ impl OverlayManager {
             self.set_working_aura(app, rect, &title, true, false, Some(6.0));
         } else if has_pwd {
             show_overlay_window(app);
+            self.show_hud_window(app);
             self.emit_state(app);
         } else {
             self.emit_state(app);
@@ -833,13 +915,15 @@ impl OverlayManager {
         }
         if self.is_active() {
             show_overlay_window(app);
-            self.emit_state(app);
-        } else {
-            self.emit_state(app);
-            if let Some(win) = app.get_webview_window("overlay") {
-                let _ = win.hide();
-            }
+        } else if let Some(win) = app.get_webview_window("overlay") {
+            let _ = win.hide();
         }
+        if self.is_hud_active() {
+            self.show_hud_window(app);
+        } else {
+            Self::hide_hud_window(app);
+        }
+        self.emit_state(app);
     }
 
     pub fn draw_items(self: &Arc<Self>, app: &AppHandle, items: Vec<Value>, clear_previous: bool) -> Result<String, String> {
@@ -932,6 +1016,7 @@ impl OverlayManager {
             self.set_working_aura(app, sr, &st, false, true, Some(15.0));
         }
         show_overlay_window(app);
+        self.show_hud_window(app);
         self.emit_state(app);
 
         if has_anchored && !self.anchor_thread_active.swap(true, Ordering::SeqCst) {
@@ -1009,6 +1094,7 @@ impl OverlayManager {
         }
 
         show_overlay_window(app);
+        self.show_hud_window(app);
 
         // If already tracking, just emit updated names immediately
         if self.tracking_active.load(Ordering::SeqCst) {
@@ -1073,6 +1159,7 @@ impl OverlayManager {
         if let Some(win) = app.get_webview_window("overlay") {
             let _ = win.hide();
         }
+        Self::hide_hud_window(app);
     }
 }
 
