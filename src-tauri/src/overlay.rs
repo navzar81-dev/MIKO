@@ -928,6 +928,7 @@ impl OverlayManager {
 
     pub fn draw_items(self: &Arc<Self>, app: &AppHandle, items: Vec<Value>, clear_previous: bool) -> Result<String, String> {
         let now = now_ms();
+        let (_, _, mon_w, mon_h) = crate::hands::primary_monitor_bounds();
         let mut parsed = Vec::new();
         let mut has_anchored = false;
         let mut spotlight_rect: Option<([f32; 4], String)> = None;
@@ -936,39 +937,97 @@ impl OverlayManager {
             let id = *next_id;
             *next_id += 1;
             let kind = raw["kind"].as_str().unwrap_or("badge").to_string();
-            let mut x = raw["x"].as_f64().unwrap_or(500.0) as f32;
-            let mut y = raw["y"].as_f64().unwrap_or(500.0) as f32;
-            let mut w = raw["w"].as_f64().unwrap_or(120.0) as f32;
-            let mut h = raw["h"].as_f64().unwrap_or(80.0) as f32;
-            let x2 = raw["x2"].as_f64().unwrap_or(x as f64) as f32;
-            let y2 = raw["y2"].as_f64().unwrap_or(y as f64) as f32;
+            let raw_x = raw["x"].as_f64().unwrap_or(500.0) as f32;
+            let raw_y = raw["y"].as_f64().unwrap_or(500.0) as f32;
+            let raw_w = raw["w"].as_f64().unwrap_or(120.0) as f32;
+            let raw_h = raw["h"].as_f64().unwrap_or(80.0) as f32;
+            let raw_x2 = raw["x2"].as_f64().unwrap_or(raw_x as f64) as f32;
+            let raw_y2 = raw["y2"].as_f64().unwrap_or(raw_y as f64) as f32;
+            let force_pixels = raw["coord_space"]
+                .as_str()
+                .map(|s| s.eq_ignore_ascii_case("pixels"))
+                .unwrap_or(false);
+            let (mut x, mut y, mut w, mut h, mut x2, mut y2) = normalize_overlay_coords(
+                raw_x,
+                raw_y,
+                raw_w,
+                raw_h,
+                raw_x2,
+                raw_y2,
+                force_pixels,
+                mon_w,
+                mon_h,
+            );
             let text = raw["text"].as_str().unwrap_or("").to_string();
             let subtitle = raw["subtitle"].as_str().unwrap_or("").to_string();
             let color = raw["color"].as_str().unwrap_or("#34d399").to_string();
             let step_num = raw["step_num"].as_u64().map(|n| n.clamp(1, 99) as u32);
             let spotlight = raw["spotlight"].as_bool().unwrap_or(false);
             let anchor_element = raw["anchor_element"].as_str().unwrap_or("").trim().to_string();
+            let anchor_text = raw["anchor_text"].as_str().unwrap_or("").trim().to_string();
+            let anchor_region = raw["anchor_region"].as_str().unwrap_or("").trim().to_string();
             let anchor_window = raw["anchor_window"].as_str().unwrap_or("").trim().to_string();
             let mut points = Vec::new();
             if let Some(arr) = raw["points"].as_array() {
+                let mw_f = mon_w.max(1) as f32;
+                let mh_f = mon_h.max(1) as f32;
+                let pts_pixels = force_pixels
+                    || arr.iter().any(|p| {
+                        p.as_array()
+                            .map(|pair| {
+                                pair.first().and_then(|v| v.as_f64()).unwrap_or(0.0) > 1000.0
+                                    || pair.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) > 1000.0
+                            })
+                            .unwrap_or(false)
+                    });
                 for p in arr.iter().take(48) {
                     if let Some(pair) = p.as_array() {
                         if pair.len() >= 2 {
-                            let px = pair[0].as_f64().unwrap_or(500.0) as f32;
-                            let py = pair[1].as_f64().unwrap_or(500.0) as f32;
+                            let mut px = pair[0].as_f64().unwrap_or(500.0) as f32;
+                            let mut py = pair[1].as_f64().unwrap_or(500.0) as f32;
+                            if pts_pixels {
+                                px = px * 1000.0 / mw_f;
+                                py = py * 1000.0 / mh_f;
+                            }
                             points.push([px.clamp(0.0, 1000.0), py.clamp(0.0, 1000.0)]);
                         }
                     }
                 }
             }
-            if !anchor_element.is_empty() {
+            let win_opt = if anchor_window.is_empty() { None } else { Some(anchor_window.as_str()) };
+            let reg_opt = if anchor_region.is_empty() { None } else { Some(anchor_region.as_str()) };
+            let anchored_rect: Option<[f32; 4]> = if !anchor_element.is_empty() {
                 has_anchored = true;
-                let win_opt = if anchor_window.is_empty() { None } else { Some(anchor_window.as_str()) };
-                if let Some(r) = crate::hands::find_element_rect_norm1000(&anchor_element, win_opt) {
-                    x = r[0];
-                    y = r[1];
-                    w = r[2];
-                    h = r[3];
+                crate::hands::find_element_rect_norm1000(&anchor_element, win_opt)
+                    .or_else(|| crate::hands::find_text_rect_norm1000(&anchor_element, reg_opt))
+            } else if !anchor_text.is_empty() {
+                crate::hands::find_text_rect_norm1000(&anchor_text, reg_opt)
+                    .or_else(|| crate::hands::find_element_rect_norm1000(&anchor_text, win_opt))
+            } else {
+                None
+            };
+            if let Some([rx, ry, rw, rh]) = anchored_rect {
+                let kind_low = kind.to_ascii_lowercase();
+                if kind_low == "arrow" {
+                    let tx = (rx + rw * 0.5).clamp(0.0, 1000.0);
+                    let ty = (ry + rh * 0.5).clamp(0.0, 1000.0);
+                    let dx = 500.0 - tx;
+                    let dy = 500.0 - ty;
+                    let dist = (dx * dx + dy * dy).sqrt().max(1.0);
+                    x = (tx + (dx / dist) * 110.0).clamp(24.0, 976.0);
+                    y = (ty + (dy / dist) * 110.0).clamp(24.0, 976.0);
+                    x2 = tx;
+                    y2 = ty;
+                } else if matches!(kind_low.as_str(), "step" | "badge" | "text" | "circle") {
+                    x = (rx + rw * 0.5).clamp(0.0, 1000.0);
+                    y = (ry + rh * 0.5).clamp(0.0, 1000.0);
+                    w = rw.max(28.0).clamp(1.0, 1000.0);
+                    h = rh.max(24.0).clamp(1.0, 1000.0);
+                } else {
+                    x = (rx - 4.0).clamp(0.0, 1000.0);
+                    y = (ry - 4.0).clamp(0.0, 1000.0);
+                    w = (rw + 8.0).clamp(16.0, 1000.0 - x);
+                    h = (rh + 8.0).clamp(16.0, 1000.0 - y);
                 }
             }
             if spotlight {
@@ -1213,6 +1272,49 @@ pub fn show_overlay_window(app: &AppHandle) {
         let _ = win.set_ignore_cursor_events(true);
         let _ = win.set_always_on_top(true);
         let _ = win.show();
+    }
+}
+
+/// Converts physical pixel coordinates to `0..=1000` normalized coordinates automatically
+/// whenever `force_pixels` is true or any coordinate exceeds `1000.0` (preventing off-screen clamping).
+pub fn normalize_overlay_coords(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    x2: f32,
+    y2: f32,
+    force_pixels: bool,
+    mon_w: i32,
+    mon_h: i32,
+) -> (f32, f32, f32, f32, f32, f32) {
+    let is_px = force_pixels
+        || x > 1000.0
+        || y > 1000.0
+        || x2 > 1000.0
+        || y2 > 1000.0
+        || w > 1000.0
+        || h > 1000.0;
+    if is_px {
+        let mw = mon_w.max(1) as f32;
+        let mh = mon_h.max(1) as f32;
+        (
+            (x * 1000.0 / mw).clamp(0.0, 1000.0),
+            (y * 1000.0 / mh).clamp(0.0, 1000.0),
+            (w * 1000.0 / mw).clamp(1.0, 1000.0),
+            (h * 1000.0 / mh).clamp(1.0, 1000.0),
+            (x2 * 1000.0 / mw).clamp(0.0, 1000.0),
+            (y2 * 1000.0 / mh).clamp(0.0, 1000.0),
+        )
+    } else {
+        (
+            x.clamp(0.0, 1000.0),
+            y.clamp(0.0, 1000.0),
+            w.clamp(1.0, 1000.0),
+            h.clamp(1.0, 1000.0),
+            x2.clamp(0.0, 1000.0),
+            y2.clamp(0.0, 1000.0),
+        )
     }
 }
 

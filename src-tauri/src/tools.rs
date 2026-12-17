@@ -242,8 +242,23 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "type_text",
-            "description": "Type text into the active window and optionally press Enter.",
+            "description": "Type text into the currently focused cursor position in the active window and optionally press Enter.",
             "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "press_enter": {"type": "boolean"}, "window_title": {"type": "string"}}, "required": ["text"]}
+        }),
+        json!({
+            "name": "type_into_field",
+            "description": "Atomically focus a specific labeled input field (e.g. 'To', 'Subject', 'Message Body', 'Search') via Windows UIA -> OCR -> 2-stage zoom vision, verify focus, and type text into it cleanly. Preferred over separate click + type_text calls for forms and emails.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "field": {"type": "string", "description": "Visible label or ARIA/UIA name of the input field (e.g. 'To', 'Subject', 'Message Body', 'Search')"},
+                    "text": {"type": "string", "description": "Text to type into the field"},
+                    "press_enter": {"type": "boolean", "description": "Optional: press Enter after typing (default false)"},
+                    "clear_first": {"type": "boolean", "description": "Optional: select all and clear existing field text before typing (default false)"},
+                    "window_title": {"type": "string", "description": "Optional window title to focus first"}
+                },
+                "required": ["field", "text"]
+            }
         }),
         json!({
             "name": "press_hotkey",
@@ -279,7 +294,7 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "draw_on_screen",
-            "description": "Draw click-through animated AR visuals on top of ANY open window (camera, browser, apps, desktop): numbered step badges (step), corner-bracket reticles (reticle), frosted MIKO glass cards (card), curved animated arrows (arrow), animated pen/highlighter ink (pen, marker), highlight boxes (box), circles (circle), badges (badge), or text (text). Coordinates x, y, w, h, x2, y2 are normalized 0..1000 relative to the primary screen, OR pass anchor_element to glue a drawing directly to a live UI button/control.",
+            "description": "Draw click-through animated AR visuals on top of ANY open window (camera, browser, apps, desktop): numbered step badges (step), corner-bracket reticles (reticle), frosted MIKO glass cards (card), curved animated arrows (arrow), animated pen/highlighter ink (pen, marker), highlight boxes (box), circles (circle), badges (badge), or text (text). ALWAYS prefer anchor_text (visible OCR text), anchor_element (Windows UIA control name), or anchor_visual (visual description for calibrated 2-stage zoom grounding) instead of guessing raw (x, y) coordinates from Live Vision.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -290,23 +305,27 @@ pub fn tool_schemas() -> Vec<Value> {
                             "type": "object",
                             "properties": {
                                 "kind": {"type": "string", "description": "step, reticle, card, arrow, pen, marker, badge, text, box, or circle"},
-                                "x": {"type": "number", "description": "Normalized X coordinate 0..1000"},
-                                "y": {"type": "number", "description": "Normalized Y coordinate 0..1000"},
+                                "x": {"type": "number", "description": "Optional normalized X coordinate 0..1000 (auto-normalized if pixels)"},
+                                "y": {"type": "number", "description": "Optional normalized Y coordinate 0..1000 (auto-normalized if pixels)"},
                                 "w": {"type": "number", "description": "Width or diameter (0..1000) for reticle/box/circle"},
                                 "h": {"type": "number", "description": "Height (0..1000) for reticle/box"},
                                 "x2": {"type": "number", "description": "End X (0..1000) for arrow/pen/marker"},
                                 "y2": {"type": "number", "description": "End Y (0..1000) for arrow/pen/marker"},
+                                "coord_space": {"type": "string", "description": "Optional: 'norm1000' (default) or 'pixels'"},
                                 "text": {"type": "string", "description": "Primary label or card instruction text"},
                                 "subtitle": {"type": "string", "description": "Optional secondary subtitle"},
                                 "color": {"type": "string", "description": "Hex color e.g. #34d399, #fbbf24, #fb7185, #38bdf8"},
                                 "step_num": {"type": "integer", "description": "Numbered step 1..99 for step or card"},
                                 "points": {"type": "array", "description": "Polyline [[x,y], ...] in 0..1000 for pen/marker ink", "items": {"type": "array", "items": {"type": "number"}}},
-                                "anchor_element": {"type": "string", "description": "Optional live Windows UIA control name to anchor and follow automatically"},
+                                "anchor_text": {"type": "string", "description": "Visible text on screen to snap pixel-exact via offline Windows OCR"},
+                                "anchor_element": {"type": "string", "description": "Live Windows UIA control name to anchor and follow automatically"},
+                                "anchor_visual": {"type": "string", "description": "Visual description of an unlabeled icon/button to locate via 2-stage 1:1 zoom grounding"},
+                                "anchor_region": {"type": "string", "description": "Optional region filter for anchor_text: left, right, top, bottom, center"},
                                 "anchor_window": {"type": "string", "description": "Optional window title substring for anchor_element"},
                                 "spotlight": {"type": "boolean", "description": "Optional: softly dim the rest of the screen outside this target in Guide Mode"},
                                 "duration_secs": {"type": "number", "description": "Optional auto-clear timeout in seconds"}
                             },
-                            "required": ["kind", "x", "y"]
+                            "required": ["kind"]
                         }
                     },
                     "clear_previous": {"type": "boolean", "description": "If true, clears existing static annotations before drawing new ones (default false)"}
@@ -573,6 +592,21 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
                     format!("Text: {}", clip_detail(txt, 200))
                 } else {
                     format!("App: {}\nText: {}", win, clip_detail(txt, 180))
+                },
+            }
+        }
+        "type_into_field" => {
+            let field = args["field"].as_str().unwrap_or("field").trim();
+            let txt = args["text"].as_str().unwrap_or("");
+            let win = args["window_title"].as_str().unwrap_or("");
+            ToolActionPromptInfo {
+                title: format!("Type into \"{}\"", clip_detail(field, 40)),
+                risk: "moderate".to_string(),
+                message: format!("MIKO wants to click \"{}\" and type text into it.", clip_detail(field, 60)),
+                details: if win.is_empty() {
+                    format!("Field: {}\nText: {}", clip_detail(field, 60), clip_detail(txt, 180))
+                } else {
+                    format!("App: {}\nField: {}\nText: {}", win, clip_detail(field, 60), clip_detail(txt, 160))
                 },
             }
         }
@@ -853,6 +887,13 @@ pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
         .tool_policies
         .get(name)
         .cloned()
+        .or_else(|| {
+            if name == "type_into_field" {
+                perms.tool_policies.get("type_text").cloned()
+            } else {
+                None
+            }
+        })
         .unwrap_or_else(|| {
             default_tool_policies()
                 .get(name)
@@ -877,7 +918,7 @@ pub fn resolve_policy(name: &str, perms: &PermissionsConfig) -> String {
         .map(|v| v == "block")
         .unwrap_or(false)
         || perms.approval_mode.trim().eq_ignore_ascii_case("block_all");
-    if click_blocked && matches!(name, "click_text" | "mouse_drag") {
+    if click_blocked && matches!(name, "click_text" | "mouse_drag" | "type_into_field") {
         return "block".to_string();
     }
     match perms.approval_mode.trim().to_ascii_lowercase().as_str() {
@@ -1271,6 +1312,7 @@ pub fn is_mutating_desktop_tool(name: &str) -> bool {
             | "mouse_drag"
             | "mouse_scroll"
             | "type_text"
+            | "type_into_field"
             | "press_hotkey"
             | "close_browser_tab"
             | "manage_window"
@@ -1354,7 +1396,7 @@ pub fn check_semantic_risk_floor(
             }
             None
         }
-        "type_text" => {
+        "type_text" | "type_into_field" => {
             let txt = args["text"].as_str().unwrap_or("");
             let enter = args["press_enter"].as_bool().unwrap_or(false);
             let fg_low = fg_title.to_ascii_lowercase();
@@ -1800,12 +1842,60 @@ async fn execute_tool_inner(
             let occ = args["occurrence"].as_u64().unwrap_or(1).max(1) as usize;
             let reg = args["region"].as_str().map(|s| s.to_string());
             let wt = args["window_title"].as_str().map(|s| s.to_string());
-            tokio::task::spawn_blocking(move || {
-                hands::click_text(&txt, &btn, occ, reg.as_deref(), wt.as_deref())
+            let txt_c = txt.clone();
+            let btn_c = btn.clone();
+            let reg_c = reg.clone();
+            let wt_c = wt.clone();
+            let tier12 = tokio::task::spawn_blocking(move || {
+                hands::click_text(&txt_c, &btn_c, occ, reg_c.as_deref(), wt_c.as_deref())
             })
             .await
-            .unwrap_or_else(|e| Err(e.to_string()))
-            .unwrap_or_else(format_tool_err)
+            .unwrap_or_else(|e| Err(e.to_string()));
+
+            match tier12 {
+                Ok(out) => {
+                    // Post-click verification: if OCR click barely changed screen, retry once via Windows UIA
+                    if out.starts_with("Matched OCR text")
+                        && out.contains("WARNING: Screen barely changed")
+                        && btn.eq_ignore_ascii_case("left")
+                        && occ <= 1
+                    {
+                        let txt_u = txt.clone();
+                        let wt_u = wt.clone();
+                        if let Ok(Ok(uia_res)) = tokio::task::spawn_blocking(move || {
+                            hands::ui_click(wt_u.as_deref(), &txt_u)
+                        })
+                        .await
+                        {
+                            return format!(
+                                "OCR click barely changed screen; verified via Windows UI Automation -> {}",
+                                uia_res
+                            );
+                        }
+                    }
+                    out
+                }
+                Err(err) => {
+                    // Tier 3 automatic escalation: Calibrated 2-stage 1:1 zoom vision for unlabeled icons/buttons
+                    if btn.eq_ignore_ascii_case("left") && occ <= 1 && !txt.trim().is_empty() {
+                        if let Ok((cx, cy, _norm, label, stage_note)) =
+                            locate_on_screen_rect_norm1000(&llm_cfg, &txt, &privacy, &memory).await
+                        {
+                            if let Ok(Ok(click_res)) = tokio::task::spawn_blocking(move || {
+                                hands::mouse_click(cx, cy, "left", 0, 0)
+                            })
+                            .await
+                            {
+                                return format!(
+                                    "OCR/UIA missed '{}'; located via {} ('{}') -> {}",
+                                    txt, stage_note, label, click_res
+                                );
+                            }
+                        }
+                    }
+                    format_tool_err(err)
+                }
+            }
         }
         "locate_on_screen" => {
             let target = args["target"].as_str().unwrap_or("").to_string();
@@ -1991,6 +2081,75 @@ async fn execute_tool_inner(
             .unwrap_or_else(|e| Err(e.to_string()))
             .unwrap_or_else(format_tool_err)
         }
+        "type_into_field" => {
+            let field = args["field"].as_str().unwrap_or("").trim().to_string();
+            let txt = args["text"].as_str().unwrap_or("").to_string();
+            let enter = args["press_enter"].as_bool().unwrap_or(false);
+            let clear_first = args["clear_first"].as_bool().unwrap_or(false);
+            let wt = args["window_title"].as_str().map(|s| s.to_string());
+            if field.is_empty() {
+                return "Error: Provide a non-empty `field` name to type into.".to_string();
+            }
+
+            // Tier 1 (UIA) -> Tier 2 (OCR) field focus
+            let field_c = field.clone();
+            let wt_c = wt.clone();
+            let focused_via: Result<String, String> = tokio::task::spawn_blocking(move || {
+                if let Some(ref w) = wt_c.as_deref().filter(|s| !s.trim().is_empty()) {
+                    let _ = hands::focus_window(w);
+                    hands::wait_ms(120);
+                }
+                if let Ok(uia_res) = hands::ui_click(wt_c.as_deref(), &field_c) {
+                    return Ok(format!("UIA: {}", uia_res));
+                }
+                if let Ok(ocr_res) = hands::click_text(&field_c, "left", 1, None, wt_c.as_deref()) {
+                    return Ok(format!("OCR: {}", ocr_res));
+                }
+                Err(format!("Could not focus field '{}' via UIA or OCR.", field_c))
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+
+            // Tier 3 (2-stage zoom vision) fallback if UIA & OCR missed the field
+            let focus_method = match focused_via {
+                Ok(m) => m,
+                Err(err) => {
+                    let vis_target = format!("{} input field", field);
+                    match locate_on_screen_rect_norm1000(&llm_cfg, &vis_target, &privacy, &memory).await {
+                        Ok((cx, cy, _norm, label, stage_note)) => {
+                            match tokio::task::spawn_blocking(move || {
+                                hands::mouse_click(cx, cy, "left", 0, 0)
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                            {
+                                Ok(click_res) => format!("{} ('{}'): {}", stage_note, label, click_res),
+                                Err(ce) => return format_tool_err(ce),
+                            }
+                        }
+                        Err(_) => return format_tool_err(err),
+                    }
+                }
+            };
+
+            let typed = tokio::task::spawn_blocking(move || {
+                hands::wait_ms(120);
+                if clear_first {
+                    let _ = hands::press_hotkey(&["ctrl".to_string(), "a".to_string()]);
+                    hands::wait_ms(40);
+                    let _ = hands::press_hotkey(&["backspace".to_string()]);
+                    hands::wait_ms(40);
+                }
+                hands::type_text(&txt, enter)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+
+            match typed {
+                Ok(t_res) => format!("Focused '{}' ({}) and {}", field, focus_method, t_res),
+                Err(e) => format_tool_err(e),
+            }
+        }
         "press_hotkey" => {
             let wt = args["window_title"].as_str().map(|s| s.to_string());
             let keys: Vec<String> = args["keys"]
@@ -2073,8 +2232,59 @@ async fn execute_tool_inner(
             let Some(ov) = overlay else {
                 return "Error: Screen overlay is unavailable in this context.".to_string();
             };
-            let items = args["items"].as_array().cloned().unwrap_or_default();
+            let mut items = args["items"].as_array().cloned().unwrap_or_default();
             let clear_prev = args["clear_previous"].as_bool().unwrap_or(false);
+            // Resolve any `anchor_visual` items via calibrated 2-stage 1:1 zoom vision grounding
+            for item in &mut items {
+                let has_el = item["anchor_element"]
+                    .as_str()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                let has_txt = item["anchor_text"]
+                    .as_str()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                let av = item["anchor_visual"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !has_el && !has_txt && !av.is_empty() {
+                    if let Ok((_cx, _cy, [rx, ry, rw, rh], _lbl, _stage)) =
+                        locate_on_screen_rect_norm1000(&llm_cfg, &av, &privacy, &memory).await
+                    {
+                        if let Some(obj) = item.as_object_mut() {
+                            let kind_low = obj
+                                .get("kind")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("box")
+                                .to_ascii_lowercase();
+                            if kind_low == "arrow" {
+                                let tx = (rx + rw * 0.5).clamp(0.0, 1000.0);
+                                let ty = (ry + rh * 0.5).clamp(0.0, 1000.0);
+                                let dx = 500.0 - tx;
+                                let dy = 500.0 - ty;
+                                let dist = (dx * dx + dy * dy).sqrt().max(1.0);
+                                obj.insert("x".to_string(), json!((tx + (dx / dist) * 110.0).clamp(24.0, 976.0)));
+                                obj.insert("y".to_string(), json!((ty + (dy / dist) * 110.0).clamp(24.0, 976.0)));
+                                obj.insert("x2".to_string(), json!(tx));
+                                obj.insert("y2".to_string(), json!(ty));
+                            } else if matches!(kind_low.as_str(), "step" | "badge" | "text" | "circle") {
+                                obj.insert("x".to_string(), json!((rx + rw * 0.5).clamp(0.0, 1000.0)));
+                                obj.insert("y".to_string(), json!((ry + rh * 0.5).clamp(0.0, 1000.0)));
+                                obj.insert("w".to_string(), json!(rw.max(28.0)));
+                                obj.insert("h".to_string(), json!(rh.max(24.0)));
+                            } else {
+                                obj.insert("x".to_string(), json!((rx - 4.0).max(0.0)));
+                                obj.insert("y".to_string(), json!((ry - 4.0).max(0.0)));
+                                obj.insert("w".to_string(), json!((rw + 8.0).min(1000.0)));
+                                obj.insert("h".to_string(), json!((rh + 8.0).min(1000.0)));
+                            }
+                            obj.remove("coord_space");
+                        }
+                    }
+                }
+            }
             ov.manager
                 .draw_items(&ov.app, items, clear_prev)
                 .unwrap_or_else(|e| format!("Error: {}", e))
@@ -3216,39 +3426,36 @@ fn capture_screen_b64() -> Result<(String, u32, u32), String> {
     Ok((b64, orig_w, orig_h))
 }
 
-async fn locate_on_screen_async(
+/// Runs calibrated 2-stage 1:1 zoom vision grounding and returns
+/// `(cx_px, cy_px, [nx, ny, nw, nh] in 0..=1000, label, stage_note)`.
+async fn locate_on_screen_rect_norm1000(
     llm_cfg: &LLMConfig,
     target: &str,
     privacy: &PrivacyConfig,
     memory: &MemoryStore,
-) -> String {
+) -> Result<(i32, i32, [f32; 4], String, &'static str), String> {
     let t = target.trim();
     if t.is_empty() {
-        return "Provide a non-empty target description to locate.".to_string();
+        return Err("Provide a non-empty target description to locate.".to_string());
     }
     let priv_c = privacy.clone();
-    let cap = match tokio::task::spawn_blocking(move || hands::capture_screen_with_privacy(&priv_c)).await {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => return format!("Screen capture failed: {}", e),
-        Err(e) => return format!("Screen capture join error: {}", e),
-    };
+    let cap = tokio::task::spawn_blocking(move || hands::capture_screen_with_privacy(&priv_c))
+        .await
+        .map_err(|e| format!("Screen capture join error: {}", e))?
+        .map_err(|e| format!("Screen capture failed: {}", e))?;
     if let Some(reason) = cap.held_reason {
-        return format!("Error: {}", reason);
+        return Err(reason);
     }
     let (rgb, mon_x, mon_y, orig_w, orig_h) = (cap.rgb, cap.mon_x, cap.mon_y, cap.orig_w, cap.orig_h);
 
-    let stage1_b64 = match encode_rgb_jpeg_b64(&rgb, 1280) {
-        Ok(b) => b,
-        Err(e) => return format!("Image encode failed: {}", e),
-    };
+    let stage1_b64 = encode_rgb_jpeg_b64(&rgb, 1280).map_err(|e| format!("Image encode failed: {}", e))?;
     let prompt1 = format!(
         "Locate the UI element: \"{}\". Return ONLY valid JSON using 0-1000 normalized coordinates (0=top/left, 1000=bottom/right): {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax], \"label\": \"<short label>\"}} or {{\"found\": false, \"reason\": \"<why>\"}}. Do NOT return pixel coordinates.",
         t
     );
-    let (raw1, u1) = match analyze_image_with_usage(llm_cfg, &prompt1, &stage1_b64).await {
-        Ok(r) => r,
-        Err(e) => return format!("Vision grounding error: {}", e),
-    };
+    let (raw1, u1) = analyze_image_with_usage(llm_cfg, &prompt1, &stage1_b64)
+        .await
+        .map_err(|e| format!("Vision grounding error: {}", e))?;
     memory.log_token_usage(
         &llm_cfg.provider,
         &llm_cfg.model,
@@ -3258,10 +3465,7 @@ async fn locate_on_screen_async(
         u1.thoughts_tokens,
         0,
     );
-    let box1 = match parse_normalized_grounding(&raw1) {
-        Ok(b) => b,
-        Err(e) => return e,
-    };
+    let box1 = parse_normalized_grounding(&raw1)?;
 
     let (s1_x1, s1_y1, s1_x2, s1_y2, s1_cx, s1_cy) =
         map_norm1000_to_rect(&box1, 0, 0, orig_w, orig_h);
@@ -3321,8 +3525,34 @@ async fn locate_on_screen_async(
     }
 
     let (x1, y1, x2, y2, cx, cy) = final_coords;
-    format!(
-        "Located \"{}\" ({}) at center ({}, {}), box ({}, {})-({}, {}) [Screen size: {}x{}]. Call mouse_click(x={}, y={}) to click it.",
-        final_label, stage_note, cx, cy, x1, y1, x2, y2, orig_w, orig_h, cx, cy
-    )
+    let norm = hands::px_rect_to_norm1000(
+        x1,
+        y1,
+        (x2 - x1).max(8),
+        (y2 - y1).max(8),
+        (mon_x, mon_y, orig_w as i32, orig_h as i32),
+    );
+    Ok((cx, cy, norm, final_label, stage_note))
+}
+
+async fn locate_on_screen_async(
+    llm_cfg: &LLMConfig,
+    target: &str,
+    privacy: &PrivacyConfig,
+    memory: &MemoryStore,
+) -> String {
+    match locate_on_screen_rect_norm1000(llm_cfg, target, privacy, memory).await {
+        Ok((cx, cy, [nx, ny, nw, nh], final_label, stage_note)) => {
+            let (mx, my, mw, mh) = hands::primary_monitor_bounds();
+            let x1 = mx + (nx * mw as f32 / 1000.0).round() as i32;
+            let y1 = my + (ny * mh as f32 / 1000.0).round() as i32;
+            let x2 = mx + ((nx + nw) * mw as f32 / 1000.0).round() as i32;
+            let y2 = my + ((ny + nh) * mh as f32 / 1000.0).round() as i32;
+            format!(
+                "Located \"{}\" ({}) at center ({}, {}), box ({}, {})-({}, {}) [Screen size: {}x{}]. Call mouse_click(x={}, y={}) to click it.",
+                final_label, stage_note, cx, cy, x1, y1, x2, y2, mw, mh, cx, cy
+            )
+        }
+        Err(e) => format!("Error: {}", e),
+    }
 }

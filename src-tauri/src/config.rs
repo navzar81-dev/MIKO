@@ -180,6 +180,7 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "mouse_scroll",
         "manage_window",
         "type_text",
+        "type_into_field",
         "press_hotkey",
         "word_write_draft",
         "create_schedule",

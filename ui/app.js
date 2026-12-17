@@ -129,6 +129,7 @@ const FRIENDLY_ACTION_NAMES = {
   mouse_drag: "Dragging on screen",
   mouse_scroll: "Scrolling screen",
   type_text: "Typing text",
+  type_into_field: "Typing into field",
   press_hotkey: "Pressing shortcut",
   word_write_draft: "Writing in Microsoft Word",
   draw_on_screen: "Drawing on screen overlay",

@@ -275,7 +275,7 @@ fn encode_live_vision_jpeg(rgb: &image::RgbImage, max_w: u32) -> Result<String, 
         rgb.clone()
     };
     let mut buf = Vec::new();
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut buf), 62);
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut buf), 76);
     enc.encode_image(&image::DynamicImage::ImageRgb8(resized))
         .map_err(|e| format!("Live vision JPEG encode error: {}", e))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(buf))
@@ -867,7 +867,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
                                 .map(|p| thumb_diff_percent(p, &thumb) >= 1.5)
                                 .unwrap_or(true);
                             if changed {
-                                if let Ok(b64) = encode_live_vision_jpeg(&cap.rgb, 768) {
+                                if let Ok(b64) = encode_live_vision_jpeg(&cap.rgb, 1280) {
                                     prev_thumb = Some(thumb);
                                     let _ = vtx.try_send(b64);
                                 }

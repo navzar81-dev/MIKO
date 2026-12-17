@@ -3,17 +3,17 @@
 **Version:** `1.9.4` (Pure Rust + Tauri v2 Edition)  
 **Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
 **Website Companion Directory:** `C:\Users\User\Software Projects\miko-assistant\website`  
-**Status:** `v1.9.4` production-built (`3.84 MiB` / `4,028,266` bytes signed NSIS installer), tested (`89 passed; 0 failed`), tagged (`v1.9.4`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
+**Status:** `v1.9.4` production-built (`3.85 MiB` / `4,036,651` bytes signed NSIS installer), tested (`91 passed; 0 failed`), tagged (`v1.9.4`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
 
 ---
 
 ## 1. Project Overview & Live Links
 
-**MIKO** is an ultra-lightweight (`3.84 MiB` / `4,028,266` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
+**MIKO** is an ultra-lightweight (`3.85 MiB` / `4,036,651` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
 
 - **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.9.4`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
 - **Live Website & Auto-Updater (Cloudflare Pages):** https://miko-assistant.pages.dev (`https://miko-assistant.pages.dev/updates/latest.json`)
-  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `ce5b2405-916c-40ca-8871-06b97bb318d5`)
+  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `c06cb349-69cc-4938-bb61-b318ac0d5442`)
   - **Cloudflare Account ID:** `16ce5291fa2973025e9e59f160030258` (`navzar81@gmail.com`)
 - **License:** Apache License, Version 2.0 (`LICENSE`)
 - **Legal & EULA:** `TERMS.md`, `website/terms.html`, and bundled NSIS `EULA.txt` (`bundle.licenseFile: "../EULA.txt"`)
@@ -58,7 +58,7 @@
 - `index.html`, `styles.css`, `app.js`, `terms.html`
 - `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.9.4`)
 - `assets/` — Theme-synced `1080×1080` H.264 looping launch videos & posters (Dark & Light)
-- `downloads/MIKO_1.9.4_x64-setup.exe` (`3.84 MiB` / `4,028,266` bytes; prior `1.0.0`–`1.9.3` installers archived in `downloads/`)
+- `downloads/MIKO_1.9.4_x64-setup.exe` (`3.85 MiB` / `4,036,651` bytes; prior `1.0.0`–`1.9.3` installers archived in `downloads/`)
 
 ### C. Runtime User Data & Local Install (Outside Repo)
 - **User Data (`%USERPROFILE%\.miko-rust\`):** `config.json`, `miko_memory.db`, `custom_skills/`, `voice_debug.log`, `last_click_debug.jpg`
@@ -81,7 +81,8 @@
 
 | Version | Commit | Highlights |
 | :--- | :--- | :--- |
-| **`v1.9.3`** | `HEAD` | Redesigned **Brain, Voice & AI** Dashboard screen (Option A Clean Sub-Tabs): 4 focused sub-tabs (`1. AI Brain`, `2. Voice & Audio`, `3. Wake & Mic`, `4. Search & Display`), live status ribbon with 350ms debounced auto-save, dynamic 2-card Gemini Live vs Standard Voice switcher, clean single-line slider headers, quiet `✓ Local Models Ready` badge, and collapsed Advanced drawers |
+| **`v1.9.4`** | `HEAD` | Floating, draggable Live AR Status Dock (`hud` window w/ persisted position & colorway sync), Gemini Live half-duplex `EchoGate` + `AudioJitterBuffer` voice stability fix, 1280px Live Vision (`q=76`), pixel-exact grounded `draw_on_screen` (`anchor_text` / `anchor_element` / `anchor_visual` + auto-normalized pixel coords), 3-tier verified `click_text` cascade (OCR → UIA → 2-stage zoom vision), atomic `type_into_field`, and strict whole-word OCR + browser tab filtering |
+| **`v1.9.3`** | `104d2f6` | Redesigned **Brain, Voice & AI** Dashboard screen (Option A Clean Sub-Tabs): 4 focused sub-tabs (`1. AI Brain`, `2. Voice & Audio`, `3. Wake & Mic`, `4. Search & Display`), live status ribbon with 350ms debounced auto-save, dynamic 2-card Gemini Live vs Standard Voice switcher, clean single-line slider headers, quiet `✓ Local Models Ready` badge, and collapsed Advanced drawers |
 | **`v1.9.2`** | `a4200f3` | Hotfix: keeps continuous voice listening active across desktop actions — decouples `abort_actions` from exiting Gemini Live, scopes physical mouse takeover strictly to active 2.5s pointer bursts (`mouse_click`, `mouse_drag`, `click_text` — never typing/hotkeys), and resets AI cursor tracking on each new spoken turn |
 | **`v1.9.1`** | `74382aa` | Hotfix: fixes Dashboard interactivity (duplicate `lvEl` JS identifier in `ui/dashboard.js`), switches Gemini Live Vision frames to `realtimeInput.video` (preventing `gemini-3.1-flash-live-preview` WebSocket close `1007` mid-reply), adds WebSocket close diagnostics, and auto-hides the AR overlay when idle |
 | **`v1.9.0`** | `d8cab93` | Animated AR Working Window v2 (60 FPS Flying Mini-MIKO Bezier arc + comet trail + click ripple, corner-bracket reticles, curved SVG arrows, pen/highlighter ink, numbered step badges, MIKO-branded frosted glass cards, 3 Hz UIA element anchoring, Working Aura & Guide Spotlight, 12-colorway sync), 4 Execution Modes (`Drive`, `Background` pointerless UIA, `Dry-Run` visual preview, `Guide` draw-only), Fail-Closed Privacy Shield (Auto-Mask Password Fields + Single-App Private Mode), Change-Gated ~1 FPS Live Screen Vision in Gemini Live, Per-App Notes, Semantic Risk Floor (`Send`/`Delete`/`Pay` & messaging newline guard), Double-Esc emergency clear & stateful 15s repeat commands |
@@ -111,7 +112,7 @@
 
 Run from inside `C:\Users\User\Software Projects\miko-rust`:
 
-1. **Rust Unit Tests (`84 passed; 0 failed`):**
+1. **Rust Unit Tests (`91 passed; 0 failed`):**
    ```powershell
    cargo test --manifest-path src-tauri\Cargo.toml --offline --release
    ```

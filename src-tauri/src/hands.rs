@@ -3109,7 +3109,7 @@ pub fn primary_monitor_bounds() -> (i32, i32, i32, i32) {
     (0, 0, w, h)
 }
 
-fn px_rect_to_norm1000(x: i32, y: i32, w: i32, h: i32, mon: (i32, i32, i32, i32)) -> [f32; 4] {
+pub fn px_rect_to_norm1000(x: i32, y: i32, w: i32, h: i32, mon: (i32, i32, i32, i32)) -> [f32; 4] {
     let (mx, my, mw, mh) = mon;
     let nx = (((x - mx) as f32) * 1000.0 / (mw.max(1) as f32)).clamp(0.0, 1000.0);
     let ny = (((y - my) as f32) * 1000.0 / (mh.max(1) as f32)).clamp(0.0, 1000.0);
@@ -3267,6 +3267,40 @@ pub fn query_password_rects_cached() -> PasswordScanResult {
         *g = Some((Instant::now(), result.clone()));
     }
     result
+}
+
+/// Finds visible text on screen via offline Windows WinRT OCR and returns its normalized `0..=1000`
+/// `[x, y, w, h]` rectangle on the primary monitor (requires high-confidence `score >= 75`).
+pub fn find_text_rect_norm1000(text: &str, region: Option<&str>) -> Option<[f32; 4]> {
+    let q = text.trim();
+    if q.is_empty() {
+        return None;
+    }
+    let (rgb, mon_x, mon_y, w, h) = capture_primary_rgb().ok()?;
+    let all_lines = ocr_screen_lines_from_image(&rgb, mon_x, mon_y).ok()?;
+    let mut matches: Vec<(u32, OcrLine)> = all_lines
+        .into_iter()
+        .filter(|l| matches_ocr_region(l, region, mon_x, mon_y, w, h))
+        .filter_map(|l| {
+            let s = score_ocr_match(&l.text, q);
+            if s >= 75 { Some((s, l)) } else { None }
+        })
+        .collect();
+    matches.sort_by(|(sa, la), (sb, lb)| {
+        sb.cmp(sa)
+            .then_with(|| la.text.len().cmp(&lb.text.len()))
+            .then_with(|| la.y1.cmp(&lb.y1))
+            .then_with(|| la.x1.cmp(&lb.x1))
+    });
+    let (_, best) = matches.first()?;
+    let mon = (mon_x, mon_y, w as i32, h as i32);
+    Some(px_rect_to_norm1000(
+        best.x1,
+        best.y1,
+        (best.x2 - best.x1).max(8),
+        (best.y2 - best.y1).max(8),
+        mon,
+    ))
 }
 
 /// Finds a UIA element by name and returns its normalized `0..=1000` `[x, y, w, h]` rectangle on the primary monitor.
