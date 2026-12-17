@@ -33,6 +33,61 @@ pub struct OverlayItem {
     pub subtitle: String,
     pub color: String,
     pub expires_at_ms: Option<u64>,
+    #[serde(default)]
+    pub step_num: Option<u32>,
+    #[serde(default)]
+    pub points: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub anchor_element: String,
+    #[serde(default)]
+    pub anchor_window: String,
+    #[serde(default)]
+    pub spotlight: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlightEvent {
+    pub id: u64,
+    pub from_x: f32,
+    pub from_y: f32,
+    pub to_x: f32,
+    pub to_y: f32,
+    pub label: String,
+    pub mode: String,
+    pub color: String,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkingAura {
+    pub rect: [f32; 4],
+    pub title: String,
+    pub private_lock: bool,
+    pub spotlight: bool,
+    pub expires_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OverlayHudState {
+    pub mode: String,
+    pub private_mode: bool,
+    pub private_app: String,
+    pub live_vision: bool,
+    pub step_text: String,
+    pub pill_theme: String,
+}
+
+impl Default for OverlayHudState {
+    fn default() -> Self {
+        Self {
+            mode: "drive".to_string(),
+            private_mode: false,
+            private_app: String::new(),
+            live_vision: false,
+            step_text: String::new(),
+            pill_theme: "obsidian".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -531,6 +586,12 @@ pub struct OverlayManager {
     next_ann_id: Mutex<u64>,
     pub tracking_active: Arc<AtomicBool>,
     tracker: Arc<Mutex<FaceTrackerState>>,
+    flights: Mutex<Vec<FlightEvent>>,
+    last_flight_pos: Mutex<(f32, f32)>,
+    aura: Mutex<Option<WorkingAura>>,
+    password_shields: Mutex<Vec<[f32; 4]>>,
+    hud: Mutex<OverlayHudState>,
+    anchor_thread_active: Arc<AtomicBool>,
 }
 
 impl OverlayManager {
@@ -540,7 +601,21 @@ impl OverlayManager {
             next_ann_id: Mutex::new(1),
             tracking_active: Arc::new(AtomicBool::new(false)),
             tracker: Arc::new(Mutex::new(FaceTrackerState::new())),
+            flights: Mutex::new(Vec::new()),
+            last_flight_pos: Mutex::new((500.0, 48.0)),
+            aura: Mutex::new(None),
+            password_shields: Mutex::new(Vec::new()),
+            hud: Mutex::new(OverlayHudState::default()),
+            anchor_thread_active: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn seed_hud(&self, mode: String, private_mode: bool, private_app: String, pill_theme: String) {
+        let mut h = self.hud.lock().unwrap();
+        h.mode = mode;
+        h.private_mode = private_mode;
+        h.private_app = private_app;
+        h.pill_theme = pill_theme;
     }
 
     pub fn is_active(&self) -> bool {
@@ -548,9 +623,39 @@ impl OverlayManager {
             return true;
         }
         let now = now_ms();
-        let mut anns = self.annotations.lock().unwrap();
-        anns.retain(|a| a.expires_at_ms.map(|e| e > now).unwrap_or(true));
-        !anns.is_empty()
+        let has_anns = {
+            let mut anns = self.annotations.lock().unwrap();
+            anns.retain(|a| a.expires_at_ms.map(|e| e > now).unwrap_or(true));
+            !anns.is_empty()
+        };
+        if has_anns {
+            return true;
+        }
+        let has_flights = {
+            let mut fl = self.flights.lock().unwrap();
+            fl.retain(|f| now.saturating_sub(f.created_at_ms) < 2600);
+            !fl.is_empty()
+        };
+        if has_flights {
+            return true;
+        }
+        let has_aura = {
+            let mut au = self.aura.lock().unwrap();
+            if let Some(ref a) = *au {
+                if a.expires_at_ms.map(|e| e <= now).unwrap_or(false) {
+                    *au = None;
+                }
+            }
+            au.is_some()
+        };
+        if has_aura {
+            return true;
+        }
+        if !self.password_shields.lock().unwrap().is_empty() {
+            return true;
+        }
+        let hud = self.hud.lock().unwrap();
+        hud.live_vision || hud.private_mode || hud.mode == "guide" || hud.mode == "dry_run"
     }
 
     pub fn snapshot_json(&self) -> Value {
@@ -560,11 +665,31 @@ impl OverlayManager {
             g.retain(|a| a.expires_at_ms.map(|e| e > now).unwrap_or(true));
             g.clone()
         };
+        let flights = {
+            let mut fl = self.flights.lock().unwrap();
+            fl.retain(|f| now.saturating_sub(f.created_at_ms) < 2600);
+            fl.clone()
+        };
+        let aura = {
+            let mut au = self.aura.lock().unwrap();
+            if let Some(ref a) = *au {
+                if a.expires_at_ms.map(|e| e <= now).unwrap_or(false) {
+                    *au = None;
+                }
+            }
+            au.clone()
+        };
+        let password_shields = self.password_shields.lock().unwrap().clone();
+        let hud = self.hud.lock().unwrap().clone();
         let faces = self.tracker.lock().unwrap().snapshot();
         json!({
             "annotations": anns,
             "faces": faces,
             "tracking": self.tracking_active.load(Ordering::SeqCst),
+            "flights": flights,
+            "aura": aura,
+            "password_shields": password_shields,
+            "hud": hud,
         })
     }
 
@@ -572,23 +697,194 @@ impl OverlayManager {
         let _ = app.emit_to("overlay", "overlay-update", self.snapshot_json());
     }
 
-    pub fn draw_items(&self, app: &AppHandle, items: Vec<Value>, clear_previous: bool) -> Result<String, String> {
+    pub fn trigger_flight(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        to_x: f32,
+        to_y: f32,
+        label: &str,
+        mode: &str,
+        color: &str,
+    ) {
+        let now = now_ms();
+        let tx = to_x.clamp(20.0, 980.0);
+        let ty = to_y.clamp(20.0, 980.0);
+        let (fx, fy) = {
+            let mut lp = self.last_flight_pos.lock().unwrap();
+            let prev = *lp;
+            *lp = (tx, ty);
+            prev
+        };
+        let id = {
+            let mut nid = self.next_ann_id.lock().unwrap();
+            let v = *nid;
+            *nid += 1;
+            v
+        };
+        {
+            let mut fl = self.flights.lock().unwrap();
+            fl.retain(|f| now.saturating_sub(f.created_at_ms) < 2600);
+            fl.push(FlightEvent {
+                id,
+                from_x: fx,
+                from_y: fy,
+                to_x: tx,
+                to_y: ty,
+                label: label.chars().take(72).collect(),
+                mode: mode.to_string(),
+                color: color.to_string(),
+                created_at_ms: now,
+            });
+        }
+        show_overlay_window(app);
+        self.emit_state(app);
+
+        // Auto-hide overlay after flight expires if nothing else is active
+        let mgr = self.clone();
+        let app_c = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2800));
+            if !mgr.is_active() {
+                mgr.emit_state(&app_c);
+                if let Some(win) = app_c.get_webview_window("overlay") {
+                    let _ = win.hide();
+                }
+            }
+        });
+    }
+
+    pub fn set_working_aura(
+        &self,
+        app: &AppHandle,
+        rect: [f32; 4],
+        title: &str,
+        private_lock: bool,
+        spotlight: bool,
+        duration_secs: Option<f64>,
+    ) {
+        let now = now_ms();
+        let expires_at_ms = duration_secs
+            .filter(|&d| d > 0.0)
+            .map(|d| now + (d * 1000.0) as u64);
+        {
+            let mut au = self.aura.lock().unwrap();
+            *au = Some(WorkingAura {
+                rect,
+                title: title.chars().take(60).collect(),
+                private_lock,
+                spotlight,
+                expires_at_ms,
+            });
+        }
+        show_overlay_window(app);
+        self.emit_state(app);
+    }
+
+    pub fn set_privacy_shields(
+        &self,
+        app: &AppHandle,
+        password_rects: Vec<[f32; 4]>,
+        private_rect: Option<([f32; 4], String)>,
+    ) {
+        let has_pwd = !password_rects.is_empty();
+        {
+            *self.password_shields.lock().unwrap() = password_rects;
+        }
+        if let Some((rect, title)) = private_rect {
+            self.set_working_aura(app, rect, &title, true, false, Some(6.0));
+        } else if has_pwd {
+            show_overlay_window(app);
+            self.emit_state(app);
+        } else {
+            self.emit_state(app);
+        }
+    }
+
+    pub fn update_hud(
+        &self,
+        app: &AppHandle,
+        mode: Option<String>,
+        private_mode: Option<bool>,
+        private_app: Option<String>,
+        live_vision: Option<bool>,
+        step_text: Option<String>,
+        pill_theme: Option<String>,
+    ) {
+        {
+            let mut h = self.hud.lock().unwrap();
+            if let Some(m) = mode {
+                h.mode = m;
+            }
+            if let Some(pm) = private_mode {
+                h.private_mode = pm;
+            }
+            if let Some(pa) = private_app {
+                h.private_app = pa;
+            }
+            if let Some(lv) = live_vision {
+                h.live_vision = lv;
+            }
+            if let Some(st) = step_text {
+                h.step_text = st;
+            }
+            if let Some(pt) = pill_theme {
+                h.pill_theme = pt;
+            }
+        }
+        if self.is_active() {
+            show_overlay_window(app);
+        }
+        self.emit_state(app);
+    }
+
+    pub fn draw_items(self: &Arc<Self>, app: &AppHandle, items: Vec<Value>, clear_previous: bool) -> Result<String, String> {
         let now = now_ms();
         let mut parsed = Vec::new();
+        let mut has_anchored = false;
+        let mut spotlight_rect: Option<([f32; 4], String)> = None;
         let mut next_id = self.next_ann_id.lock().unwrap();
         for raw in items {
             let id = *next_id;
             *next_id += 1;
             let kind = raw["kind"].as_str().unwrap_or("badge").to_string();
-            let x = raw["x"].as_f64().unwrap_or(500.0) as f32;
-            let y = raw["y"].as_f64().unwrap_or(500.0) as f32;
-            let w = raw["w"].as_f64().unwrap_or(120.0) as f32;
-            let h = raw["h"].as_f64().unwrap_or(80.0) as f32;
+            let mut x = raw["x"].as_f64().unwrap_or(500.0) as f32;
+            let mut y = raw["y"].as_f64().unwrap_or(500.0) as f32;
+            let mut w = raw["w"].as_f64().unwrap_or(120.0) as f32;
+            let mut h = raw["h"].as_f64().unwrap_or(80.0) as f32;
             let x2 = raw["x2"].as_f64().unwrap_or(x as f64) as f32;
             let y2 = raw["y2"].as_f64().unwrap_or(y as f64) as f32;
             let text = raw["text"].as_str().unwrap_or("").to_string();
             let subtitle = raw["subtitle"].as_str().unwrap_or("").to_string();
             let color = raw["color"].as_str().unwrap_or("#34d399").to_string();
+            let step_num = raw["step_num"].as_u64().map(|n| n.clamp(1, 99) as u32);
+            let spotlight = raw["spotlight"].as_bool().unwrap_or(false);
+            let anchor_element = raw["anchor_element"].as_str().unwrap_or("").trim().to_string();
+            let anchor_window = raw["anchor_window"].as_str().unwrap_or("").trim().to_string();
+            let mut points = Vec::new();
+            if let Some(arr) = raw["points"].as_array() {
+                for p in arr.iter().take(48) {
+                    if let Some(pair) = p.as_array() {
+                        if pair.len() >= 2 {
+                            let px = pair[0].as_f64().unwrap_or(500.0) as f32;
+                            let py = pair[1].as_f64().unwrap_or(500.0) as f32;
+                            points.push([px.clamp(0.0, 1000.0), py.clamp(0.0, 1000.0)]);
+                        }
+                    }
+                }
+            }
+            if !anchor_element.is_empty() {
+                has_anchored = true;
+                let win_opt = if anchor_window.is_empty() { None } else { Some(anchor_window.as_str()) };
+                if let Some(r) = crate::hands::find_element_rect_norm1000(&anchor_element, win_opt) {
+                    x = r[0];
+                    y = r[1];
+                    w = r[2];
+                    h = r[3];
+                }
+            }
+            if spotlight {
+                spotlight_rect = Some(([x.clamp(0.0, 1000.0), y.clamp(0.0, 1000.0), w.clamp(24.0, 1000.0), h.clamp(24.0, 1000.0)], text.clone()));
+            }
             let expires_at_ms = raw["duration_secs"]
                 .as_f64()
                 .filter(|&d| d > 0.0)
@@ -606,6 +902,11 @@ impl OverlayManager {
                 subtitle,
                 color,
                 expires_at_ms,
+                step_num,
+                points,
+                anchor_element,
+                anchor_window,
+                spotlight,
             });
         }
         drop(next_id);
@@ -622,8 +923,54 @@ impl OverlayManager {
             }
             g.extend(parsed);
         }
+        if let Some((sr, st)) = spotlight_rect {
+            self.set_working_aura(app, sr, &st, false, true, Some(15.0));
+        }
         show_overlay_window(app);
         self.emit_state(app);
+
+        if has_anchored && !self.anchor_thread_active.swap(true, Ordering::SeqCst) {
+            let mgr = self.clone();
+            let app_c = app.clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(330));
+                    let targets: Vec<(u64, String, String)> = {
+                        let now = now_ms();
+                        let mut g = mgr.annotations.lock().unwrap();
+                        g.retain(|a| a.expires_at_ms.map(|e| e > now).unwrap_or(true));
+                        g.iter()
+                            .filter(|a| !a.anchor_element.is_empty())
+                            .map(|a| (a.id, a.anchor_element.clone(), a.anchor_window.clone()))
+                            .collect()
+                    };
+                    if targets.is_empty() {
+                        mgr.anchor_thread_active.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                    let mut changed = false;
+                    for (id, el, win) in targets {
+                        let win_opt = if win.is_empty() { None } else { Some(win.as_str()) };
+                        if let Some(r) = crate::hands::find_element_rect_norm1000(&el, win_opt) {
+                            let mut g = mgr.annotations.lock().unwrap();
+                            if let Some(item) = g.iter_mut().find(|a| a.id == id) {
+                                if (item.x - r[0]).abs() > 1.5 || (item.y - r[1]).abs() > 1.5 {
+                                    item.x = r[0];
+                                    item.y = r[1];
+                                    item.w = r[2];
+                                    item.h = r[3];
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if changed {
+                        mgr.emit_state(&app_c);
+                    }
+                }
+            });
+        }
+
         Ok(format!(
             "Drew {} item{} on screen overlay (click-through).",
             count,
@@ -710,8 +1057,13 @@ impl OverlayManager {
 
     pub fn clear_all(&self, app: &AppHandle) {
         self.tracking_active.store(false, Ordering::SeqCst);
+        self.anchor_thread_active.store(false, Ordering::SeqCst);
         self.annotations.lock().unwrap().clear();
+        self.flights.lock().unwrap().clear();
+        *self.aura.lock().unwrap() = None;
+        self.password_shields.lock().unwrap().clear();
         self.tracker.lock().unwrap().clear();
+        self.hud.lock().unwrap().step_text.clear();
         self.emit_state(app);
         if let Some(win) = app.get_webview_window("overlay") {
             let _ = win.hide();

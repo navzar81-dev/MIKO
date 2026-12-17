@@ -1408,3 +1408,39 @@ body.theme-light .pill-stage {
 }
 
 
+
+/* v1.9.0 Execution Modes Grid & Per-App Notes */
+.exec-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.app-note-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.app-note-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.app-note-app {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #34d399;
+}
+
+.app-note-body {
+  font-size: 13px;
+}

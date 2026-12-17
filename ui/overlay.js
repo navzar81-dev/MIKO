@@ -1,21 +1,48 @@
 /* ============================================================================
-   MIKO Transparent Click-Through AR Screen Overlay Controller (v1.8.0)
-   60 FPS smoothed rendering for head-tracked face pills & static annotations.
+   MIKO Animated AR Working Window v2 Controller (v1.9.0)
+   60 FPS Bezier Mini-MIKO Flight, Reticles, Curved Arrows, Pen/Marker Ink,
+   Step Badges, Frosted Cards, Working Aura, Privacy Shields & Head Tracking.
    ============================================================================ */
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
+const auraEl = document.getElementById("aura-layer");
 const svgEl = document.getElementById("overlay-svg");
 const layerEl = document.getElementById("overlay-layer");
+const privacyEl = document.getElementById("privacy-layer");
 const facesEl = document.getElementById("faces-layer");
+const flightEl = document.getElementById("flight-layer");
 const hudEl = document.getElementById("overlay-hud");
+const hudModeEl = document.getElementById("hud-mode-pill");
+const hudPrivateEl = document.getElementById("hud-private-pill");
+const hudVisionEl = document.getElementById("hud-vision-pill");
 const hudTextEl = document.getElementById("overlay-hud-text");
 
+const THEME_PALETTES = {
+  obsidian: { accent: "#34d399", glow: "rgba(52,211,153,0.38)", bg: "linear-gradient(155deg,#1e293b,#090d16)", eye: "#e0f2fe" },
+  pearl:    { accent: "#38bdf8", glow: "rgba(56,189,248,0.38)", bg: "linear-gradient(155deg,#f8fafc,#cbd5e1)", eye: "#0f172a" },
+  emerald:  { accent: "#10b981", glow: "rgba(16,185,129,0.42)", bg: "linear-gradient(155deg,#065f46,#022c22)", eye: "#a7f3d0" },
+  cobalt:   { accent: "#60a5fa", glow: "rgba(96,165,250,0.42)", bg: "linear-gradient(155deg,#1e3a8a,#0f172a)", eye: "#dbeafe" },
+  sakura:   { accent: "#f472b6", glow: "rgba(244,114,182,0.42)", bg: "linear-gradient(155deg,#fce7f3,#fbcfe8)", eye: "#831843" },
+  amber:    { accent: "#fbbf24", glow: "rgba(251,191,36,0.42)", bg: "linear-gradient(155deg,#78350f,#451a03)", eye: "#fef3c7" },
+  violet:   { accent: "#a78bfa", glow: "rgba(167,139,250,0.42)", bg: "linear-gradient(155deg,#4c1d95,#1e1b4b)", eye: "#ede9fe" },
+  crimson:  { accent: "#fb7185", glow: "rgba(251,113,133,0.42)", bg: "linear-gradient(155deg,#881337,#4c0519)", eye: "#ffe4e6" },
+  titanium: { accent: "#94a3b8", glow: "rgba(148,163,184,0.38)", bg: "linear-gradient(155deg,#e2e8f0,#94a3b8)", eye: "#0f172a" },
+  midnight: { accent: "#818cf8", glow: "rgba(129,140,248,0.42)", bg: "linear-gradient(155deg,#1e1b4b,#020617)", eye: "#e0e7ff" },
+  sage:     { accent: "#6ee7b7", glow: "rgba(110,231,183,0.38)", bg: "linear-gradient(155deg,#14532d,#052e16)", eye: "#dcfce7" },
+  arctic:   { accent: "#22d3ee", glow: "rgba(34,211,238,0.42)", bg: "linear-gradient(155deg,#ecfeff,#cffafe)", eye: "#164e63" },
+};
+
 let currentAnnotations = [];
-let targetFaces = new Map(); // track_id -> target { x, y, w, h, name, subtitle, show_box }
-let smoothFaces = new Map(); // track_id -> { x, y, w, h, el, frameEl }
+let targetFaces = new Map();
+let smoothFaces = new Map();
+let activeFlights = new Map(); // id -> { ev, startTs, durationMs, orbEl, trailEls, landed, rippleEl, bubbleEl }
+let seenFlightIds = new Set();
 let trackingActive = false;
+let currentAura = null;
+let currentPasswordShields = [];
+let currentHud = { mode: "drive", private_mode: false, private_app: "", live_vision: false, step_text: "", pill_theme: "obsidian" };
 let rafRunning = false;
 
 async function ensureClickThrough() {
@@ -38,7 +65,168 @@ function normToPxY(ny) {
 function sanitizeColor(c) {
   const s = String(c || "").trim();
   if (/^#[0-9a-fA-F]{3,8}$/.test(s) || /^[a-zA-Z]{3,20}$/.test(s)) return s;
-  return "#34d399";
+  return THEME_PALETTES[currentHud.pill_theme]?.accent || "#34d399";
+}
+
+function applyThemePalette(themeName) {
+  const pal = THEME_PALETTES[String(themeName || "obsidian").toLowerCase()] || THEME_PALETTES.obsidian;
+  document.documentElement.style.setProperty("--miko-accent", pal.accent);
+  document.documentElement.style.setProperty("--miko-glow", pal.glow);
+  document.documentElement.style.setProperty("--miko-orb-bg", pal.bg);
+  document.documentElement.style.setProperty("--miko-eye", pal.eye);
+}
+
+function createMikoMark() {
+  const mark = document.createElement("span");
+  mark.className = "miko-micro-mark";
+  mark.innerHTML = "<span></span><span></span>";
+  return mark;
+}
+
+function easeInOutCubic(u) {
+  return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+}
+
+function planBezier(sx, sy, tx, ty) {
+  const dx = tx - sx;
+  const dy = ty - sy;
+  const d = Math.max(1, Math.hypot(dx, dy));
+  const midX = (sx + tx) * 0.5;
+  const midY = (sy + ty) * 0.5;
+  let nx = -dy / d;
+  let ny = dx / d;
+  if (ny > 0 || (ny === 0 && nx > 0)) {
+    nx = -nx;
+    ny = -ny;
+  }
+  const lift = Math.min(180, Math.max(40, d * 0.24));
+  return {
+    sx, sy,
+    cx: midX + nx * lift,
+    cy: midY + ny * lift,
+    tx, ty,
+    durationMs: Math.min(620, Math.max(260, d * 0.55)),
+  };
+}
+
+function evalBezier(b, e) {
+  const a = (1 - e) * (1 - e);
+  const k = 2 * (1 - e) * e;
+  const c = e * e;
+  return {
+    x: a * b.sx + k * b.cx + c * b.tx,
+    y: a * b.sy + k * b.cy + c * b.ty,
+    dx: 2 * (1 - e) * (b.cx - b.sx) + 2 * e * (b.tx - b.cx),
+    dy: 2 * (1 - e) * (b.cy - b.sy) + 2 * e * (b.ty - b.cy),
+  };
+}
+
+function spawnFlight(ev) {
+  if (!flightEl || seenFlightIds.has(ev.id)) return;
+  seenFlightIds.add(ev.id);
+  if (seenFlightIds.size > 80) {
+    const first = seenFlightIds.values().next().value;
+    seenFlightIds.delete(first);
+  }
+
+  const sx = normToPxX(ev.from_x);
+  const sy = normToPxY(ev.from_y);
+  const tx = normToPxX(ev.to_x);
+  const ty = normToPxY(ev.to_y);
+  const bezier = planBezier(sx, sy, tx, ty);
+
+  const orb = document.createElement("div");
+  orb.className = "flight-orb";
+  orb.innerHTML = '<span class="flight-orb-eye"></span><span class="flight-orb-eye"></span>';
+  flightEl.appendChild(orb);
+
+  const trailEls = [];
+  for (let i = 0; i < 6; i++) {
+    const dot = document.createElement("div");
+    dot.className = "flight-trail-dot";
+    const size = Math.max(3, 8 - i);
+    dot.style.width = `${size}px`;
+    dot.style.height = `${size}px`;
+    dot.style.opacity = "0";
+    flightEl.appendChild(dot);
+    trailEls.push(dot);
+  }
+
+  activeFlights.set(ev.id, {
+    ev,
+    bezier,
+    startTs: performance.now(),
+    orbEl: orb,
+    trailEls,
+    landed: false,
+    rippleEl: null,
+    bubbleEl: null,
+  });
+  ensureRaf();
+}
+
+function renderAura() {
+  if (!auraEl) return;
+  auraEl.innerHTML = "";
+  const now = Date.now();
+  if (!currentAura || (currentAura.expires_at_ms && currentAura.expires_at_ms <= now)) {
+    currentAura = null;
+    return;
+  }
+  const [nx, ny, nw, nh] = currentAura.rect || [0, 0, 0, 0];
+  if (nw <= 2 || nh <= 2) return;
+  const el = document.createElement("div");
+  el.className = "ar-aura"
+    + (currentAura.private_lock ? " private-lock" : "")
+    + (currentAura.spotlight ? " spotlight" : "");
+  el.style.left = `${normToPxX(nx)}px`;
+  el.style.top = `${normToPxY(ny)}px`;
+  el.style.width = `${normToPxX(nw)}px`;
+  el.style.height = `${normToPxY(nh)}px`;
+  if (currentAura.title) {
+    const tag = document.createElement("div");
+    tag.className = "ar-aura-tag";
+    tag.appendChild(createMikoMark());
+    const txt = document.createElement("span");
+    txt.textContent = currentAura.private_lock ? `🔒 Private: ${currentAura.title}` : currentAura.title;
+    tag.appendChild(txt);
+    el.appendChild(tag);
+  }
+  auraEl.appendChild(el);
+}
+
+function renderPrivacyShields() {
+  if (!privacyEl) return;
+  privacyEl.innerHTML = "";
+  for (const r of currentPasswordShields) {
+    const [nx, ny, nw, nh] = r;
+    const sh = document.createElement("div");
+    sh.className = "ar-pwd-shield";
+    sh.style.left = `${normToPxX(nx)}px`;
+    sh.style.top = `${normToPxY(ny)}px`;
+    sh.style.minWidth = `${Math.max(140, normToPxX(nw))}px`;
+    sh.style.height = `${Math.max(26, normToPxY(nh))}px`;
+    sh.textContent = "🔒 Password hidden from AI";
+    privacyEl.appendChild(sh);
+  }
+}
+
+function placeCardSmart(x, y, w, h) {
+  const cardW = 272;
+  const cardH = 110;
+  let left = x + w + 14;
+  let top = y;
+  if (left + cardW > window.innerWidth - 12) {
+    left = Math.max(12, x - cardW - 14);
+  }
+  if (left < 12 || (left < x + w && left + cardW > x)) {
+    left = Math.min(window.innerWidth - cardW - 12, Math.max(12, x));
+    top = y + h + 14;
+  }
+  if (top + cardH > window.innerHeight - 12) {
+    top = Math.max(12, y - cardH - 14);
+  }
+  return { left, top };
 }
 
 function renderAnnotations() {
@@ -47,8 +235,7 @@ function renderAnnotations() {
   currentAnnotations = currentAnnotations.filter((it) => !it.expires_at_ms || it.expires_at_ms > now);
 
   layerEl.innerHTML = "";
-  // Keep <defs> in SVG, clear lines
-  Array.from(svgEl.querySelectorAll("line, text")).forEach((n) => n.remove());
+  Array.from(svgEl.querySelectorAll("line, path, text")).forEach((n) => n.remove());
 
   for (const item of currentAnnotations) {
     const color = sanitizeColor(item.color);
@@ -59,29 +246,122 @@ function renderAnnotations() {
     if (kind === "arrow") {
       const x2 = normToPxX(item.x2 ?? item.x);
       const y2 = normToPxY(item.y2 ?? item.y);
-      const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-      line.setAttribute("x1", String(px));
-      line.setAttribute("y1", String(py));
-      line.setAttribute("x2", String(x2));
-      line.setAttribute("y2", String(y2));
-      line.setAttribute("stroke", color);
-      line.setAttribute("stroke-width", "3.5");
-      line.setAttribute("stroke-linecap", "round");
-      line.setAttribute("marker-end", "url(#ar-arrowhead)");
-      svgEl.appendChild(line);
+      const b = planBezier(px, py, x2, y2);
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      const d = `M ${px.toFixed(1)} ${py.toFixed(1)} Q ${b.cx.toFixed(1)} ${b.cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      path.setAttribute("d", d);
+      path.setAttribute("stroke", color);
+      path.setAttribute("stroke-width", "3.5");
+      path.setAttribute("marker-end", "url(#ar-arrowhead)");
+      path.setAttribute("class", "ar-svg-draw");
+      const estLen = Math.max(60, Math.hypot(x2 - px, y2 - py) * 1.35);
+      path.style.strokeDasharray = `${estLen}`;
+      path.style.strokeDashoffset = `${estLen}`;
+      svgEl.appendChild(path);
 
       if (item.text) {
         const badge = document.createElement("div");
         badge.className = "ar-badge";
         badge.style.setProperty("--ar-color", color);
         badge.style.left = `${px}px`;
-        badge.style.top = `${Math.max(36, py - 8)}px`;
+        badge.style.top = `${Math.max(42, py - 10)}px`;
+        badge.appendChild(createMikoMark());
+        const col = document.createElement("div");
+        col.className = "ar-badge-col";
         const t = document.createElement("div");
         t.className = "ar-badge-title";
         t.textContent = item.text;
-        badge.appendChild(t);
+        col.appendChild(t);
+        badge.appendChild(col);
         layerEl.appendChild(badge);
       }
+    } else if (kind === "pen" || kind === "marker") {
+      const pts = Array.isArray(item.points) && item.points.length >= 2
+        ? item.points.map((p) => [normToPxX(p[0]), normToPxY(p[1])])
+        : [[px, py], [normToPxX(item.x2 ?? item.x + 120), normToPxY(item.y2 ?? item.y)]];
+      let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+      let len = 0;
+      for (let i = 1; i < pts.length; i++) {
+        d += ` L ${pts[i][0].toFixed(1)} ${pts[i][1].toFixed(1)}`;
+        len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      }
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", d);
+      path.setAttribute("stroke", color);
+      path.setAttribute("stroke-width", kind === "marker" ? "22" : "4");
+      path.setAttribute("class", kind === "marker" ? "ar-svg-marker" : "ar-svg-draw");
+      const dash = Math.max(40, len + 20);
+      path.style.strokeDasharray = `${dash}`;
+      path.style.strokeDashoffset = `${dash}`;
+      svgEl.appendChild(path);
+    } else if (kind === "reticle" || kind === "dry_run") {
+      const bw = Math.max(32, normToPxX(item.w || 120));
+      const bh = Math.max(28, normToPxY(item.h || 60));
+      const ret = document.createElement("div");
+      ret.className = "ar-reticle" + (kind === "dry_run" ? " dry-run" : "");
+      ret.style.setProperty("--ar-color", kind === "dry_run" ? "#fbbf24" : color);
+      ret.style.left = `${px}px`;
+      ret.style.top = `${py}px`;
+      ret.style.width = `${bw}px`;
+      ret.style.height = `${bh}px`;
+      ret.innerHTML = '<span class="rc tl"></span><span class="rc tr"></span><span class="rc bl"></span><span class="rc br"></span>';
+      if (item.text) {
+        const lbl = document.createElement("div");
+        lbl.className = "ar-box-label";
+        lbl.appendChild(createMikoMark());
+        const sp = document.createElement("span");
+        sp.textContent = item.text;
+        lbl.appendChild(sp);
+        ret.appendChild(lbl);
+      }
+      layerEl.appendChild(ret);
+    } else if (kind === "step") {
+      const wrap = document.createElement("div");
+      wrap.className = "ar-step-wrap";
+      wrap.style.setProperty("--ar-color", color);
+      wrap.style.left = `${px}px`;
+      wrap.style.top = `${py}px`;
+      const disc = document.createElement("div");
+      disc.className = "ar-step-disc";
+      disc.textContent = String(item.step_num || 1);
+      wrap.appendChild(disc);
+      if (item.text) {
+        const pill = document.createElement("div");
+        pill.className = "ar-step-pill";
+        pill.appendChild(createMikoMark());
+        const sp = document.createElement("span");
+        sp.textContent = item.text;
+        pill.appendChild(sp);
+        wrap.appendChild(pill);
+      }
+      layerEl.appendChild(wrap);
+    } else if (kind === "card") {
+      const bw = normToPxX(item.w || 40);
+      const bh = normToPxY(item.h || 40);
+      const pos = placeCardSmart(px, py, bw, bh);
+      const card = document.createElement("div");
+      card.className = "ar-card";
+      card.style.setProperty("--ar-color", color);
+      card.style.left = `${pos.left}px`;
+      card.style.top = `${pos.top}px`;
+      const head = document.createElement("div");
+      head.className = "ar-card-head";
+      head.appendChild(createMikoMark());
+      const hTxt = document.createElement("span");
+      hTxt.textContent = item.step_num ? `MIKO Guide · Step ${item.step_num}` : "MIKO Guide";
+      head.appendChild(hTxt);
+      card.appendChild(head);
+      const body = document.createElement("div");
+      body.className = "ar-card-body";
+      body.textContent = item.text || "";
+      card.appendChild(body);
+      if (item.subtitle) {
+        const sub = document.createElement("div");
+        sub.className = "ar-card-sub";
+        sub.textContent = item.subtitle;
+        card.appendChild(sub);
+      }
+      layerEl.appendChild(card);
     } else if (kind === "box") {
       const bw = Math.max(24, normToPxX(item.w || 120));
       const bh = Math.max(24, normToPxY(item.h || 80));
@@ -95,7 +375,10 @@ function renderAnnotations() {
       if (item.text) {
         const lbl = document.createElement("div");
         lbl.className = "ar-box-label";
-        lbl.textContent = item.text;
+        lbl.appendChild(createMikoMark());
+        const sp = document.createElement("span");
+        sp.textContent = item.text;
+        lbl.appendChild(sp);
         box.appendChild(lbl);
       }
       layerEl.appendChild(box);
@@ -115,162 +398,319 @@ function renderAnnotations() {
         badge.style.setProperty("--ar-color", color);
         badge.style.left = `${px}px`;
         badge.style.top = `${Math.max(36, py - d / 2 - 8)}px`;
+        badge.appendChild(createMikoMark());
+        const col = document.createElement("div");
+        col.className = "ar-badge-col";
         const t = document.createElement("div");
         t.className = "ar-badge-title";
         t.textContent = item.text;
-        badge.appendChild(t);
+        col.appendChild(t);
+        badge.appendChild(col);
         layerEl.appendChild(badge);
       }
     } else if (kind === "text") {
-      const div = document.createElement("div");
-      div.className = "ar-text";
-      div.style.setProperty("--ar-color", color);
-      div.style.left = `${px}px`;
-      div.style.top = `${py}px`;
-      div.textContent = item.text || "";
-      layerEl.appendChild(div);
+      const el = document.createElement("div");
+      el.className = "ar-text";
+      el.style.setProperty("--ar-color", color);
+      el.style.left = `${px}px`;
+      el.style.top = `${py}px`;
+      el.textContent = item.text || "";
+      layerEl.appendChild(el);
     } else {
-      // Default: floating glassmorphism badge
       const badge = document.createElement("div");
       badge.className = "ar-badge";
       badge.style.setProperty("--ar-color", color);
       badge.style.left = `${px}px`;
       badge.style.top = `${py}px`;
+      badge.appendChild(createMikoMark());
+      const col = document.createElement("div");
+      col.className = "ar-badge-col";
       const t = document.createElement("div");
       t.className = "ar-badge-title";
-      t.textContent = item.text || "";
-      badge.appendChild(t);
+      t.textContent = item.text || "MIKO";
+      col.appendChild(t);
       if (item.subtitle) {
-        const sub = document.createElement("div");
-        sub.className = "ar-badge-sub";
-        sub.textContent = item.subtitle;
-        badge.appendChild(sub);
+        const s = document.createElement("div");
+        s.className = "ar-badge-sub";
+        s.textContent = item.subtitle;
+        col.appendChild(s);
       }
+      badge.appendChild(col);
       layerEl.appendChild(badge);
     }
   }
-  syncHud();
 }
 
-function syncHud() {
-  const hasAny = trackingActive || currentAnnotations.length > 0 || targetFaces.size > 0;
-  hudEl?.classList.toggle("hidden", !hasAny);
-  if (hudTextEl) {
-    if (trackingActive) {
-      const n = targetFaces.size;
-      hudTextEl.textContent = `MIKO Live Face Overlay (${n} ${n === 1 ? "person" : "people"}) · Say "clear screen" to hide`;
-    } else {
-      hudTextEl.textContent = `MIKO Screen Overlay · Say "clear screen" or press Esc`;
-    }
+function updateHud() {
+  if (!hudEl) return;
+  const h = currentHud || {};
+  const mode = String(h.mode || "drive");
+  const modeLabel = mode === "dry_run" ? "Dry-Run" : mode.charAt(0).toUpperCase() + mode.slice(1);
+  if (hudModeEl) {
+    hudModeEl.textContent = modeLabel;
+    hudModeEl.className = `hud-mode-pill mode-${mode}`;
+  }
+  if (hudPrivateEl) {
+    hudPrivateEl.classList.toggle("hidden", !h.private_mode);
+    hudPrivateEl.textContent = h.private_app ? `🔒 ${h.private_app}` : "🔒 Private";
+  }
+  if (hudVisionEl) {
+    hudVisionEl.classList.toggle("hidden", !h.live_vision);
+  }
+
+  const hasContent =
+    trackingActive ||
+    currentAnnotations.length > 0 ||
+    activeFlights.size > 0 ||
+    !!currentAura ||
+    currentPasswordShields.length > 0 ||
+    h.live_vision ||
+    h.private_mode ||
+    mode === "guide" ||
+    mode === "dry_run";
+
+  hudEl.classList.toggle("hidden", !hasContent);
+  if (!hasContent || !hudTextEl) return;
+
+  if (h.step_text) {
+    hudTextEl.textContent = h.step_text;
+  } else if (trackingActive) {
+    const n = targetFaces.size;
+    hudTextEl.textContent = `Tracking ${n} ${n === 1 ? "person" : "people"}`;
+  } else if (mode === "guide") {
+    hudTextEl.textContent = "Guide Mode (draw only)";
+  } else if (mode === "dry_run") {
+    hudTextEl.textContent = "Dry-Run Preview";
+  } else if (h.live_vision) {
+    hudTextEl.textContent = "Watching screen";
+  } else {
+    hudTextEl.textContent = "MIKO AR Active";
   }
 }
 
-function applyFaceFrameLoop() {
-  if (smoothFaces.size === 0 && targetFaces.size === 0) {
-    rafRunning = false;
-    return;
-  }
-  rafRunning = true;
-  const lerp = 0.36;
+function ensureFaceElement(id, face) {
+  let st = smoothFaces.get(id);
+  const cx = normToPxX(face.x + face.w * 0.5);
+  const topY = normToPxY(face.y);
+  const fw = normToPxX(face.w);
+  const fh = normToPxY(face.h);
+  const fx = normToPxX(face.x);
 
-  // Remove stale DOM nodes
+  if (!st) {
+    const tag = document.createElement("div");
+    tag.className = "ar-face-tag";
+    const pill = document.createElement("div");
+    pill.className = "ar-face-pill";
+    const nameEl = document.createElement("div");
+    nameEl.className = "ar-face-name";
+    const subEl = document.createElement("div");
+    subEl.className = "ar-face-sub";
+    pill.appendChild(nameEl);
+    pill.appendChild(subEl);
+    tag.appendChild(pill);
+    facesEl.appendChild(tag);
+
+    const frameEl = document.createElement("div");
+    frameEl.className = "ar-face-frame hidden";
+    facesEl.appendChild(frameEl);
+
+    st = { cx, topY, fx, fy: topY, fw, fh, tag, nameEl, subEl, frameEl };
+    smoothFaces.set(id, st);
+  }
+  st.nameEl.textContent = face.name || `Person ${id}`;
+  if (face.subtitle) {
+    st.subEl.textContent = face.subtitle;
+    st.subEl.classList.remove("hidden");
+  } else {
+    st.subEl.classList.add("hidden");
+  }
+  st.frameEl.classList.toggle("hidden", !face.show_box);
+}
+
+function animationTick(nowTs) {
+  // 1. Update smooth head-tracking tags
+  const lerp = 0.28;
   for (const [id, st] of smoothFaces.entries()) {
-    if (!targetFaces.has(id)) {
-      st.el.remove();
-      if (st.frameEl) st.frameEl.remove();
+    const tgt = targetFaces.get(id);
+    if (!tgt) {
+      st.tag.remove();
+      st.frameEl.remove();
       smoothFaces.delete(id);
+      continue;
     }
-  }
+    const tcx = normToPxX(tgt.x + tgt.w * 0.5);
+    const ttopY = Math.max(54, normToPxY(tgt.y));
+    const tfx = normToPxX(tgt.x);
+    const tfy = normToPxY(tgt.y);
+    const tfw = normToPxX(tgt.w);
+    const tfh = normToPxY(tgt.h);
 
-  for (const [id, tgt] of targetFaces.entries()) {
-    const tx = normToPxX(tgt.x + tgt.w / 2);
-    const ty = Math.max(54, normToPxY(tgt.y));
-    const tw = normToPxX(tgt.w);
-    const th = normToPxY(tgt.h);
-    const bx = normToPxX(tgt.x);
-    const by = normToPxY(tgt.y);
+    st.cx += (tcx - st.cx) * lerp;
+    st.topY += (ttopY - st.topY) * lerp;
+    st.fx += (tfx - st.fx) * lerp;
+    st.fy += (tfy - st.fy) * lerp;
+    st.fw += (tfw - st.fw) * lerp;
+    st.fh += (tfh - st.fh) * lerp;
 
-    let st = smoothFaces.get(id);
-    if (!st) {
-      const el = document.createElement("div");
-      el.className = "ar-face-tag";
-      const pill = document.createElement("div");
-      pill.className = "ar-face-pill";
-      const nameEl = document.createElement("div");
-      nameEl.className = "ar-face-name";
-      const subEl = document.createElement("div");
-      subEl.className = "ar-face-sub";
-      pill.appendChild(nameEl);
-      pill.appendChild(subEl);
-      el.appendChild(pill);
-      facesEl?.appendChild(el);
-
-      const frameEl = document.createElement("div");
-      frameEl.className = "ar-face-frame hidden";
-      facesEl?.appendChild(frameEl);
-
-      st = { x: tx, y: ty, bx, by, bw: tw, bh: th, el, nameEl, subEl, frameEl };
-      smoothFaces.set(id, st);
-    }
-
-    st.x += (tx - st.x) * lerp;
-    st.y += (ty - st.y) * lerp;
-    st.bx += (bx - st.bx) * lerp;
-    st.by += (by - st.by) * lerp;
-    st.bw += (tw - st.bw) * lerp;
-    st.bh += (th - st.bh) * lerp;
-
-    st.el.style.transform = `translate3d(${st.x.toFixed(1)}px, ${st.y.toFixed(1)}px, 0)`;
-    st.nameEl.textContent = tgt.name || `Person ${id}`;
-    st.subEl.textContent = tgt.subtitle || "";
-    st.subEl.classList.toggle("hidden", !tgt.subtitle);
-
+    st.tag.style.transform = `translate3d(${st.cx.toFixed(1)}px, ${st.topY.toFixed(1)}px, 0)`;
     if (tgt.show_box) {
-      st.frameEl.classList.remove("hidden");
-      st.frameEl.style.left = `${st.bx.toFixed(1)}px`;
-      st.frameEl.style.top = `${st.by.toFixed(1)}px`;
-      st.frameEl.style.width = `${st.bw.toFixed(1)}px`;
-      st.frameEl.style.height = `${st.bh.toFixed(1)}px`;
-    } else {
-      st.frameEl.classList.add("hidden");
+      st.frameEl.style.left = `${st.fx.toFixed(1)}px`;
+      st.frameEl.style.top = `${st.fy.toFixed(1)}px`;
+      st.frameEl.style.width = `${st.fw.toFixed(1)}px`;
+      st.frameEl.style.height = `${st.fh.toFixed(1)}px`;
     }
   }
 
-  requestAnimationFrame(applyFaceFrameLoop);
+  // 2. Update Flying Mini-MIKO Bezier flights
+  for (const [id, fl] of activeFlights.entries()) {
+    const elapsed = nowTs - fl.startTs;
+    const dur = fl.bezier.durationMs;
+    const u = Math.min(1, Math.max(0, elapsed / dur));
+    const e = easeInOutCubic(u);
+    const pos = evalBezier(fl.bezier, e);
+    const w = Math.sin(Math.PI * u);
+    const rawAngle = (Math.atan2(pos.dy, pos.dx) * 180) / Math.PI;
+    const tilt = Math.max(-24, Math.min(24, rawAngle * 0.25 * w));
+    const scale = 1 + 0.14 * w;
+
+    if (u < 1) {
+      fl.orbEl.style.transform = `translate3d(${pos.x.toFixed(1)}px, ${pos.y.toFixed(1)}px, 0) rotate(${tilt.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
+      fl.orbEl.style.opacity = "1";
+      for (let i = 0; i < fl.trailEls.length; i++) {
+        const tu = Math.max(0, (elapsed - (i + 1) * 28) / dur);
+        if (tu <= 0) {
+          fl.trailEls[i].style.opacity = "0";
+          continue;
+        }
+        const tp = evalBezier(fl.bezier, easeInOutCubic(tu));
+        fl.trailEls[i].style.transform = `translate3d(${tp.x.toFixed(1)}px, ${tp.y.toFixed(1)}px, 0)`;
+        fl.trailEls[i].style.opacity = `${(0.55 * (1 - i / fl.trailEls.length)).toFixed(2)}`;
+      }
+    } else {
+      fl.orbEl.style.transform = `translate3d(${fl.bezier.tx.toFixed(1)}px, ${fl.bezier.ty.toFixed(1)}px, 0) scale(1)`;
+      fl.trailEls.forEach((d) => { d.style.opacity = "0"; });
+      if (!fl.landed) {
+        fl.landed = true;
+        const rip = document.createElement("div");
+        rip.className = "flight-ripple";
+        rip.style.left = `${fl.bezier.tx}px`;
+        rip.style.top = `${fl.bezier.ty}px`;
+        flightEl.appendChild(rip);
+        fl.rippleEl = rip;
+
+        if (fl.ev.label) {
+          const bub = document.createElement("div");
+          bub.className = "flight-bubble" + (fl.ev.mode === "dry_run" ? " dry-run" : "");
+          bub.style.left = `${fl.bezier.tx}px`;
+          bub.style.top = `${Math.max(46, fl.bezier.ty)}px`;
+          bub.appendChild(createMikoMark());
+          const sp = document.createElement("span");
+          sp.textContent = fl.ev.label;
+          bub.appendChild(sp);
+          flightEl.appendChild(bub);
+          fl.bubbleEl = bub;
+        }
+      }
+      const post = elapsed - dur;
+      if (post > 1600) {
+        const fade = Math.max(0, 1 - (post - 1600) / 400);
+        fl.orbEl.style.opacity = fade.toFixed(2);
+        if (fl.bubbleEl) fl.bubbleEl.style.opacity = fade.toFixed(2);
+      }
+      if (post > 2050) {
+        fl.orbEl.remove();
+        fl.trailEls.forEach((d) => d.remove());
+        if (fl.rippleEl) fl.rippleEl.remove();
+        if (fl.bubbleEl) fl.bubbleEl.remove();
+        activeFlights.delete(id);
+        updateHud();
+      }
+    }
+  }
+
+  if (smoothFaces.size > 0 || activeFlights.size > 0) {
+    requestAnimationFrame(animationTick);
+  } else {
+    rafRunning = false;
+  }
+}
+
+function ensureRaf() {
+  if (!rafRunning) {
+    rafRunning = true;
+    requestAnimationFrame(animationTick);
+  }
 }
 
 function applyOverlayPayload(payload) {
-  if (!payload) return;
+  if (!payload || typeof payload !== "object") return;
+  currentAnnotations = Array.isArray(payload.annotations) ? payload.annotations : [];
   trackingActive = Boolean(payload.tracking);
-  if (Array.isArray(payload.annotations)) {
-    currentAnnotations = payload.annotations;
-    renderAnnotations();
+  currentAura = payload.aura || null;
+  currentPasswordShields = Array.isArray(payload.password_shields) ? payload.password_shields : [];
+  if (payload.hud && typeof payload.hud === "object") {
+    currentHud = { ...currentHud, ...payload.hud };
+    applyThemePalette(currentHud.pill_theme);
   }
-  if (Array.isArray(payload.faces)) {
-    const nextMap = new Map();
-    for (const f of payload.faces) {
-      nextMap.set(f.track_id, f);
-    }
-    targetFaces = nextMap;
-    if (!rafRunning && (targetFaces.size > 0 || smoothFaces.size > 0)) {
-      requestAnimationFrame(applyFaceFrameLoop);
+
+  const incomingFlights = Array.isArray(payload.flights) ? payload.flights : [];
+  for (const fl of incomingFlights) {
+    spawnFlight(fl);
+  }
+
+  const incomingFaces = Array.isArray(payload.faces) ? payload.faces : [];
+  const nextIds = new Set();
+  for (const f of incomingFaces) {
+    const id = Number(f.track_id || 0);
+    if (!id) continue;
+    nextIds.add(id);
+    targetFaces.set(id, f);
+    ensureFaceElement(id, f);
+  }
+  for (const existingId of Array.from(targetFaces.keys())) {
+    if (!nextIds.has(existingId)) {
+      targetFaces.delete(existingId);
     }
   }
-  syncHud();
+
+  renderAura();
+  renderPrivacyShields();
+  renderAnnotations();
+  updateHud();
+  if (smoothFaces.size > 0 || activeFlights.size > 0) {
+    ensureRaf();
+  }
 }
 
-listen("overlay-update", (e) => applyOverlayPayload(e.payload));
-
 setInterval(() => {
-  if (currentAnnotations.some((a) => a.expires_at_ms && a.expires_at_ms <= Date.now())) {
+  const now = Date.now();
+  let changed = false;
+  if (currentAnnotations.some((a) => a.expires_at_ms && a.expires_at_ms <= now)) {
     renderAnnotations();
+    changed = true;
   }
-}, 500);
+  if (currentAura && currentAura.expires_at_ms && currentAura.expires_at_ms <= now) {
+    renderAura();
+    changed = true;
+  }
+  if (changed) updateHud();
+}, 400);
 
-(async () => {
+window.addEventListener("resize", () => {
+  renderAura();
+  renderPrivacyShields();
+  renderAnnotations();
+});
+
+async function init() {
   await ensureClickThrough();
+  await listen("overlay-update", (ev) => {
+    applyOverlayPayload(ev.payload);
+  });
   try {
-    const st = await invoke("get_overlay_state");
-    applyOverlayPayload(st);
+    const initial = await invoke("get_overlay_state");
+    applyOverlayPayload(initial);
   } catch (_) {}
-})();
+}
+
+init();

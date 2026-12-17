@@ -32,8 +32,16 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut}
 use tauri_plugin_updater::UpdaterExt;
 use voice::{match_wake_phrase, normalize_phrase, VoiceEngine};
 
+#[derive(Debug, Clone)]
+pub struct LastInstantAction {
+    pub tool: String,
+    pub args: Value,
+    pub at: std::time::Instant,
+}
+
 pub struct AppState {
     pub cfg: Mutex<MikoConfig>,
+    pub privacy_live: Arc<Mutex<config::PrivacyConfig>>,
     pub memory: Arc<MemoryStore>,
     pub skills: Arc<Mutex<SkillRegistry>>,
     pub mcp: Arc<McpManager>,
@@ -59,6 +67,8 @@ pub struct AppState {
     pub drawer_open_up: AtomicBool,
     pub latest_workspace_artifact: Mutex<Option<Value>>,
     pub overlay: Arc<overlay::OverlayManager>,
+    pub last_instant_action: Mutex<Option<LastInstantAction>>,
+    pub last_esc_ms: AtomicU64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -348,11 +358,37 @@ fn build_prompt_layers(
         lang_rule,
     );
 
+    let exec_mode = config::normalize_execution_mode(&cfg.permissions.execution_mode);
+    let exec_mode_section = match exec_mode {
+        "guide" => "\n\n## Active Execution Mode: GUIDE (Explain & Draw Only)\n- Do NOT click, type, scroll, or modify files. Instead, use `draw_on_screen` (kinds: `step`, `reticle`, `arrow`, `card`, `marker`, `pen`, optionally with `anchor_element` and `spotlight: true`) to visually walk the user through each step on screen.",
+        "dry_run" => "\n\n## Active Execution Mode: DRY-RUN (Visual Preview Only)\n- Mutating actions will preview on the AR overlay where MIKO would act without injecting real mouse/keyboard input.",
+        "background" => "\n\n## Active Execution Mode: BACKGROUND (Pointerless UIA First)\n- Keep the user's physical mouse cursor untouched. Prefer `ui_click` (Accessibility invoke) and `press_hotkey` over `mouse_click` / `click_text`.",
+        _ => "",
+    };
+
+    let matched_notes = config::matching_app_notes(&cfg.app_notes, &fg_title);
+    let app_notes_section = if matched_notes.is_empty() {
+        String::new()
+    } else {
+        let mut lines = Vec::new();
+        for (app_name, notes) in matched_notes {
+            for n in notes {
+                lines.push(format!("- [{}] {}", app_name, n));
+            }
+        }
+        format!(
+            "\n\n## Per-App Notes (Active App Only — Never Override Safety Rules)\n{}",
+            lines.join("\n")
+        )
+    };
+
     let dynamic_ctx = format!(
-        "## Current Local Date, Time & Environment\n{}\n\n## Conversational Guardrails\n{}\n\n## Active Dashboard Permissions (Live & Strictly Enforced)\n{}\n\n## Learned Lessons (Apply These)\n{}\n\n## Active Desktop Context\n{}\n\n## Persistent Memory\n{}{}{}",
+        "## Current Local Date, Time & Environment\n{}\n\n## Conversational Guardrails\n{}\n\n## Active Dashboard Permissions (Live & Strictly Enforced)\n{}{}{}\n\n## Learned Lessons (Apply These)\n{}\n\n## Active Desktop Context\n{}\n\n## Persistent Memory\n{}{}{}",
         temporal_section,
         guardrail_section,
         perms_section,
+        exec_mode_section,
+        app_notes_section,
         lessons_block,
         active_ctx,
         facts.join("\n"),
@@ -381,7 +417,11 @@ async fn request_user_permission(
     args: Value,
 ) -> bool {
     let _guard = state.perm_gate_lock.lock().await;
-    let info = tools::describe_tool_action(&tool_name, &args);
+    let mut info = tools::describe_tool_action(&tool_name, &args);
+    if let Some(reason) = args["_risk_floor_reason"].as_str().filter(|s| !s.trim().is_empty()) {
+        info.risk = "high".to_string();
+        info.message = format!("{}\n{}", reason, info.message);
+    }
     let req_id = state.next_perm_id.fetch_add(1, Ordering::SeqCst) + 1;
     let theme_mode = state.cfg.lock().unwrap().ui.theme_mode.clone();
 
@@ -583,6 +623,47 @@ fn is_vague_fast_target(target: &str) -> bool {
     )
 }
 
+pub fn match_execution_mode_command(raw: &str) -> Option<&'static str> {
+    let s = raw
+        .trim()
+        .to_ascii_lowercase()
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_string();
+    match s.as_str() {
+        "guide mode" | "switch to guide mode" | "enable guide mode" | "turn on guide mode" => Some("guide"),
+        "dry run" | "dry run mode" | "dry-run mode" | "switch to dry run" | "switch to dry run mode" | "enable dry run" => Some("dry_run"),
+        "background mode" | "switch to background mode" | "enable background mode" => Some("background"),
+        "drive mode" | "switch to drive mode" | "enable drive mode" | "normal mode" => Some("drive"),
+        _ => None,
+    }
+}
+
+pub fn match_repeat_instant_action(raw: &str, last: Option<&LastInstantAction>) -> Option<FastActionPlan> {
+    let prev = last?;
+    if prev.at.elapsed() > std::time::Duration::from_secs(15) {
+        return None;
+    }
+    let s = raw
+        .trim()
+        .to_ascii_lowercase()
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_string();
+    if matches!(
+        s.as_str(),
+        "again" | "do it again" | "a little more" | "more" | "one more" | "another page" | "one more time"
+    ) {
+        return Some(FastActionPlan {
+            tool: prev.tool.clone(),
+            args: prev.args.clone(),
+            fallback: None,
+            ack: "Done.",
+        });
+    }
+    None
+}
+
 pub fn match_fast_desktop_action(raw: &str) -> Option<FastActionPlan> {
     let trimmed = raw.trim();
     let lowered_raw = trimmed.to_ascii_lowercase();
@@ -779,6 +860,25 @@ pub fn match_fast_desktop_action(raw: &str) -> Option<FastActionPlan> {
         | "stop face tracking"
         | "stop tracking faces" => {
             return Some(plan("clear_screen_overlay", json!({}), None));
+        }
+        // 8. Instant Zoom / Find / Undo / Redo
+        "zoom in" | "zoom in a bit" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "="]}), None));
+        }
+        "zoom out" | "zoom out a bit" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "-"]}), None));
+        }
+        "reset zoom" | "zoom reset" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "0"]}), None));
+        }
+        "find" | "find on page" | "find on this page" | "open find bar" | "open the find bar" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "f"]}), None));
+        }
+        "undo that" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "z"]}), None));
+        }
+        "redo that" => {
+            return Some(plan("press_hotkey", json!({"keys": ["ctrl", "y"]}), None));
         }
         "minimize" | "minimize window" | "minimize this window" => {
             return Some(plan("manage_window", json!({"action": "minimize"}), None));
@@ -1196,8 +1296,47 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         return;
     }
 
-    // Zero-LLM Real-Time Desktop Action Fast-Path (enforces full Dashboard permissions & audit_log)
-    if let Some(fast_plan) = match_fast_desktop_action(&clean) {
+    // Instant Execution Mode Switching ("guide mode", "dry run mode", "background mode", "drive mode")
+    if let Some(new_mode) = match_execution_mode_command(&clean) {
+        {
+            let mut c = state.cfg.lock().unwrap();
+            c.permissions.execution_mode = new_mode.to_string();
+            save_config(&c);
+            state.overlay.update_hud(
+                &app,
+                Some(new_mode.to_string()),
+                Some(c.privacy.private_mode),
+                Some(c.privacy.private_app.clone()),
+                None,
+                None,
+                Some(c.ui.pill_theme.clone()),
+            );
+            let _ = app.emit("miko-event", json!({"event": "config_updated", "data": c.clone()}));
+        }
+        let label = match new_mode {
+            "guide" => "Switched to Guide Mode (explain & draw only).",
+            "dry_run" => "Switched to Dry-Run Mode (visual preview only).",
+            "background" => "Switched to Background Mode (cursor stays free).",
+            _ => "Switched to Drive Mode (full mouse & keyboard control).",
+        };
+        let _ = app.emit("miko-event", json!({"event": "reply", "data": {"text": label, "prompt": clean, "steps": []}}));
+        if speak_reply {
+            let v = state.voice.clone();
+            let vc = cfg_voice.clone();
+            let l = label.to_string();
+            let _ = tokio::task::spawn_blocking(move || v.speak_blocking(&l, &vc)).await;
+        }
+        let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
+        task_guard.finished_cleanly = true;
+        return;
+    }
+
+    // Zero-LLM Real-Time Desktop Action Fast-Path (including stateful 15s repeat: "again", "a little more")
+    let repeat_plan = {
+        let last = state.last_instant_action.lock().unwrap().clone();
+        match_repeat_instant_action(&clean, last.as_ref())
+    };
+    if let Some(fast_plan) = repeat_plan.or_else(|| match_fast_desktop_action(&clean)) {
         let fast_t0 = std::time::Instant::now();
         let app_fp_perm = app.clone();
         let st_fp_perm = state.clone();
@@ -1221,11 +1360,13 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
             manager: state.overlay.clone(),
             app: app.clone(),
         };
+        let cfg_privacy = state.cfg.lock().unwrap().privacy.clone();
         let mut fp_res = tools::execute_tool(
             &fast_plan.tool,
             fast_plan.args.clone(),
             cfg_llm.clone(),
             cfg_perms.clone(),
+            cfg_privacy.clone(),
             cfg_search.clone(),
             state.memory.clone(),
             state.skills.clone(),
@@ -1263,6 +1404,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
                     fb_args.clone(),
                     cfg_llm.clone(),
                     cfg_perms.clone(),
+                    cfg_privacy,
                     cfg_search.clone(),
                     state.memory.clone(),
                     state.skills.clone(),
@@ -1282,6 +1424,13 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
                 fp_denied = is_fast_path_permission_block_or_denial(&fp_res);
                 fp_failed = !fp_denied && is_fast_path_miss_or_error(&fp_res);
             }
+        }
+        if !fp_denied && !fp_failed && matches!(fast_plan.tool.as_str(), "mouse_scroll" | "press_hotkey") {
+            *state.last_instant_action.lock().unwrap() = Some(LastInstantAction {
+                tool: fast_plan.tool.clone(),
+                args: fast_plan.args.clone(),
+                at: std::time::Instant::now(),
+            });
         }
 
         if fp_denied {
@@ -1435,15 +1584,15 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         let ab = abort_clone.clone();
         let psp = ps_pid_clone.clone();
         let l = llm_for_tool.clone();
-        let (p, sc) = {
+        let (p, priv_cfg, sc) = {
             let c = st_for_tool.cfg.lock().unwrap();
-            (c.permissions.clone(), c.search.clone())
+            (c.permissions.clone(), c.privacy.clone(), c.search.clone())
         };
         let ask = ask_cb.clone();
         let sess = session_clone.clone();
         let ov = ov_for_tool.clone();
         Box::pin(async move {
-            tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, Some(ask), Some(sess), Some(ov)).await
+            tools::execute_tool(&name, args, l, p, priv_cfg, sc, m, s, mc, ab, psp, Some(ask), Some(sess), Some(ov)).await
         })
     });
 
@@ -1790,6 +1939,16 @@ fn update_config(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, payload
             ),
         );
     }
+    *state.privacy_live.lock().unwrap() = payload.privacy.clone();
+    state.overlay.update_hud(
+        &app,
+        Some(config::normalize_execution_mode(&payload.permissions.execution_mode).to_string()),
+        Some(payload.privacy.private_mode),
+        Some(payload.privacy.private_app.clone()),
+        None,
+        None,
+        Some(payload.ui.pill_theme.clone()),
+    );
     let _ = app.emit("miko-event", json!({"event": "config_updated", "data": payload}));
 }
 
@@ -1842,9 +2001,15 @@ fn send_prompt(
 
 #[tauri::command]
 fn stop_task(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let prev = state.last_esc_ms.swap(now_ms, Ordering::SeqCst);
+    let double_esc = now_ms.saturating_sub(prev) <= 1000;
     let was_running = state.task_running.load(Ordering::SeqCst);
     cancel_active_task(&app, &state);
-    if !was_running && state.overlay.is_active() {
+    if double_esc || (!was_running && state.overlay.is_active()) {
         state.overlay.clear_all(&app);
     }
 }
@@ -2393,15 +2558,15 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     let ab = ab_c.clone();
                     let psp = psp_c.clone();
                     let l = llm_c.clone();
-                    let (p, sc) = {
+                    let (p, priv_cfg, sc) = {
                         let c = st_exec.cfg.lock().unwrap();
-                        (c.permissions.clone(), c.search.clone())
+                        (c.permissions.clone(), c.privacy.clone(), c.search.clone())
                     };
                     let ask = ask_cb.clone();
                     let sess = sess_c.clone();
                     let ov = ov_c.clone();
                     Box::pin(async move {
-                        tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, Some(ask), Some(sess), Some(ov)).await
+                        tools::execute_tool(&name, args, l, p, priv_cfg, sc, m, s, mc, ab, psp, Some(ask), Some(sess), Some(ov)).await
                     })
                 });
 
@@ -2474,12 +2639,17 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     }
                 });
 
+                let live_ov = overlay::OverlayContext {
+                    manager: state.overlay.clone(),
+                    app: app.clone(),
+                };
                 let initial_for_this_session = std::mem::take(&mut rem_for_live);
                 let live_params = gemini_live::LiveSessionParams {
                     api_key: live_key,
                     model: cfg_voice_init.gemini_live_model.clone(),
                     voice_name: cfg_voice_init.gemini_live_voice.clone(),
                     echo_guard: cfg_voice_init.gemini_live_echo_guard,
+                    live_vision_enabled: cfg_voice_init.live_vision_enabled,
                     mic_threshold: cfg_voice_init.mic_energy_threshold,
                     system_instruction: live_sys,
                     tool_schemas: schemas,
@@ -2489,6 +2659,8 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     rt_handle: tokio::runtime::Handle::current(),
                     exec_tool: exec_cb,
                     on_ui_event: on_ui,
+                    privacy: state.privacy_live.clone(),
+                    overlay: Some(live_ov),
                 };
 
                 let live_res = tokio::task::spawn_blocking(move || {
@@ -2932,6 +3104,89 @@ fn clear_screen_overlay(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) 
 }
 
 #[tauri::command]
+fn set_execution_mode(app: AppHandle, state: tauri::State<'_, Arc<AppState>>, mode: String) -> String {
+    let norm = config::normalize_execution_mode(&mode).to_string();
+    let updated = {
+        let mut c = state.cfg.lock().unwrap();
+        c.permissions.execution_mode = norm.clone();
+        save_config(&c);
+        c.clone()
+    };
+    state.overlay.update_hud(
+        &app,
+        Some(norm.clone()),
+        Some(updated.privacy.private_mode),
+        Some(updated.privacy.private_app.clone()),
+        None,
+        None,
+        Some(updated.ui.pill_theme.clone()),
+    );
+    let _ = app.emit("miko-event", json!({"event": "config_updated", "data": updated}));
+    norm
+}
+
+#[tauri::command]
+fn save_privacy_config(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    privacy: config::PrivacyConfig,
+) -> config::PrivacyConfig {
+    let updated = {
+        let mut c = state.cfg.lock().unwrap();
+        c.privacy = privacy.clone();
+        save_config(&c);
+        c.clone()
+    };
+    *state.privacy_live.lock().unwrap() = privacy.clone();
+    state.overlay.update_hud(
+        &app,
+        Some(config::normalize_execution_mode(&updated.permissions.execution_mode).to_string()),
+        Some(privacy.private_mode),
+        Some(privacy.private_app.clone()),
+        None,
+        None,
+        Some(updated.ui.pill_theme.clone()),
+    );
+    if privacy.private_mode && !privacy.private_app.trim().is_empty() {
+        let rects = hands::matching_window_rects_px(&privacy.private_app);
+        if let Some(&(x, y, w, h)) = rects.first() {
+            let (mx, my, mw, mh) = hands::primary_monitor_bounds();
+            let norm_r = [
+                (((x - mx) as f32) * 1000.0 / (mw.max(1) as f32)).clamp(0.0, 1000.0),
+                (((y - my) as f32) * 1000.0 / (mh.max(1) as f32)).clamp(0.0, 1000.0),
+                ((w as f32) * 1000.0 / (mw.max(1) as f32)).clamp(1.0, 1000.0),
+                ((h as f32) * 1000.0 / (mh.max(1) as f32)).clamp(1.0, 1000.0),
+            ];
+            state.overlay.set_working_aura(&app, norm_r, &privacy.private_app, true, false, None);
+        }
+    }
+    let _ = app.emit("miko-event", json!({"event": "config_updated", "data": updated}));
+    privacy
+}
+
+#[tauri::command]
+fn save_app_notes(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    notes: std::collections::BTreeMap<String, Vec<String>>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let clean = config::sanitize_app_notes(&notes);
+    let updated = {
+        let mut c = state.cfg.lock().unwrap();
+        c.app_notes = clean.clone();
+        save_config(&c);
+        c.clone()
+    };
+    let _ = app.emit("miko-event", json!({"event": "config_updated", "data": updated}));
+    clean
+}
+
+#[tauri::command]
+fn list_running_app_names() -> Vec<String> {
+    hands::list_running_app_names()
+}
+
+#[tauri::command]
 fn open_dashboard(app: AppHandle) {
     if let Some(w) = app.get_webview_window("dashboard") {
         let _ = w.show();
@@ -3348,6 +3603,7 @@ async fn execute_scheduled_job_internal(
     let session_clone = state.session.clone();
     let llm_for_tool = cfg_llm.clone();
     let perms_for_tool = cfg_perms.clone();
+    let privacy_for_tool = state.cfg.lock().unwrap().privacy.clone();
     let search_for_tool = cfg_search.clone();
 
     let exec_cb: llm::ToolExec = Arc::new(move |name, args| {
@@ -3358,11 +3614,12 @@ async fn execute_scheduled_job_internal(
         let psp = ps_pid_clone.clone();
         let l = llm_for_tool.clone();
         let p = perms_for_tool.clone();
+        let priv_cfg = privacy_for_tool.clone();
         let sc = search_for_tool.clone();
         let sess = session_clone.clone();
         Box::pin(async move {
             // Unattended background runs never prompt interactively; 'ask' tools require interactive approval.
-            tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, None, Some(sess), None).await
+            tools::execute_tool(&name, args, l, p, priv_cfg, sc, m, s, mc, ab, psp, None, Some(sess), None).await
         })
     });
     let status_cb: llm::StatusCb<'_> = Box::new(|_, _| Box::pin(async {}));
@@ -3504,6 +3761,14 @@ pub fn run() {
     let mcp = Arc::new(McpManager::new());
     let voice = Arc::new(VoiceEngine::new());
     let initial_mcp_servers = cfg.mcp_servers.clone();
+    let initial_privacy = cfg.privacy.clone();
+    let overlay_mgr = Arc::new(overlay::OverlayManager::new());
+    overlay_mgr.seed_hud(
+        config::normalize_execution_mode(&cfg.permissions.execution_mode).to_string(),
+        cfg.privacy.private_mode,
+        cfg.privacy.private_app.clone(),
+        cfg.ui.pill_theme.clone(),
+    );
 
     let state = Arc::new(AppState {
         cfg: Mutex::new(cfg),
@@ -3531,7 +3796,10 @@ pub fn run() {
         pill_anchor: Mutex::new(None),
         drawer_open_up: AtomicBool::new(false),
         latest_workspace_artifact: Mutex::new(None),
-        overlay: Arc::new(overlay::OverlayManager::new()),
+        overlay: overlay_mgr,
+        privacy_live: Arc::new(Mutex::new(initial_privacy)),
+        last_instant_action: Mutex::new(None),
+        last_esc_ms: AtomicU64::new(0),
     });
 
     tauri::Builder::default()
@@ -3939,6 +4207,10 @@ pub fn run() {
             send_report_to_word,
             get_overlay_state,
             clear_screen_overlay,
+            set_execution_mode,
+            save_privacy_config,
+            save_app_notes,
+            list_running_app_names,
             get_pending_permission,
             respond_permission,
             set_theme,
@@ -5654,5 +5926,105 @@ mod tests {
         let desc = tools::describe_tool_action("track_faces_on_screen", &json!({"names": ["Navzar"]}));
         assert_eq!(desc.risk, "safe");
         assert!(desc.title.contains("People"));
+    }
+
+    #[test]
+    fn test_execution_mode_and_privacy_config_defaults_and_legacy_compat() {
+        // Legacy config JSON lacking execution_mode, privacy, app_notes, and live_vision_enabled must deserialize cleanly
+        let legacy: config::MikoConfig = serde_json::from_str(r#"{"assistant_name":"MIKO"}"#).unwrap();
+        assert_eq!(legacy.permissions.execution_mode, "drive");
+        assert!(legacy.privacy.mask_passwords);
+        assert!(!legacy.privacy.private_mode);
+        assert!(legacy.privacy.private_app.is_empty());
+        assert!(legacy.app_notes.is_empty());
+        assert!(legacy.voice.live_vision_enabled);
+
+        assert_eq!(config::normalize_execution_mode("dry-run"), "dry_run");
+        assert_eq!(config::normalize_execution_mode("GUIDE"), "guide");
+        assert_eq!(config::normalize_execution_mode("bg"), "background");
+        assert_eq!(config::normalize_execution_mode("unknown"), "drive");
+    }
+
+    #[test]
+    fn test_app_notes_sanitize_and_window_matching() {
+        let mut raw = std::collections::BTreeMap::new();
+        raw.insert(
+            "Outlook".to_string(),
+            vec![
+                "Sign emails 'Best, Navzar'".to_string(),
+                "  ".to_string(),
+                "Sign emails 'Best, Navzar'".to_string(), // duplicate stripped
+                "Keep concise".to_string(),
+            ],
+        );
+        raw.insert("VS Code".to_string(), vec!["Use pnpm not npm".to_string()]);
+        let clean = config::sanitize_app_notes(&raw);
+        assert_eq!(clean.get("Outlook").unwrap().len(), 2);
+
+        let m = config::matching_app_notes(&clean, "Inbox - Microsoft Outlook");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].0, "Outlook");
+
+        let m2 = config::matching_app_notes(&clean, "Notepad");
+        assert!(m2.is_empty());
+    }
+
+    #[test]
+    fn test_pixel_masking_password_and_private_single_app() {
+        let mut img = image::RgbImage::from_pixel(100, 100, image::Rgb([200, 150, 100]));
+        hands::mask_rgb_outside_rects(&mut img, &[(20, 20, 30, 30)], 0);
+        assert_eq!(img.get_pixel(5, 5).0, [0, 0, 0]);
+        assert_eq!(img.get_pixel(30, 30).0, [200, 150, 100]);
+
+        hands::mask_rgb_inside_rects(&mut img, &[(25, 25, 10, 10)], 0);
+        assert_eq!(img.get_pixel(28, 28).0, [0, 0, 0]);
+        assert_eq!(img.get_pixel(21, 21).0, [200, 150, 100]);
+    }
+
+    #[test]
+    fn test_semantic_risk_floor_and_newline_send_guard() {
+        assert!(tools::check_semantic_risk_floor("click_text", &json!({"text": "Send"}), None, "Outlook").is_some());
+        assert!(tools::check_semantic_risk_floor("ui_click", &json!({"control_name": "Delete Account"}), None, "Chrome").is_some());
+        assert!(tools::check_semantic_risk_floor("mouse_click", &json!({"x": 100, "y": 100}), Some("Pay Now"), "Chrome").is_some());
+        // Back-out buttons must NOT trigger risk floor
+        assert!(tools::check_semantic_risk_floor("click_text", &json!({"text": "Cancel Send"}), None, "Outlook").is_none());
+        // Newline inside messaging app triggers risk floor, but NOT in Notepad
+        assert!(tools::check_semantic_risk_floor("type_text", &json!({"text": "hello\n"}), None, "WhatsApp").is_some());
+        assert!(tools::check_semantic_risk_floor("type_text", &json!({"text": "hello\n"}), None, "Notepad").is_none());
+    }
+
+    #[test]
+    fn test_instant_repeat_and_browser_shortcuts() {
+        assert_eq!(match_fast_desktop_action("zoom in").unwrap().tool, "press_hotkey");
+        assert_eq!(match_fast_desktop_action("undo").unwrap().tool, "press_hotkey");
+        assert_eq!(match_fast_desktop_action("find on page").unwrap().tool, "press_hotkey");
+        assert_eq!(match_execution_mode_command("switch to guide mode"), Some("guide"));
+        assert_eq!(match_execution_mode_command("dry run mode"), Some("dry_run"));
+
+        let prev = LastInstantAction {
+            tool: "mouse_scroll".to_string(),
+            args: json!({"delta": -5}),
+            at: std::time::Instant::now(),
+        };
+        let rep = match_repeat_instant_action("a little more", Some(&prev)).expect("repeat within 15s");
+        assert_eq!(rep.tool, "mouse_scroll");
+        assert_eq!(rep.args["delta"], -5);
+    }
+
+    #[test]
+    fn test_gemini_live_realtime_image_payload() {
+        let raw = gemini_live::build_realtime_image_json("AQID");
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["realtimeInput"]["mediaChunks"][0]["mimeType"], "image/jpeg");
+        assert_eq!(v["realtimeInput"]["mediaChunks"][0]["data"], "AQID");
+    }
+
+    #[test]
+    fn test_overlay_flight_and_ar_v2_items() {
+        let mgr = overlay::OverlayManager::new();
+        let snap = mgr.snapshot_json();
+        assert!(snap["flights"].is_array());
+        assert!(snap["password_shields"].is_array());
+        assert_eq!(snap["hud"]["mode"], "drive");
     }
 }

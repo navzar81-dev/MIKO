@@ -1591,6 +1591,154 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         if ($null -ne $bitmap) { try { $bitmap.Dispose() } catch {} }
         if ($null -ne $stream) { try { $stream.Dispose() } catch {} }
       }
+    } elseif ($op -eq 'password_rects') {
+      $focusedPwd = $false
+      $focusedNoBounds = $false
+      $rects = @()
+      $seenKey = @{}
+      try {
+        $foc = [System.Windows.Automation.AutomationElement]::FocusedElement
+        if ($null -ne $foc -and $foc.Current.IsPassword) {
+          $focusedPwd = $true
+          $r = $foc.Current.BoundingRectangle
+          if ([double]::IsInfinity($r.X) -or [double]::IsNaN($r.X) -or $r.Width -lt 2 -or $r.Height -lt 2) {
+            $focusedNoBounds = $true
+          } else {
+            $k = "$([int]$r.X),$([int]$r.Y),$([int]$r.Width),$([int]$r.Height)"
+            $seenKey[$k] = $true
+            $rects += ,@([int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height)
+          }
+        }
+      } catch {}
+      try {
+        $fgHwnd = [int64]$req.fg_hwnd
+        $winEl = $null
+        if ($fgHwnd -ne 0) {
+          $winEl = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgHwnd)
+        }
+        if ($null -ne $winEl) {
+          $pwdCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsPasswordProperty, $true)
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $found = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $pwdCond)
+          $cnt = 0
+          foreach ($el in $found) {
+            if ($cnt -ge 32 -or $sw.ElapsedMilliseconds -gt 180) { break }
+            $cnt++
+            try {
+              if ($el.Current.IsOffscreen) { continue }
+              $r = $el.Current.BoundingRectangle
+              if (-not [double]::IsInfinity($r.X) -and -not [double]::IsNaN($r.X) -and $r.Width -ge 4 -and $r.Height -ge 4) {
+                $k = "$([int]$r.X),$([int]$r.Y),$([int]$r.Width),$([int]$r.Height)"
+                if (-not $seenKey.ContainsKey($k)) {
+                  $seenKey[$k] = $true
+                  $rects += ,@([int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height)
+                }
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+      $resp.ok = $true
+      $resp.out = (@{ focused_password = $focusedPwd; focused_no_bounds = $focusedNoBounds; rects = $rects } | ConvertTo-Json -Compress -Depth 4)
+    } elseif ($op -eq 'find_element_rect') {
+      $target = "$($req.target)".Trim().ToLower()
+      $winFilter = "$($req.window_title)".Trim().ToLower()
+      $fgHwnd = [int64]$req.fg_hwnd
+      $skipPid = [int]$req.skip_pid
+      $winEl = $null
+      $root = [System.Windows.Automation.AutomationElement]::RootElement
+      $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+      if ($winFilter) {
+        foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+          if ($skipPid -gt 0 -and $w.Current.ProcessId -eq $skipPid) { continue }
+          if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($winFilter)) { $winEl = $w; break }
+        }
+      } elseif ($fgHwnd -ne 0) {
+        try { $winEl = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgHwnd) } catch {}
+      }
+      $foundObj = @{ found = $false; x = 0; y = 0; w = 0; h = 0; name = '' }
+      if ($null -ne $winEl -and $target) {
+        $best = $null; $bestScore = -1
+        $all = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $checked = 0
+        foreach ($el in $all) {
+          if ($checked -ge 450) { break }
+          $checked++
+          try {
+            if ($el.Current.IsOffscreen) { continue }
+            $n = "$($el.Current.Name)".Trim()
+            if (-not $n) { continue }
+            $nl = $n.ToLower()
+            $score = if ($nl -eq $target) { 100 } elseif ($nl.StartsWith($target)) { 80 } elseif ($nl.Contains($target)) { 60 } else { 0 }
+            if ($score -gt $bestScore) {
+              $r = $el.Current.BoundingRectangle
+              if (-not [double]::IsInfinity($r.X) -and $r.Width -ge 4 -and $r.Height -ge 4) {
+                $bestScore = $score
+                $best = $el
+                if ($score -eq 100) { break }
+              }
+            }
+          } catch {}
+        }
+        if ($null -ne $best) {
+          $r = $best.Current.BoundingRectangle
+          $foundObj = @{ found = $true; x = [int]$r.X; y = [int]$r.Y; w = [int]$r.Width; h = [int]$r.Height; name = "$($best.Current.Name)".Trim() }
+        }
+      }
+      $resp.ok = $true
+      $resp.out = ($foundObj | ConvertTo-Json -Compress)
+    } elseif ($op -eq 'invoke_only') {
+      $target = "$($req.target)".Trim().ToLower()
+      $winFilter = "$($req.window_title)".Trim().ToLower()
+      $fgHwnd = [int64]$req.fg_hwnd
+      $skipPid = [int]$req.skip_pid
+      $winEl = $null
+      $root = [System.Windows.Automation.AutomationElement]::RootElement
+      $winCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+      if ($winFilter) {
+        foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)) {
+          if ($skipPid -gt 0 -and $w.Current.ProcessId -eq $skipPid) { continue }
+          if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($winFilter)) { $winEl = $w; break }
+        }
+      } elseif ($fgHwnd -ne 0) {
+        try { $winEl = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$fgHwnd) } catch {}
+      }
+      $invoked = ''
+      if ($null -ne $winEl -and $target) {
+        $all = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $best = $null; $bestScore = -1
+        $checked = 0
+        foreach ($el in $all) {
+          if ($checked -ge 450) { break }
+          $checked++
+          try {
+            $n = "$($el.Current.Name)".Trim()
+            if (-not $n) { continue }
+            $nl = $n.ToLower()
+            $score = if ($nl -eq $target) { 100 } elseif ($nl.StartsWith($target)) { 80 } elseif ($nl.Contains($target)) { 60 } else { 0 }
+            if ($score -gt $bestScore) {
+              $bestScore = $score; $best = $el
+              if ($score -eq 100) { break }
+            }
+          } catch {}
+        }
+        if ($null -ne $best) {
+          $p = $null
+          if ($best.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
+            $p.Invoke(); $invoked = "INVOKED|$($best.Current.Name)"
+          } elseif ($best.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) {
+            $p.Select(); $invoked = "SELECTED|$($best.Current.Name)"
+          } elseif ($best.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) {
+            $p.Toggle(); $invoked = "TOGGLED|$($best.Current.Name)"
+          } elseif ($best.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) {
+            $p.Expand(); $invoked = "EXPANDED|$($best.Current.Name)"
+          } else {
+            $invoked = "NO_PATTERN|$($best.Current.Name)"
+          }
+        }
+      }
+      $resp.ok = $true
+      $resp.out = if ($invoked) { $invoked } else { 'NOT_FOUND' }
     } elseif ($op -eq 'warmup') {
       $null = Mkp-GetOcrEngine
       $resp.ok = $true
@@ -2775,4 +2923,392 @@ pub async fn play_music(query: &str, source: Option<&str>, allow_launch: bool) -
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Returns `(x, y, width, height)` of the primary monitor in physical pixels.
+pub fn primary_monitor_bounds() -> (i32, i32, i32, i32) {
+    if let Ok(mons) = xcap::Monitor::all() {
+        if let Some(m) = mons.iter().find(|m| m.is_primary()).or_else(|| mons.first()) {
+            let w = m.width() as i32;
+            let h = m.height() as i32;
+            if w > 0 && h > 0 {
+                return (m.x(), m.y(), w, h);
+            }
+        }
+    }
+    let w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
+    let h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1);
+    (0, 0, w, h)
+}
+
+fn px_rect_to_norm1000(x: i32, y: i32, w: i32, h: i32, mon: (i32, i32, i32, i32)) -> [f32; 4] {
+    let (mx, my, mw, mh) = mon;
+    let nx = (((x - mx) as f32) * 1000.0 / (mw.max(1) as f32)).clamp(0.0, 1000.0);
+    let ny = (((y - my) as f32) * 1000.0 / (mh.max(1) as f32)).clamp(0.0, 1000.0);
+    let nw = ((w as f32) * 1000.0 / (mw.max(1) as f32)).clamp(1.0, 1000.0 - nx);
+    let nh = ((h as f32) * 1000.0 / (mh.max(1) as f32)).clamp(1.0, 1000.0 - ny);
+    [nx, ny, nw, nh]
+}
+
+/// Returns `[x, y, w, h]` in normalized `0..=1000` coordinates for an HWND on the primary monitor.
+pub fn window_rect_norm1000(hwnd: isize) -> Option<[f32; 4]> {
+    if hwnd == 0 {
+        return None;
+    }
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let ok = unsafe { GetWindowRect(hwnd as HWND, &mut r) };
+    if ok == 0 {
+        return None;
+    }
+    let w = r.right - r.left;
+    let h = r.bottom - r.top;
+    if w < 10 || h < 10 {
+        return None;
+    }
+    let mon = primary_monitor_bounds();
+    Some(px_rect_to_norm1000(r.left, r.top, w, h, mon))
+}
+
+/// Returns `(title, [x, y, w, h])` in normalized `0..=1000` coordinates for the current non-MIKO foreground window.
+pub fn foreground_window_rect_norm1000() -> Option<(String, [f32; 4])> {
+    let hwnd = non_miko_foreground_hwnd();
+    if hwnd == 0 {
+        return None;
+    }
+    let title = read_hwnd_title(hwnd as HWND);
+    let rect = window_rect_norm1000(hwnd)?;
+    Some((title, rect))
+}
+
+/// Returns physical pixel `(x, y, w, h)` rects of all visible non-minimized windows matching `app_filter`.
+pub fn matching_window_rects_px(app_filter: &str) -> Vec<(i32, i32, i32, i32)> {
+    let needle = app_filter.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let own_pid = std::process::id();
+    let mut out = Vec::new();
+    for win in list_windows() {
+        if win.pid == own_pid && !needle.contains("miko") {
+            continue;
+        }
+        if !win.title.to_ascii_lowercase().contains(&needle) {
+            continue;
+        }
+        if unsafe { IsIconic(win.hwnd as HWND) } != 0 {
+            continue;
+        }
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if unsafe { GetWindowRect(win.hwnd as HWND, &mut r) } != 0 {
+            let w = r.right - r.left;
+            let h = r.bottom - r.top;
+            if w >= 20 && h >= 20 {
+                out.push((r.left, r.top, w, h));
+            }
+        }
+    }
+    out
+}
+
+/// Returns deduplicated titles of visible non-MIKO running windows (for Dashboard Private Mode & Per-App Notes pickers).
+pub fn list_running_app_names() -> Vec<String> {
+    let own_pid = std::process::id();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for win in list_windows() {
+        if win.pid == own_pid {
+            continue;
+        }
+        let t = win.title.trim();
+        if t.is_empty() || t.eq_ignore_ascii_case("Windows Input Experience") {
+            continue;
+        }
+        // Extract trailing app name if title has " - AppName" or " — AppName"
+        let short = t
+            .rsplit(" - ")
+            .next()
+            .or_else(|| t.rsplit(" — ").next())
+            .unwrap_or(t)
+            .trim();
+        let label = if short.len() >= 2 && short.len() <= 48 {
+            short.to_string()
+        } else {
+            t.chars().take(48).collect()
+        };
+        let key = label.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(label);
+        }
+    }
+    out.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    out
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PasswordScanResult {
+    pub focused_password: bool,
+    pub focused_no_bounds: bool,
+    pub rects_px: Vec<(i32, i32, i32, i32)>,
+}
+
+/// Queries Windows UIA for visible/focused password field rectangles (400ms cache for 1 FPS Live Vision).
+pub fn query_password_rects_cached() -> PasswordScanResult {
+    static CACHE: OnceLock<Mutex<Option<(Instant, PasswordScanResult)>>> = OnceLock::new();
+    let m = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = m.lock() {
+        if let Some((at, ref res)) = *g {
+            if at.elapsed() < Duration::from_millis(400) {
+                return res.clone();
+            }
+        }
+    }
+    let fg = non_miko_foreground_hwnd();
+    let mut result = PasswordScanResult::default();
+    if let Ok(raw) = run_warm_uia(json!({ "op": "password_rects", "fg_hwnd": fg })) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            result.focused_password = v["focused_password"].as_bool().unwrap_or(false);
+            result.focused_no_bounds = v["focused_no_bounds"].as_bool().unwrap_or(false);
+            if let Some(arr) = v["rects"].as_array() {
+                for r in arr {
+                    if let Some(nums) = r.as_array() {
+                        if nums.len() == 4 {
+                            let x = nums[0].as_i64().unwrap_or(0) as i32;
+                            let y = nums[1].as_i64().unwrap_or(0) as i32;
+                            let w = nums[2].as_i64().unwrap_or(0) as i32;
+                            let h = nums[3].as_i64().unwrap_or(0) as i32;
+                            if w >= 4 && h >= 4 {
+                                result.rects_px.push((x, y, w, h));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(mut g) = m.lock() {
+        *g = Some((Instant::now(), result.clone()));
+    }
+    result
+}
+
+/// Finds a UIA element by name and returns its normalized `0..=1000` `[x, y, w, h]` rectangle on the primary monitor.
+pub fn find_element_rect_norm1000(target: &str, window_title: Option<&str>) -> Option<[f32; 4]> {
+    let t = target.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let fg = non_miko_foreground_hwnd();
+    let raw = run_warm_uia(json!({
+        "op": "find_element_rect",
+        "target": t,
+        "window_title": window_title.unwrap_or(""),
+        "fg_hwnd": fg,
+        "skip_pid": std::process::id(),
+    }))
+    .ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    if !v["found"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let x = v["x"].as_i64()? as i32;
+    let y = v["y"].as_i64()? as i32;
+    let w = v["w"].as_i64()? as i32;
+    let h = v["h"].as_i64()? as i32;
+    let mon = primary_monitor_bounds();
+    Some(px_rect_to_norm1000(x, y, w, h, mon))
+}
+
+/// Invokes a UIA control purely via Accessibility patterns (Invoke/Select/Toggle/Expand) without moving the physical mouse cursor.
+pub fn ui_click_pointerless(window_title: Option<&str>, control_name: &str) -> Result<String, String> {
+    let ctrl = control_name.trim();
+    if ctrl.is_empty() {
+        return Err("Provide a non-empty control_name.".to_string());
+    }
+    let fg = non_miko_foreground_hwnd();
+    let out = run_warm_uia(json!({
+        "op": "invoke_only",
+        "target": ctrl,
+        "window_title": window_title.unwrap_or(""),
+        "fg_hwnd": fg,
+        "skip_pid": std::process::id(),
+    }))?;
+    if let Some(rest) = out.strip_prefix("INVOKED|") {
+        Ok(format!("Background-invoked '{}' (cursor stayed put).", rest))
+    } else if let Some(rest) = out.strip_prefix("SELECTED|") {
+        Ok(format!("Background-selected '{}' (cursor stayed put).", rest))
+    } else if let Some(rest) = out.strip_prefix("TOGGLED|") {
+        Ok(format!("Background-toggled '{}' (cursor stayed put).", rest))
+    } else if let Some(rest) = out.strip_prefix("EXPANDED|") {
+        Ok(format!("Background-expanded '{}' (cursor stayed put).", rest))
+    } else if let Some(rest) = out.strip_prefix("NO_PATTERN|") {
+        Err(format!(
+            "Found '{}' but it does not expose a pointerless UIA pattern in Background Mode. Switch to Drive Mode to click it with the mouse.",
+            rest
+        ))
+    } else {
+        Err(format!(
+            "Could not find UIA element '{}' in Background Mode.",
+            ctrl
+        ))
+    }
+}
+
+/// Blacks out every pixel in `rgb` that falls OUTSIDE the union of `keep_rects` `(x, y, w, h)` (image-local pixels).
+pub fn mask_rgb_outside_rects(
+    rgb: &mut image::RgbImage,
+    keep_rects: &[(i32, i32, i32, i32)],
+    pad: i32,
+) {
+    let (iw, ih) = rgb.dimensions();
+    let boxes: Vec<(i32, i32, i32, i32)> = keep_rects
+        .iter()
+        .map(|&(x, y, w, h)| (x - pad, y - pad, x + w + pad, y + h + pad))
+        .collect();
+    for py in 0..ih {
+        let yi = py as i32;
+        for px in 0..iw {
+            let xi = px as i32;
+            let inside = boxes
+                .iter()
+                .any(|&(x0, y0, x1, y1)| xi >= x0 && xi < x1 && yi >= y0 && yi < y1);
+            if !inside {
+                rgb.put_pixel(px, py, image::Rgb([0, 0, 0]));
+            }
+        }
+    }
+}
+
+/// Blacks out every pixel in `rgb` that falls INSIDE any of `mask_rects` `(x, y, w, h)` (image-local pixels).
+pub fn mask_rgb_inside_rects(
+    rgb: &mut image::RgbImage,
+    mask_rects: &[(i32, i32, i32, i32)],
+    pad: i32,
+) {
+    let (iw, ih) = rgb.dimensions();
+    for &(x, y, w, h) in mask_rects {
+        let x0 = (x - pad).clamp(0, iw as i32) as u32;
+        let y0 = (y - pad).clamp(0, ih as i32) as u32;
+        let x1 = (x + w + pad).clamp(0, iw as i32) as u32;
+        let y1 = (y + h + pad).clamp(0, ih as i32) as u32;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                rgb.put_pixel(px, py, image::Rgb([0, 0, 0]));
+            }
+        }
+    }
+}
+
+pub struct ScreenPrivacyResult {
+    pub rgb: image::RgbImage,
+    pub mon_x: i32,
+    pub mon_y: i32,
+    pub orig_w: u32,
+    pub orig_h: u32,
+    pub masked_password_rects_norm: Vec<[f32; 4]>,
+    pub private_app_rects_norm: Vec<[f32; 4]>,
+    pub held_reason: Option<String>,
+}
+
+/// Captures the primary display and applies fail-closed Private Single-App Masking and Auto Password-Field Blackout.
+pub fn capture_screen_with_privacy(
+    privacy: &crate::config::PrivacyConfig,
+) -> Result<ScreenPrivacyResult, String> {
+    let (mut rgb, mon_x, mon_y, orig_w, orig_h) = capture_primary_rgb()?;
+    let mon = (mon_x, mon_y, orig_w as i32, orig_h as i32);
+    let mut masked_password_rects_norm = Vec::new();
+    let mut private_app_rects_norm = Vec::new();
+
+    if privacy.private_mode {
+        let app_filter = privacy.private_app.trim();
+        if app_filter.is_empty() {
+            return Ok(ScreenPrivacyResult {
+                rgb,
+                mon_x,
+                mon_y,
+                orig_w,
+                orig_h,
+                masked_password_rects_norm,
+                private_app_rects_norm,
+                held_reason: Some(
+                    "Private Mode is enabled, but no allowed app is selected. Pick an app in Dashboard -> Permissions & Safety."
+                        .to_string(),
+                ),
+            });
+        }
+        let win_rects = matching_window_rects_px(app_filter);
+        if win_rects.is_empty() {
+            return Ok(ScreenPrivacyResult {
+                rgb,
+                mon_x,
+                mon_y,
+                orig_w,
+                orig_h,
+                masked_password_rects_norm,
+                private_app_rects_norm,
+                held_reason: Some(format!(
+                    "Private Mode active: '{}' is not currently visible on screen. Bring its window into view to share it.",
+                    app_filter
+                )),
+            });
+        }
+        let local_keep: Vec<(i32, i32, i32, i32)> = win_rects
+            .iter()
+            .map(|&(x, y, w, h)| (x - mon_x, y - mon_y, w, h))
+            .collect();
+        mask_rgb_outside_rects(&mut rgb, &local_keep, 4);
+        for &(x, y, w, h) in &win_rects {
+            private_app_rects_norm.push(px_rect_to_norm1000(x, y, w, h, mon));
+        }
+    }
+
+    if privacy.mask_passwords {
+        let scan = query_password_rects_cached();
+        if scan.focused_no_bounds {
+            return Ok(ScreenPrivacyResult {
+                rgb,
+                mon_x,
+                mon_y,
+                orig_w,
+                orig_h,
+                masked_password_rects_norm,
+                private_app_rects_norm,
+                held_reason: Some(
+                    "Screen paused: a password field is focused and its bounds could not be verified."
+                        .to_string(),
+                ),
+            });
+        }
+        if !scan.rects_px.is_empty() {
+            let local_mask: Vec<(i32, i32, i32, i32)> = scan
+                .rects_px
+                .iter()
+                .map(|&(x, y, w, h)| (x - mon_x, y - mon_y, w, h))
+                .collect();
+            mask_rgb_inside_rects(&mut rgb, &local_mask, 4);
+            for &(x, y, w, h) in &scan.rects_px {
+                masked_password_rects_norm.push(px_rect_to_norm1000(x, y, w, h, mon));
+            }
+        }
+    }
+
+    Ok(ScreenPrivacyResult {
+        rgb,
+        mon_x,
+        mon_y,
+        orig_w,
+        orig_h,
+        masked_password_rects_norm,
+        private_app_rects_norm,
+        held_reason: None,
+    })
 }

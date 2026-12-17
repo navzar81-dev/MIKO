@@ -1,14 +1,15 @@
-use crate::config::{LLMConfig, VoiceConfig};
+use crate::config::{LLMConfig, PrivacyConfig, VoiceConfig};
+use crate::hands;
 use crate::llm::{sanitize_gemini_schema, ModelOption, ToolExec};
 use crate::voice::VoiceEngine;
 use base64::Engine;
+use image::imageops::FilterType;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::io::ErrorKind;
+use std::io::{Cursor, ErrorKind};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
@@ -251,6 +252,53 @@ pub fn build_realtime_audio_json(pcm_16k: &[i16]) -> String {
         }
     })
     .to_string()
+}
+
+pub fn build_realtime_image_json(jpeg_b64: &str) -> String {
+    json!({
+        "realtimeInput": {
+            "mediaChunks": [{
+                "mimeType": "image/jpeg",
+                "data": jpeg_b64
+            }]
+        }
+    })
+    .to_string()
+}
+
+fn encode_live_vision_jpeg(rgb: &image::RgbImage, max_w: u32) -> Result<String, String> {
+    let (w, h) = rgb.dimensions();
+    let resized = if w > max_w {
+        let nh = ((h as f32) * (max_w as f32 / w as f32)).round().max(1.0) as u32;
+        image::imageops::resize(rgb, max_w, nh, FilterType::Triangle)
+    } else {
+        rgb.clone()
+    };
+    let mut buf = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut buf), 62);
+    enc.encode_image(&image::DynamicImage::ImageRgb8(resized))
+        .map_err(|e| format!("Live vision JPEG encode error: {}", e))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(buf))
+}
+
+fn downsample_luma_thumb(rgb: &image::RgbImage) -> Vec<u8> {
+    let small = image::imageops::resize(rgb, 96, 54, FilterType::Nearest);
+    small
+        .pixels()
+        .map(|p| ((p[0] as u32 * 3 + p[1] as u32 * 6 + p[2] as u32) / 10) as u8)
+        .collect()
+}
+
+fn thumb_diff_percent(a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 100.0;
+    }
+    let changed = a
+        .iter()
+        .zip(b.iter())
+        .filter(|(&x, &y)| x.abs_diff(y) > 14)
+        .count();
+    (changed as f32) * 100.0 / (a.len() as f32)
 }
 
 pub fn build_realtime_text_json(text: &str) -> String {
@@ -553,6 +601,7 @@ pub struct LiveSessionParams {
     pub model: String,
     pub voice_name: String,
     pub echo_guard: bool,
+    pub live_vision_enabled: bool,
     pub mic_threshold: i32,
     pub system_instruction: String,
     pub tool_schemas: Vec<Value>,
@@ -562,6 +611,8 @@ pub struct LiveSessionParams {
     pub rt_handle: tokio::runtime::Handle,
     pub exec_tool: ToolExec,
     pub on_ui_event: Arc<dyn Fn(LiveUiEvent) + Send + Sync>,
+    pub privacy: Arc<Mutex<PrivacyConfig>>,
+    pub overlay: Option<crate::overlay::OverlayContext>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -607,6 +658,68 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
     }
 
     let (tool_tx, tool_rx) = mpsc::channel::<Vec<(String, String, String)>>();
+    let session_start = Instant::now();
+    let last_activity_ms = Arc::new(AtomicU64::new(0));
+    let vision_stop = Arc::new(AtomicBool::new(false));
+    let vision_rx = if params.live_vision_enabled {
+        if let Some(ref ov) = params.overlay {
+            ov.manager
+                .update_hud(&ov.app, None, None, None, Some(true), None, None);
+        }
+        let (vtx, vrx) = mpsc::sync_channel::<String>(1);
+        let stop_c = vision_stop.clone();
+        let act_ms_c = last_activity_ms.clone();
+        let priv_c = params.privacy.clone();
+        let ov_c = params.overlay.clone();
+        std::thread::spawn(move || {
+            let mut prev_thumb: Option<Vec<u8>> = None;
+            while !stop_c.load(Ordering::SeqCst) {
+                let elapsed_since_start = session_start.elapsed().as_millis() as u64;
+                let last_act = act_ms_c.load(Ordering::Relaxed);
+                // Pause screen capture when quiet for > 15s to save tokens & CPU
+                if elapsed_since_start.saturating_sub(last_act) <= 15_000 {
+                    let pcfg = priv_c.lock().map(|g| g.clone()).unwrap_or_default();
+                    if let Ok(cap) = hands::capture_screen_with_privacy(&pcfg) {
+                        if cap.held_reason.is_none() {
+                            if let Some(ref ov) = ov_c {
+                                let priv_rect = cap
+                                    .private_app_rects_norm
+                                    .first()
+                                    .copied()
+                                    .map(|r| (r, pcfg.private_app.clone()));
+                                ov.manager.set_privacy_shields(
+                                    &ov.app,
+                                    cap.masked_password_rects_norm.clone(),
+                                    priv_rect,
+                                );
+                            }
+                            let thumb = downsample_luma_thumb(&cap.rgb);
+                            let changed = prev_thumb
+                                .as_ref()
+                                .map(|p| thumb_diff_percent(p, &thumb) >= 1.5)
+                                .unwrap_or(true);
+                            if changed {
+                                if let Ok(b64) = encode_live_vision_jpeg(&cap.rgb, 768) {
+                                    prev_thumb = Some(thumb);
+                                    let _ = vtx.try_send(b64);
+                                }
+                            }
+                        }
+                    }
+                }
+                for _ in 0..12 {
+                    if stop_c.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        Some(vrx)
+    } else {
+        None
+    };
+
     let mut pending_mic: Vec<i16> = Vec::with_capacity(3200);
     let mut cur_user_transcript = String::new();
     let mut last_user_prompt = params.initial_text.trim().to_string();
@@ -636,6 +749,15 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
         }
         if is_speaking_now {
             last_activity = Instant::now();
+            last_activity_ms.store(session_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+        }
+
+        // 1b. Drain change-gated Live Vision JPEG frame (non-blocking)
+        if let Some(ref vrx) = vision_rx {
+            if let Ok(jpeg_b64) = vrx.try_recv() {
+                did_work = true;
+                let _ = ws_send_text_nonblocking(&mut ws, build_realtime_image_json(&jpeg_b64));
+            }
         }
 
         // 2. Drain completed async tool responses and send back to Gemini Live
@@ -680,6 +802,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
                 did_work = true;
                 if rms >= (thresh * 1.25).max(150.0) {
                     last_activity = Instant::now();
+                    last_activity_ms.store(session_start.elapsed().as_millis() as u64, Ordering::Relaxed);
                 }
                 if let Err(e) = ws_send_text_nonblocking(&mut ws, build_realtime_audio_json(&chunk))
                 {
@@ -782,6 +905,12 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
         if !did_work {
             std::thread::sleep(Duration::from_millis(15));
         }
+    }
+
+    vision_stop.store(true, Ordering::SeqCst);
+    if let Some(ref ov) = params.overlay {
+        ov.manager
+            .update_hud(&ov.app, None, None, None, Some(false), None, None);
     }
 
     // Flush any remaining AI transcript cleanly on exit

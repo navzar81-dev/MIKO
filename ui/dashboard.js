@@ -390,6 +390,10 @@ async function loadPermissions() {
   const mode = perms.approval_mode || "smart";
   document.getElementById("perm-mode").value = mode;
   updatePermModeHint(mode);
+  renderDashExecutionMode(perms.execution_mode || "drive");
+  renderPrivacyShield(currentConfig.privacy || { mask_passwords: true, private_mode: false, private_app: "" });
+  renderAppNotesList(currentConfig.app_notes || {});
+  refreshRunningAppsPickers();
   document.getElementById("perm-paths").value = (perms.allowed_paths || []).join(", ");
 
   const mcpList = await invoke("get_mcp_status");
@@ -1327,6 +1331,8 @@ async function loadSettingsTab() {
   if (lkEl) lkEl.value = currentConfig.voice.gemini_live_api_key || "";
   const legEl = document.getElementById("d-live-echo-guard");
   if (legEl) legEl.checked = currentConfig.voice.gemini_live_echo_guard !== false;
+  const lvEl = document.getElementById("d-live-vision");
+  if (lvEl) lvEl.checked = currentConfig.voice.live_vision_enabled !== false;
   const lmInp = document.getElementById("d-live-model");
   const curLiveModel = currentConfig.voice.gemini_live_model || "gemini-3.1-flash-live-preview";
   if (lmInp) lmInp.value = curLiveModel;
@@ -1658,6 +1664,7 @@ document.getElementById("btn-dash-save-cfg").addEventListener("click", async () 
   currentConfig.voice.gemini_live_voice = document.getElementById("d-live-voice")?.value || "Aoede";
   currentConfig.voice.gemini_live_api_key = document.getElementById("d-live-apikey")?.value.trim() || "";
   currentConfig.voice.gemini_live_echo_guard = document.getElementById("d-live-echo-guard")?.checked ?? true;
+  currentConfig.voice.live_vision_enabled = document.getElementById("d-live-vision")?.checked ?? true;
   await invoke("update_config", { payload: currentConfig });
   document.getElementById("d-save-status").textContent = "Settings saved.";
   showToast("Settings saved");
@@ -2161,3 +2168,168 @@ function escapeHtml(s) {
 }
 
 init();
+
+/* ============================================================================
+   v1.9.0 Execution Mode, Privacy Shield & Per-App Notes Controllers
+   ============================================================================ */
+
+function renderDashExecutionMode(mode) {
+  const norm = String(mode || "drive").toLowerCase();
+  document.querySelectorAll("#dash-exec-modes [data-exec-mode]").forEach((btn) => {
+    const active = btn.dataset.execMode === norm;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", active ? "true" : "false");
+  });
+}
+
+document.querySelectorAll("#dash-exec-modes [data-exec-mode]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const mode = btn.dataset.execMode || "drive";
+    renderDashExecutionMode(mode);
+    try {
+      await invoke("set_execution_mode", { mode });
+      if (currentConfig?.permissions) currentConfig.permissions.execution_mode = mode;
+      showToast(`Execution mode: ${mode.replace("_", "-")}`);
+    } catch (e) {
+      showToast(`Failed to switch mode: ${e}`);
+    }
+  });
+});
+
+function renderPrivacyShield(priv) {
+  const p = priv || { mask_passwords: true, private_mode: false, private_app: "" };
+  const mp = document.getElementById("priv-mask-passwords");
+  const pm = document.getElementById("priv-single-app-mode");
+  const pa = document.getElementById("priv-app-input");
+  if (mp) mp.checked = p.mask_passwords !== false;
+  if (pm) pm.checked = Boolean(p.private_mode);
+  if (pa) pa.value = p.private_app || "";
+}
+
+async function refreshRunningAppsPickers() {
+  try {
+    const apps = await invoke("list_running_app_names");
+    for (const selId of ["priv-app-select", "app-note-select"]) {
+      const sel = document.getElementById(selId);
+      if (!sel) continue;
+      const firstLabel = selId === "priv-app-select" ? "Pick a running app…" : "Running app…";
+      sel.innerHTML = `<option value="">${firstLabel}</option>`;
+      for (const name of apps || []) {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        sel.appendChild(opt);
+      }
+    }
+  } catch (_) {}
+}
+
+document.getElementById("priv-app-select")?.addEventListener("change", (e) => {
+  const val = e.target.value;
+  if (val) {
+    const inp = document.getElementById("priv-app-input");
+    if (inp) inp.value = val;
+  }
+});
+
+document.getElementById("app-note-select")?.addEventListener("change", (e) => {
+  const val = e.target.value;
+  if (val) {
+    const inp = document.getElementById("app-note-app");
+    if (inp) inp.value = val;
+  }
+});
+
+document.getElementById("btn-refresh-apps")?.addEventListener("click", () => {
+  refreshRunningAppsPickers();
+  showToast("Refreshed running apps");
+});
+
+async function savePrivacyFromUI() {
+  const privacy = {
+    mask_passwords: document.getElementById("priv-mask-passwords")?.checked ?? true,
+    private_mode: document.getElementById("priv-single-app-mode")?.checked ?? false,
+    private_app: (document.getElementById("priv-app-input")?.value || "").trim(),
+  };
+  try {
+    const saved = await invoke("save_privacy_config", { privacy });
+    if (currentConfig) currentConfig.privacy = saved;
+    showToast(saved.private_mode ? `Private Mode locked to ${saved.private_app || "app"}` : "Privacy settings saved");
+  } catch (e) {
+    showToast(`Failed to save privacy: ${e}`);
+  }
+}
+
+document.getElementById("btn-save-privacy")?.addEventListener("click", savePrivacyFromUI);
+document.getElementById("priv-mask-passwords")?.addEventListener("change", savePrivacyFromUI);
+
+function renderAppNotesList(notesMap) {
+  const box = document.getElementById("app-notes-list");
+  if (!box) return;
+  const entries = Object.entries(notesMap || {});
+  if (entries.length === 0) {
+    box.innerHTML = `<div class="muted-text" style="font-size:12px;">No per-app notes yet. Add a rule for Outlook, VS Code, Chrome, etc.</div>`;
+    return;
+  }
+  box.innerHTML = "";
+  for (const [appName, lines] of entries) {
+    for (const line of lines || []) {
+      const row = document.createElement("div");
+      row.className = "app-note-row";
+      const meta = document.createElement("div");
+      meta.className = "app-note-meta";
+      const aEl = document.createElement("span");
+      aEl.className = "app-note-app";
+      aEl.textContent = appName;
+      const bEl = document.createElement("span");
+      bEl.className = "app-note-body";
+      bEl.textContent = line;
+      meta.appendChild(aEl);
+      meta.appendChild(bEl);
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "danger-outline";
+      del.textContent = "Remove";
+      del.addEventListener("click", async () => {
+        const next = { ...(currentConfig?.app_notes || {}) };
+        next[appName] = (next[appName] || []).filter((x) => x !== line);
+        if (next[appName].length === 0) delete next[appName];
+        const saved = await invoke("save_app_notes", { notes: next });
+        if (currentConfig) currentConfig.app_notes = saved;
+        renderAppNotesList(saved);
+        showToast("Removed app note");
+      });
+      row.appendChild(meta);
+      row.appendChild(del);
+      box.appendChild(row);
+    }
+  }
+}
+
+document.getElementById("btn-add-app-note")?.addEventListener("click", async () => {
+  const appInp = document.getElementById("app-note-app");
+  const txtInp = document.getElementById("app-note-text");
+  const appName = (appInp?.value || "").trim();
+  const noteText = (txtInp?.value || "").trim();
+  if (!appName || !noteText) {
+    showToast("Enter both an app name and a note");
+    return;
+  }
+  const next = { ...(currentConfig?.app_notes || {}) };
+  const list = Array.isArray(next[appName]) ? [...next[appName]] : [];
+  if (list.length >= 5) {
+    showToast("Max 5 notes per app");
+    return;
+  }
+  list.push(noteText);
+  next[appName] = list;
+  try {
+    const saved = await invoke("save_app_notes", { notes: next });
+    if (currentConfig) currentConfig.app_notes = saved;
+    if (txtInp) txtInp.value = "";
+    renderAppNotesList(saved);
+    showToast(`Added note for ${appName}`);
+  } catch (e) {
+    showToast(`Failed to save note: ${e}`);
+  }
+});

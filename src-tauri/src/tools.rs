@@ -1,4 +1,7 @@
-use crate::config::{default_tool_policies, LLMConfig, PermissionsConfig, SearchConfig};
+use crate::config::{
+    default_tool_policies, normalize_execution_mode, LLMConfig, PermissionsConfig, PrivacyConfig,
+    SearchConfig,
+};
 use crate::hands;
 use crate::llm::analyze_image_with_usage;
 use crate::mcp::McpManager;
@@ -276,7 +279,7 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "draw_on_screen",
-            "description": "Draw click-through visual labels, floating badges, arrows, highlight boxes, circles, or text on top of ANY open window (camera, browser, apps, desktop). Coordinates x, y, w, h, x2, y2 are normalized 0..1000 relative to the primary screen.",
+            "description": "Draw click-through animated AR visuals on top of ANY open window (camera, browser, apps, desktop): numbered step badges (step), corner-bracket reticles (reticle), frosted MIKO glass cards (card), curved animated arrows (arrow), animated pen/highlighter ink (pen, marker), highlight boxes (box), circles (circle), badges (badge), or text (text). Coordinates x, y, w, h, x2, y2 are normalized 0..1000 relative to the primary screen, OR pass anchor_element to glue a drawing directly to a live UI button/control.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -286,16 +289,21 @@ pub fn tool_schemas() -> Vec<Value> {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "kind": {"type": "string", "description": "badge, text, box, circle, or arrow"},
+                                "kind": {"type": "string", "description": "step, reticle, card, arrow, pen, marker, badge, text, box, or circle"},
                                 "x": {"type": "number", "description": "Normalized X coordinate 0..1000"},
                                 "y": {"type": "number", "description": "Normalized Y coordinate 0..1000"},
-                                "w": {"type": "number", "description": "Width or diameter (0..1000) for box/circle"},
-                                "h": {"type": "number", "description": "Height (0..1000) for box"},
-                                "x2": {"type": "number", "description": "End X (0..1000) for arrow"},
-                                "y2": {"type": "number", "description": "End Y (0..1000) for arrow"},
-                                "text": {"type": "string", "description": "Primary label text"},
+                                "w": {"type": "number", "description": "Width or diameter (0..1000) for reticle/box/circle"},
+                                "h": {"type": "number", "description": "Height (0..1000) for reticle/box"},
+                                "x2": {"type": "number", "description": "End X (0..1000) for arrow/pen/marker"},
+                                "y2": {"type": "number", "description": "End Y (0..1000) for arrow/pen/marker"},
+                                "text": {"type": "string", "description": "Primary label or card instruction text"},
                                 "subtitle": {"type": "string", "description": "Optional secondary subtitle"},
                                 "color": {"type": "string", "description": "Hex color e.g. #34d399, #fbbf24, #fb7185, #38bdf8"},
+                                "step_num": {"type": "integer", "description": "Numbered step 1..99 for step or card"},
+                                "points": {"type": "array", "description": "Polyline [[x,y], ...] in 0..1000 for pen/marker ink", "items": {"type": "array", "items": {"type": "number"}}},
+                                "anchor_element": {"type": "string", "description": "Optional live Windows UIA control name to anchor and follow automatically"},
+                                "anchor_window": {"type": "string", "description": "Optional window title substring for anchor_element"},
+                                "spotlight": {"type": "boolean", "description": "Optional: softly dim the rest of the screen outside this target in Guide Mode"},
                                 "duration_secs": {"type": "number", "description": "Optional auto-clear timeout in seconds"}
                             },
                             "required": ["kind", "x", "y"]
@@ -1254,11 +1262,140 @@ fn record_session_context(session: &Option<Arc<Mutex<AppSessionContext>>>, name:
     }
 }
 
+pub fn is_mutating_desktop_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "mouse_click"
+            | "click_text"
+            | "ui_click"
+            | "mouse_drag"
+            | "mouse_scroll"
+            | "type_text"
+            | "press_hotkey"
+            | "close_browser_tab"
+            | "manage_window"
+            | "write_file"
+            | "run_powershell"
+            | "open_app_or_url"
+            | "word_write_draft"
+    )
+}
+
+/// Semantic Risk Floor: even when a click/type tool is allowed, force confirmation before
+/// clicking high-risk irreversible buttons (Send, Delete, Pay, Purchase, Submit, Confirm, etc.)
+/// or typing a newline into a messaging/email window.
+pub fn check_semantic_risk_floor(
+    tool_name: &str,
+    args: &Value,
+    hit_label: Option<&str>,
+    fg_title: &str,
+) -> Option<String> {
+    const HIGH_RISK_WORDS: &[&str] = &[
+        "send",
+        "delete",
+        "remove",
+        "trash",
+        "pay",
+        "purchase",
+        "buy now",
+        "checkout",
+        "submit order",
+        "confirm payment",
+        "transfer",
+        "wipe",
+        "format",
+        "uninstall",
+        "erase",
+        "publish",
+        "post reply",
+    ];
+    const BACKOUT_WORDS: &[&str] = &[
+        "cancel", "close", "back", "dismiss", "keep", "undo", "don't", "dont",
+    ];
+    const MESSAGING_APPS: &[&str] = &[
+        "whatsapp", "teams", "slack", "discord", "outlook", "mail", "gmail", "messages",
+        "telegram", "signal",
+    ];
+
+    match tool_name {
+        "mouse_click" | "click_text" | "ui_click" => {
+            let mut combined = String::new();
+            if let Some(t) = args["text"].as_str() {
+                combined.push_str(t);
+                combined.push(' ');
+            }
+            if let Some(c) = args["control_name"].as_str() {
+                combined.push_str(c);
+                combined.push(' ');
+            }
+            if let Some(h) = hit_label {
+                combined.push_str(h);
+            }
+            let low = combined.trim().to_ascii_lowercase();
+            if low.is_empty() {
+                return None;
+            }
+            if BACKOUT_WORDS.iter().any(|w| low.contains(w)) {
+                return None;
+            }
+            for w in HIGH_RISK_WORDS {
+                let matched = if w.contains(' ') {
+                    low.contains(w)
+                } else {
+                    low.split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|tok| tok == *w)
+                };
+                if matched {
+                    return Some(format!(
+                        "Safety Risk Floor: target looks like a high-impact action ('{}').",
+                        w
+                    ));
+                }
+            }
+            None
+        }
+        "type_text" => {
+            let txt = args["text"].as_str().unwrap_or("");
+            let enter = args["press_enter"].as_bool().unwrap_or(false);
+            let fg_low = fg_title.to_ascii_lowercase();
+            if (txt.contains('\n') || txt.contains('\r') || enter)
+                && MESSAGING_APPS.iter().any(|app| fg_low.contains(app))
+            {
+                return Some(
+                    "Safety Risk Floor: typing a newline or pressing Enter in a messaging/email app can immediately send a message."
+                        .to_string(),
+                );
+            }
+            None
+        }
+        "press_hotkey" => {
+            let keys: Vec<String> = args["keys"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let has = |k: &str| keys.iter().any(|x| x == k);
+            if (has("shift") && (has("delete") || has("del")))
+                || (has("alt") && has("f4"))
+                || (has("ctrl") && has("w"))
+            {
+                return Some("Safety Risk Floor: destructive or close-window keyboard shortcut.".to_string());
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 pub async fn execute_tool(
     name: &str,
     args: Value,
     llm_cfg: LLMConfig,
     perms: PermissionsConfig,
+    privacy: PrivacyConfig,
     search_cfg: SearchConfig,
     memory: Arc<MemoryStore>,
     skills: Arc<Mutex<SkillRegistry>>,
@@ -1270,12 +1407,55 @@ pub async fn execute_tool(
     overlay: Option<crate::overlay::OverlayContext>,
 ) -> String {
     let args_summary = args.to_string();
+    let execution_mode = normalize_execution_mode(&perms.execution_mode);
 
     if abort_actions.load(Ordering::SeqCst) || hands::is_panic_triggered() {
         abort_actions.store(true, Ordering::SeqCst);
         let msg = "Action stopped by user.".to_string();
         memory.log_audit(name, &args_summary, "blocked", &msg);
         return msg;
+    }
+
+    // 1. Execution Mode Enforcement (Guide / Dry-Run / Background)
+    if is_mutating_desktop_tool(name) {
+        if execution_mode == "guide" {
+            let msg = "[GUIDE_MODE] Guide Mode is active (explain & draw only — no clicks or changes allowed). Use `draw_on_screen` (kinds: step, arrow, reticle, card, marker, pen) to show the user exactly where to click or type.".to_string();
+            memory.log_audit(name, &args_summary, "guide_blocked", &msg);
+            return msg;
+        }
+        if execution_mode == "dry_run" {
+            let info = describe_tool_action(name, &args);
+            if let Some(ref ov) = overlay {
+                let (nx, ny) = resolve_preview_norm_coords(name, &args);
+                let lbl = format!("Dry-run: Would {}", info.title);
+                ov.manager.trigger_flight(&ov.app, nx, ny, &lbl, "dry_run", "#fbbf24");
+                let _ = ov.manager.draw_items(
+                    &ov.app,
+                    vec![json!({
+                        "kind": "dry_run",
+                        "x": (nx - 45.0).max(10.0),
+                        "y": (ny - 26.0).max(10.0),
+                        "w": 90.0,
+                        "h": 52.0,
+                        "text": lbl,
+                        "color": "#fbbf24",
+                        "duration_secs": 5.5
+                    })],
+                    false,
+                );
+            }
+            let msg = format!(
+                "Dry-run preview shown on screen (no action executed): {} — {}",
+                info.title, info.details
+            );
+            memory.log_audit(name, &args_summary, "dry_run", &msg);
+            return msg;
+        }
+        if execution_mode == "background" && matches!(name, "mouse_click" | "mouse_drag" | "click_text") {
+            let msg = "[BACKGROUND_MODE] Background Mode keeps your mouse cursor free. Use `ui_click` (pointerless Accessibility invoke) or `press_hotkey`, or switch MIKO to Drive Mode.".to_string();
+            memory.log_audit(name, &args_summary, "background_blocked", &msg);
+            return msg;
+        }
     }
 
     if matches!(
@@ -1345,13 +1525,39 @@ pub async fn execute_tool(
 
     let allow_launch = resolve_policy("open_app_or_url", &perms) != "block";
 
-    let exec_mode = if policy == "ask" {
+    // Semantic Risk Floor check: even if policy == "allow", confirm Send/Delete/Pay or messaging newlines
+    let mut effective_policy = policy.clone();
+    let mut risk_floor_reason: Option<String> = None;
+    if effective_policy == "allow" && matches!(name, "mouse_click" | "click_text" | "ui_click" | "type_text" | "press_hotkey") {
+        let (_, fg_title) = hands::foreground_pid_and_title();
+        let hit_label = if name == "mouse_click" {
+            let x = args["x"].as_i64().unwrap_or(0) as i32;
+            let y = args["y"].as_i64().unwrap_or(0) as i32;
+            if x > 0 && y > 0 {
+                hands::hit_test_point(x, y).map(|(n, _, _)| n)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(reason) = check_semantic_risk_floor(name, &args, hit_label.as_deref(), &fg_title) {
+            effective_policy = "ask".to_string();
+            risk_floor_reason = Some(reason);
+        }
+    }
+
+    let exec_mode = if effective_policy == "ask" {
         let Some(ask_fn) = ask_permission else {
             let msg = format!("Action '{}' requires permission, but no prompt handler is available.", name);
             memory.log_audit(name, &args_summary, "blocked", &msg);
             return msg;
         };
-        let approved = ask_fn(name.to_string(), args.clone()).await;
+        let mut ask_args = args.clone();
+        if let (Some(reason), Some(obj)) = (risk_floor_reason, ask_args.as_object_mut()) {
+            obj.insert("_risk_floor_reason".to_string(), json!(reason));
+        }
+        let approved = ask_fn(name.to_string(), ask_args).await;
         if !approved {
             let msg = "Action cancelled by user.".to_string();
             memory.log_audit(name, &args_summary, "user_denied", &msg);
@@ -1362,10 +1568,25 @@ pub async fn execute_tool(
         "autonomous"
     };
 
+    // Visual Animated AR feedback (Flying Mini-MIKO arc + Working Aura) in Drive/Background modes
+    if matches!(name, "mouse_click" | "click_text" | "ui_click" | "mouse_drag") {
+        if let Some(ref ov) = overlay {
+            let (nx, ny) = resolve_preview_norm_coords(name, &args);
+            let info = describe_tool_action(name, &args);
+            ov.manager
+                .trigger_flight(&ov.app, nx, ny, &info.title, execution_mode, "#34d399");
+            if let Some((fg_t, fg_r)) = hands::foreground_window_rect_norm1000() {
+                ov.manager
+                    .set_working_aura(&ov.app, fg_r, &fg_t, privacy.private_mode, false, Some(4.0));
+            }
+        }
+    }
+
     let result = execute_tool_inner(
         name,
         args.clone(),
         llm_cfg,
+        privacy,
         search_cfg,
         memory.clone(),
         skills,
@@ -1373,6 +1594,7 @@ pub async fn execute_tool(
         abort_actions,
         active_ps_pid,
         allow_launch,
+        execution_mode == "background",
         overlay,
     )
     .await;
@@ -1381,10 +1603,48 @@ pub async fn execute_tool(
     result
 }
 
+fn resolve_preview_norm_coords(name: &str, args: &Value) -> (f32, f32) {
+    let (_, _, mw, mh) = hands::primary_monitor_bounds();
+    let mw_f = mw.max(1) as f32;
+    let mh_f = mh.max(1) as f32;
+    match name {
+        "mouse_click" => {
+            let x = args["x"].as_f64().unwrap_or(mw_f as f64 * 0.5) as f32;
+            let y = args["y"].as_f64().unwrap_or(mh_f as f64 * 0.5) as f32;
+            ((x * 1000.0 / mw_f).clamp(20.0, 980.0), (y * 1000.0 / mh_f).clamp(20.0, 980.0))
+        }
+        "mouse_drag" => {
+            let x = args["to_x"].as_f64().unwrap_or(mw_f as f64 * 0.5) as f32;
+            let y = args["to_y"].as_f64().unwrap_or(mh_f as f64 * 0.5) as f32;
+            ((x * 1000.0 / mw_f).clamp(20.0, 980.0), (y * 1000.0 / mh_f).clamp(20.0, 980.0))
+        }
+        "ui_click" => {
+            let ctrl = args["control_name"].as_str().unwrap_or("");
+            let wt = args["window_title"].as_str();
+            if let Some(r) = hands::find_element_rect_norm1000(ctrl, wt) {
+                (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+            } else {
+                (500.0, 460.0)
+            }
+        }
+        "click_text" => {
+            let txt = args["text"].as_str().unwrap_or("");
+            let wt = args["window_title"].as_str();
+            if let Some(r) = hands::find_element_rect_norm1000(txt, wt) {
+                (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+            } else {
+                (500.0, 460.0)
+            }
+        }
+        _ => (500.0, 460.0),
+    }
+}
+
 async fn execute_tool_inner(
     name: &str,
     args: Value,
     llm_cfg: LLMConfig,
+    privacy: PrivacyConfig,
     search_cfg: SearchConfig,
     memory: Arc<MemoryStore>,
     skills: Arc<Mutex<SkillRegistry>>,
@@ -1392,6 +1652,7 @@ async fn execute_tool_inner(
     abort_actions: Arc<AtomicBool>,
     active_ps_pid: Arc<AtomicU32>,
     allow_launch: bool,
+    background_mode: bool,
     overlay: Option<crate::overlay::OverlayContext>,
 ) -> String {
     if name.starts_with("mcp_") {
@@ -1489,11 +1750,29 @@ async fn execute_tool_inner(
         }
         "see_screen" => {
             let q = args["question"].as_str().unwrap_or("Describe what is on the screen.").to_string();
-            let (b64, w, h) = match tokio::task::spawn_blocking(capture_screen_b64).await {
+            let priv_c = privacy.clone();
+            let cap = match tokio::task::spawn_blocking(move || hands::capture_screen_with_privacy(&priv_c)).await {
                 Ok(Ok(res)) => res,
                 Ok(Err(e)) => return format!("Screen capture failed: {}", e),
                 Err(e) => return format!("Screen capture join error: {}", e),
             };
+            if let Some(reason) = cap.held_reason {
+                return format!("Error: {}", reason);
+            }
+            if let Some(ref ov) = overlay {
+                let priv_rect = cap
+                    .private_app_rects_norm
+                    .first()
+                    .copied()
+                    .map(|r| (r, privacy.private_app.clone()));
+                ov.manager
+                    .set_privacy_shields(&ov.app, cap.masked_password_rects_norm.clone(), priv_rect);
+            }
+            let b64 = match encode_rgb_jpeg_b64(&cap.rgb, 1280) {
+                Ok(b) => b,
+                Err(e) => return format!("Screen encode failed: {}", e),
+            };
+            let (w, h) = (cap.orig_w, cap.orig_h);
             match analyze_image_with_usage(&llm_cfg, &q, &b64).await {
                 Ok((desc, usage)) => {
                     memory.log_token_usage(
@@ -1536,7 +1815,7 @@ async fn execute_tool_inner(
         }
         "locate_on_screen" => {
             let target = args["target"].as_str().unwrap_or("").to_string();
-            locate_on_screen_async(&llm_cfg, &target, &memory).await
+            locate_on_screen_async(&llm_cfg, &target, &privacy, &memory).await
         }
         "play_music" => {
             let query = args["query"].as_str().unwrap_or("").to_string();
@@ -1656,10 +1935,16 @@ async fn execute_tool_inner(
         "ui_click" => {
             let wt = args["window_title"].as_str().map(|s| s.to_string());
             let cn = args["control_name"].as_str().unwrap_or("").to_string();
-            tokio::task::spawn_blocking(move || hands::ui_click(wt.as_deref(), &cn))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
-                .unwrap_or_else(format_tool_err)
+            tokio::task::spawn_blocking(move || {
+                if background_mode {
+                    hands::ui_click_pointerless(wt.as_deref(), &cn)
+                } else {
+                    hands::ui_click(wt.as_deref(), &cn)
+                }
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            .unwrap_or_else(format_tool_err)
         }
         "mouse_click" => {
             let x = args["x"].as_i64().unwrap_or(0) as i32;
@@ -2937,16 +3222,26 @@ fn capture_screen_b64() -> Result<(String, u32, u32), String> {
     Ok((b64, orig_w, orig_h))
 }
 
-async fn locate_on_screen_async(llm_cfg: &LLMConfig, target: &str, memory: &MemoryStore) -> String {
+async fn locate_on_screen_async(
+    llm_cfg: &LLMConfig,
+    target: &str,
+    privacy: &PrivacyConfig,
+    memory: &MemoryStore,
+) -> String {
     let t = target.trim();
     if t.is_empty() {
         return "Provide a non-empty target description to locate.".to_string();
     }
-    let (rgb, mon_x, mon_y, orig_w, orig_h) = match tokio::task::spawn_blocking(hands::capture_primary_rgb).await {
+    let priv_c = privacy.clone();
+    let cap = match tokio::task::spawn_blocking(move || hands::capture_screen_with_privacy(&priv_c)).await {
         Ok(Ok(res)) => res,
         Ok(Err(e)) => return format!("Screen capture failed: {}", e),
         Err(e) => return format!("Screen capture join error: {}", e),
     };
+    if let Some(reason) = cap.held_reason {
+        return format!("Error: {}", reason);
+    }
+    let (rgb, mon_x, mon_y, orig_w, orig_h) = (cap.rgb, cap.mon_x, cap.mon_y, cap.orig_w, cap.orig_h);
 
     let stage1_b64 = match encode_rgb_jpeg_b64(&rgb, 1280) {
         Ok(b) => b,

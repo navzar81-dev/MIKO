@@ -70,7 +70,7 @@
       </nav>
       <div class="sb-footer">
         <div class="sb-version-row">
-          <span id="dash-version" class="version-pill">v1.8.0</span>
+          <span id="dash-version" class="version-pill">v1.9.0</span>
           <button id="btn-check-update" class="update-check-btn">Check Updates</button>
         </div>
         <button id="dash-theme-btn" class="theme-btn">🌙 Dark Mode</button>
@@ -125,7 +125,64 @@
           <div id="perm-mode-hint" class="muted-text" style="margin-top:10px; font-size:12px;"></div>
         </div>
 
-        <h2 class="sub-heading">2. What MIKO Can Do (Changes Save Automatically)</h2>
+        <h2 class="sub-heading">2. Execution Mode (How MIKO Interacts With Your Screen)</h2>
+        <div class="card perm-top-card" style="margin-bottom:14px;">
+          <div class="exec-mode-grid" id="dash-exec-modes" role="radiogroup" aria-label="Execution mode">
+            <button type="button" class="perm-preset-card" data-exec-mode="drive">
+              <div class="perm-preset-head"><strong>Drive</strong><span class="perm-rec-tag">Default</span></div>
+              <p>Full mouse &amp; keyboard control with Flying Mini-MIKO arc feedback and Working Aura.</p>
+            </button>
+            <button type="button" class="perm-preset-card" data-exec-mode="background">
+              <div class="perm-preset-head"><strong>Background</strong><span class="perm-tag-muted">Cursor Free</span></div>
+              <p>Uses pointerless Windows Accessibility invokes so your physical mouse never moves.</p>
+            </button>
+            <button type="button" class="perm-preset-card" data-exec-mode="dry_run">
+              <div class="perm-preset-head"><strong>Dry-Run</strong><span class="perm-tag-muted">Preview</span></div>
+              <p>Plans and previews dashed AR targets on screen without clicking or changing anything.</p>
+            </button>
+            <button type="button" class="perm-preset-card" data-exec-mode="guide">
+              <div class="perm-preset-head"><strong>Guide</strong><span class="perm-tag-muted">Draw Only</span></div>
+              <p>Explains and draws numbered AR steps, arrows &amp; glass cards — never acts on your PC.</p>
+            </button>
+          </div>
+        </div>
+
+        <h2 class="sub-heading">3. Privacy Shield &amp; Per-App Notes</h2>
+        <div class="card" style="margin-bottom:14px;">
+          <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:12px;">
+            <label class="inline-check">
+              <input id="priv-mask-passwords" type="checkbox" checked />
+              <strong>Auto-Mask Password Fields</strong> (blacks out Windows password boxes before any screenshot or Live frame leaves your PC)
+            </label>
+          </div>
+          <div class="row" style="gap:10px; flex-wrap:wrap; margin-top:10px; align-items:center;">
+            <label class="inline-check">
+              <input id="priv-single-app-mode" type="checkbox" />
+              <strong>Private Single-App Mode</strong> (hide everything outside one app)
+            </label>
+            <select id="priv-app-select" style="min-width:190px;">
+              <option value="">Pick a running app…</option>
+            </select>
+            <input id="priv-app-input" type="text" placeholder="Or type app name (e.g. Chrome, Excel)" style="flex:1; min-width:180px;" />
+            <button id="btn-refresh-apps" type="button">Refresh Apps</button>
+            <button id="btn-save-privacy" type="button" class="primary">Save Privacy</button>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:14px;">
+          <div class="perm-section-label">Per-App Notes (Sent ONLY when that app is active · Never overrides safety)</div>
+          <div class="row" style="gap:8px; flex-wrap:wrap; margin-top:8px;">
+            <select id="app-note-select" style="min-width:170px;">
+              <option value="">Running app…</option>
+            </select>
+            <input id="app-note-app" type="text" placeholder="App name (e.g. Outlook, VS Code)" style="width:180px;" />
+            <input id="app-note-text" type="text" placeholder="Rule e.g. Sign emails 'Best, Navzar'" style="flex:1; min-width:200px;" />
+            <button id="btn-add-app-note" type="button" class="primary">Add Note</button>
+          </div>
+          <div id="app-notes-list" class="list-stack" style="margin-top:10px;"></div>
+        </div>
+
+        <h2 class="sub-heading">4. What MIKO Can Do (Changes Save Automatically)</h2>
         <div id="perm-simple-groups" class="list-stack"></div>
 
         <details id="perm-advanced" class="perm-advanced">
@@ -611,8 +668,9 @@
               <label>Live Gemini API Key (optional)
                 <input id="d-live-apikey" type="password" placeholder="Leave blank to reuse Brain's Gemini key" />
               </label>
-              <div class="row full" style="gap:14px; padding-top:4px;">
+              <div class="row full" style="gap:14px; padding-top:4px; flex-wrap:wrap;">
                 <label class="inline-check"><input id="d-live-echo-guard" type="checkbox" checked /> Laptop Speaker Echo Guard (uncheck when using headphones for full-duplex)</label>
+                <label class="inline-check"><input id="d-live-vision" type="checkbox" checked /> Live Screen Vision (~1 FPS change-gated frames while talking; respects Privacy Shield)</label>
               </div>
             </div>
           </div>

@@ -1,7 +1,15 @@
 /* ============================================================================
-   MIKO Transparent Click-Through AR Screen Overlay (v1.8.0)
+   MIKO Animated AR Working Window v2 (v1.9.0)
    100% click-through (pointer-events: none + setIgnoreCursorEvents(true)).
+   60 FPS GPU-accelerated Bezier flight, corner reticles, ink, aura & privacy UI.
    ============================================================================ */
+
+:root {
+  --miko-accent: #34d399;
+  --miko-glow: rgba(52, 211, 153, 0.36);
+  --miko-orb-bg: linear-gradient(155deg, #1e293b 0%, #090d16 70%, #0f172a 100%);
+  --miko-eye: #e0f2fe;
+}
 
 * {
   box-sizing: border-box;
@@ -23,17 +31,12 @@ html, body {
   display: none !important;
 }
 
-.overlay-svg {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  pointer-events: none;
-  z-index: 5;
-}
-
+.aura-layer,
+.overlay-svg,
 .overlay-layer,
-.faces-layer {
+.privacy-layer,
+.faces-layer,
+.flight-layer {
   position: fixed;
   inset: 0;
   width: 100vw;
@@ -41,10 +44,329 @@ html, body {
   pointer-events: none;
 }
 
+.aura-layer { z-index: 2; }
+.overlay-svg { z-index: 6; }
 .overlay-layer { z-index: 10; }
-.faces-layer { z-index: 15; }
+.privacy-layer { z-index: 13; }
+.faces-layer { z-index: 16; }
+.flight-layer { z-index: 20; }
 
-/* Floating Head-Tracked Name Tag */
+/* Working Aura & Guide Spotlight */
+.ar-aura {
+  position: absolute;
+  border-radius: 14px;
+  border: 2px solid var(--miko-accent);
+  box-shadow:
+    inset 0 0 18px var(--miko-glow),
+    0 0 22px var(--miko-glow);
+  animation: auraPulse 2.4s ease-in-out infinite;
+}
+
+.ar-aura.private-lock {
+  border-color: #10b981;
+  box-shadow:
+    inset 0 0 16px rgba(16, 185, 129, 0.25),
+    0 0 24px rgba(16, 185, 129, 0.35);
+}
+
+.ar-aura.spotlight {
+  box-shadow:
+    0 0 0 9999px rgba(8, 12, 20, 0.22),
+    inset 0 0 18px var(--miko-glow),
+    0 0 26px var(--miko-glow);
+}
+
+.ar-aura-tag {
+  position: absolute;
+  left: 12px;
+  top: -26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid var(--miko-accent);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+@keyframes auraPulse {
+  0%, 100% { opacity: 0.92; }
+  50% { opacity: 0.65; }
+}
+
+/* MIKO Micro Two-Eyes Brand Mark */
+.miko-micro-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 18px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--miko-orb-bg);
+  border: 1px solid var(--miko-accent);
+  flex-shrink: 0;
+}
+
+.miko-micro-mark span {
+  width: 2.5px;
+  height: 5px;
+  border-radius: 2px;
+  background: var(--miko-eye);
+}
+
+/* Flying Mini-MIKO Orb + Comet Trail + Click Ripple */
+.flight-orb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 34px;
+  height: 22px;
+  margin-left: -17px;
+  margin-top: -11px;
+  border-radius: 999px;
+  background: var(--miko-orb-bg);
+  border: 1.5px solid var(--miko-accent);
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.45),
+    0 0 18px var(--miko-glow),
+    inset 0 2px 4px rgba(255, 255, 255, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  will-change: transform, opacity;
+}
+
+.flight-orb-eye {
+  width: 4px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--miko-eye);
+  box-shadow: 0 0 6px var(--miko-accent);
+}
+
+.flight-trail-dot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+  background: var(--miko-accent);
+  box-shadow: 0 0 8px var(--miko-glow);
+  transform: translate(-50%, -50%);
+  will-change: transform, opacity;
+}
+
+.flight-ripple {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  margin-top: -8px;
+  border-radius: 50%;
+  border: 2.5px solid var(--miko-accent);
+  box-shadow: 0 0 14px var(--miko-glow);
+  animation: clickRipple 0.72s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.flight-bubble {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 18px));
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid var(--miko-accent);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  animation: popIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.flight-bubble.dry-run {
+  border-style: dashed;
+  border-color: #fbbf24;
+  color: #fef3c7;
+}
+
+@keyframes clickRipple {
+  0% { transform: scale(0.5); opacity: 0.95; }
+  100% { transform: scale(4.2); opacity: 0; }
+}
+
+@keyframes popIn {
+  0% { opacity: 0; transform: translate(-50%, calc(-100% - 10px)) scale(0.9); }
+  100% { opacity: 1; transform: translate(-50%, calc(-100% - 18px)) scale(1); }
+}
+
+/* Animated SVG Arrows & Pen/Marker Ink */
+.ar-svg-draw {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation: drawStroke 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ar-svg-marker {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.42;
+  animation: drawStroke 0.65s ease-out forwards;
+}
+
+@keyframes drawStroke {
+  to { stroke-dashoffset: 0; }
+}
+
+/* Animated Corner-Bracket Reticle */
+.ar-reticle {
+  position: absolute;
+  pointer-events: none;
+  animation: reticleSnap 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ar-reticle .rc {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-color: var(--ar-color, var(--miko-accent));
+  border-style: solid;
+  filter: drop-shadow(0 0 6px var(--ar-color, var(--miko-accent)));
+}
+
+.ar-reticle .rc.tl { top: 0; left: 0; border-width: 3px 0 0 3px; border-top-left-radius: 6px; }
+.ar-reticle .rc.tr { top: 0; right: 0; border-width: 3px 3px 0 0; border-top-right-radius: 6px; }
+.ar-reticle .rc.bl { bottom: 0; left: 0; border-width: 0 0 3px 3px; border-bottom-left-radius: 6px; }
+.ar-reticle .rc.br { bottom: 0; right: 0; border-width: 0 3px 3px 0; border-bottom-right-radius: 6px; }
+
+.ar-reticle.dry-run .rc {
+  border-style: dashed;
+}
+
+@keyframes reticleSnap {
+  0% { transform: scale(1.16); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* Numbered Step Badge */
+.ar-step-wrap {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  animation: stepPop 0.26s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ar-step-disc {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--ar-color, var(--miko-accent));
+  color: #06131a;
+  font-size: 14px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 0 14px var(--ar-color, var(--miko-accent));
+  flex-shrink: 0;
+}
+
+.ar-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid var(--ar-color, var(--miko-accent));
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
+}
+
+@keyframes stepPop {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.75); }
+  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+/* Frosted Glass Callout Card (MIKO-branded) */
+.ar-card {
+  position: absolute;
+  width: 272px;
+  padding: 10px 13px 12px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid var(--ar-color, var(--miko-accent));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 0 16px rgba(16, 185, 129, 0.18);
+  backdrop-filter: blur(10px);
+  color: #f1f5f9;
+  animation: cardFade 0.24s ease-out forwards;
+}
+
+.ar-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ar-color, var(--miko-accent));
+  margin-bottom: 5px;
+}
+
+.ar-card-body {
+  font-size: 13px;
+  line-height: 1.45;
+  color: #f8fafc;
+  white-space: pre-wrap;
+}
+
+.ar-card-sub {
+  font-size: 11.5px;
+  color: #94a3b8;
+  margin-top: 4px;
+}
+
+@keyframes cardFade {
+  0% { opacity: 0; transform: translateY(6px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+/* Visual Privacy Shield Badge */
+.ar-pwd-shield {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1.5px solid rgba(52, 211, 153, 0.8);
+  color: #a7f3d0;
+  font-size: 11.5px;
+  font-weight: 700;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  white-space: nowrap;
+  padding: 2px 10px;
+}
+
+/* Floating Head-Tracked Name Tag (Polished with Tether Stem & Colorway Sync) */
 .ar-face-tag {
   position: absolute;
   left: 0;
@@ -56,15 +378,15 @@ html, body {
 
 .ar-face-pill {
   position: relative;
-  transform: translate(-50%, calc(-100% - 14px));
+  transform: translate(-50%, calc(-100% - 18px));
   display: inline-flex;
   flex-direction: column;
   align-items: center;
   padding: 6px 14px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.84);
-  border: 1.5px solid rgba(52, 211, 153, 0.78);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 14px rgba(16, 185, 129, 0.35);
+  background: rgba(15, 23, 42, 0.86);
+  border: 1.5px solid var(--miko-accent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 16px var(--miko-glow);
   backdrop-filter: blur(8px);
   color: #f8fafc;
   white-space: nowrap;
@@ -74,13 +396,11 @@ html, body {
   content: "";
   position: absolute;
   left: 50%;
-  bottom: -7px;
-  transform: translateX(-50%) rotate(45deg);
-  width: 11px;
-  height: 11px;
-  background: rgba(15, 23, 42, 0.9);
-  border-right: 1.5px solid rgba(52, 211, 153, 0.78);
-  border-bottom: 1.5px solid rgba(52, 211, 153, 0.78);
+  bottom: -15px;
+  transform: translateX(-50%);
+  width: 2px;
+  height: 15px;
+  background: linear-gradient(to bottom, var(--miko-accent), transparent);
 }
 
 .ar-face-name {
@@ -99,37 +419,42 @@ html, body {
 
 .ar-face-frame {
   position: absolute;
-  border: 2px solid rgba(52, 211, 153, 0.65);
+  border: 2px solid var(--miko-accent);
   border-radius: 14px;
-  box-shadow: 0 0 14px rgba(16, 185, 129, 0.25);
+  box-shadow: 0 0 14px var(--miko-glow);
   pointer-events: none;
 }
 
-/* Static Screen Annotations */
+/* Classic Annotations (Badge, Text, Box, Circle) */
 .ar-badge {
   position: absolute;
   transform: translate(-50%, -100%);
   display: inline-flex;
-  flex-direction: column;
   align-items: center;
+  gap: 7px;
   padding: 6px 13px;
   border-radius: 12px;
-  background: rgba(15, 23, 42, 0.88);
-  border: 1.5px solid var(--ar-color, #34d399);
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid var(--ar-color, var(--miko-accent));
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
   color: #f8fafc;
   max-width: 320px;
 }
 
+.ar-badge-col {
+  display: flex;
+  flex-direction: column;
+}
+
 .ar-badge-title {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
 }
 
 .ar-badge-sub {
   font-size: 11.5px;
   color: #cbd5e1;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .ar-text {
@@ -137,7 +462,7 @@ html, body {
   transform: translate(-50%, -50%);
   font-size: 20px;
   font-weight: 800;
-  color: var(--ar-color, #34d399);
+  color: var(--ar-color, var(--miko-accent));
   text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85), 0 0 2px rgba(0, 0, 0, 0.95);
   white-space: pre-wrap;
   max-width: 420px;
@@ -146,22 +471,25 @@ html, body {
 
 .ar-box {
   position: absolute;
-  border: 2.5px solid var(--ar-color, #34d399);
+  border: 2.5px solid var(--ar-color, var(--miko-accent));
   border-radius: 12px;
   background: rgba(16, 185, 129, 0.08);
-  box-shadow: 0 0 18px rgba(16, 185, 129, 0.28);
+  box-shadow: 0 0 18px var(--miko-glow);
 }
 
 .ar-box-label {
   position: absolute;
   left: 0;
   top: -30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 3px 10px;
   border-radius: 8px;
   background: rgba(15, 23, 42, 0.9);
-  border: 1px solid var(--ar-color, #34d399);
+  border: 1px solid var(--ar-color, var(--miko-accent));
   color: #f8fafc;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -169,34 +497,103 @@ html, body {
 .ar-circle {
   position: absolute;
   transform: translate(-50%, -50%);
-  border: 3px solid var(--ar-color, #34d399);
+  border: 3px solid var(--ar-color, var(--miko-accent));
   border-radius: 999px;
   background: rgba(16, 185, 129, 0.08);
-  box-shadow: 0 0 20px rgba(16, 185, 129, 0.32);
+  box-shadow: 0 0 20px var(--miko-glow);
 }
 
-/* Subtle Top-Center HUD */
+/* Live AR Status Dock */
 .overlay-hud {
   position: fixed;
   top: 12px;
   right: 18px;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 12px;
+  gap: 8px;
+  padding: 6px 13px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.72);
-  border: 1px solid rgba(52, 211, 153, 0.45);
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid var(--miko-accent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(10px);
   color: #e2e8f0;
   font-size: 11.5px;
   font-weight: 600;
   z-index: 25;
 }
 
-.hud-dot {
-  width: 7px;
-  height: 7px;
+.hud-miko-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 20px;
+  height: 13px;
+  border-radius: 999px;
+  background: var(--miko-orb-bg);
+  border: 1px solid var(--miko-accent);
+}
+
+.hud-miko-mark span {
+  width: 2.5px;
+  height: 5.5px;
+  border-radius: 2px;
+  background: var(--miko-eye);
+}
+
+.hud-mode-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(52, 211, 153, 0.18);
+  color: #6ee7b7;
+}
+
+.hud-mode-pill.mode-guide { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+.hud-mode-pill.mode-dry_run { background: rgba(251, 191, 36, 0.22); color: #fde68a; }
+.hud-mode-pill.mode-background { background: rgba(167, 139, 250, 0.22); color: #ddd6fe; }
+
+.hud-private-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(16, 185, 129, 0.24);
+  color: #a7f3d0;
+}
+
+.hud-vision-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+
+.hud-vision-dot {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: #34d399;
   box-shadow: 0 0 8px #34d399;
+  animation: auraPulse 1.2s ease-in-out infinite;
+}
+
+.hud-text {
+  color: #f1f5f9;
+}
+
+.hud-esc {
+  color: #94a3b8;
+  font-size: 10.5px;
+  border-left: 1px solid rgba(148, 163, 184, 0.28);
+  padding-left: 8px;
 }

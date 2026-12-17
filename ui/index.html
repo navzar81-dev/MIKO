@@ -155,6 +155,12 @@
           <span id="tool-status-text">Working...</span>
           <button id="btn-status-stop" type="button" class="status-stop-btn" title="Stop current task (Esc)">Stop</button>
         </div>
+        <div id="exec-mode-bar" class="exec-mode-bar" role="radiogroup" aria-label="Execution mode">
+          <button type="button" class="exec-mode-btn active" data-exec-mode="drive" title="Full mouse &amp; keyboard control">Drive</button>
+          <button type="button" class="exec-mode-btn" data-exec-mode="background" title="Pointerless UIA actions — keeps your mouse cursor free">Background</button>
+          <button type="button" class="exec-mode-btn" data-exec-mode="dry_run" title="Visual preview only — shows where MIKO would act without clicking">Dry-Run</button>
+          <button type="button" class="exec-mode-btn" data-exec-mode="guide" title="Explain &amp; draw AR steps only — never clicks">Guide</button>
+        </div>
         <div class="quick-chips" role="group" aria-label="Quick actions">
           <button type="button" class="quick-chip" data-action="send" data-prompt="What is currently on my screen?"><svg class="ico ico-sm"><use href="#i-screen"></use></svg>Check screen</button>
           <button type="button" class="quick-chip" data-action="prefill" data-prompt="Play  on YouTube Music" data-cursor="5"><svg class="ico ico-sm"><use href="#i-music"></use></svg>Play music</button>

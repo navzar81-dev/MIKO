@@ -48,6 +48,7 @@ pub struct VoiceConfig {
     pub gemini_live_voice: String,    // "Aoede" | "Kore" | "Puck" | "Charon" | "Fenrir" | "Leda" | "Orus" | "Zephyr"
     pub gemini_live_api_key: String,  // optional override; falls back to llm.api_key when provider == gemini
     pub gemini_live_echo_guard: bool, // true = laptop speakers echo guard, false = headphones full-duplex
+    pub live_vision_enabled: bool,    // change-gated ~1 FPS screen frames during Gemini Live
 }
 
 impl Default for VoiceConfig {
@@ -75,6 +76,7 @@ impl Default for VoiceConfig {
             gemini_live_voice: "Aoede".to_string(),
             gemini_live_api_key: String::new(),
             gemini_live_echo_guard: true,
+            live_vision_enabled: true,
         }
     }
 }
@@ -163,10 +165,20 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
     m
 }
 
+pub fn normalize_execution_mode(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "background" | "bg" => "background",
+        "dry_run" | "dryrun" | "preview" => "dry_run",
+        "guide" | "explain" => "guide",
+        _ => "drive",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PermissionsConfig {
     pub approval_mode: String, // "smart" | "ask_always" | "autonomous" | "block_all"
+    pub execution_mode: String, // "drive" | "background" | "dry_run" | "guide"
     pub tool_policies: BTreeMap<String, String>, // "allow" | "ask" | "block"
     pub allowed_paths: Vec<String>,
 }
@@ -175,10 +187,77 @@ impl Default for PermissionsConfig {
     fn default() -> Self {
         Self {
             approval_mode: "smart".to_string(),
+            execution_mode: "drive".to_string(),
             tool_policies: default_tool_policies(),
             allowed_paths: vec![],
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    pub mask_passwords: bool,
+    pub private_mode: bool,
+    pub private_app: String,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            mask_passwords: true,
+            private_mode: false,
+            private_app: String::new(),
+        }
+    }
+}
+
+pub fn sanitize_app_notes(raw: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for (app, lines) in raw {
+        if out.len() >= 10 {
+            break;
+        }
+        let app_clean: String = app.trim().chars().take(120).collect();
+        if app_clean.is_empty() {
+            continue;
+        }
+        let mut clean_lines = Vec::new();
+        for l in lines {
+            if clean_lines.len() >= 5 {
+                break;
+            }
+            let lc: String = l.trim().chars().take(200).collect();
+            if !lc.is_empty() && !clean_lines.iter().any(|x: &String| x.eq_ignore_ascii_case(&lc)) {
+                clean_lines.push(lc);
+            }
+        }
+        if !clean_lines.is_empty() {
+            out.insert(app_clean, clean_lines);
+        }
+    }
+    out
+}
+
+pub fn matching_app_notes(
+    notes: &BTreeMap<String, Vec<String>>,
+    window_title: &str,
+) -> Vec<(String, Vec<String>)> {
+    let title_low = window_title.trim().to_ascii_lowercase();
+    if title_low.is_empty() || notes.is_empty() {
+        return Vec::new();
+    }
+    let mut matched = Vec::new();
+    for (app, lines) in notes {
+        let key_low = app.trim().to_ascii_lowercase();
+        if key_low.is_empty() || lines.is_empty() {
+            continue;
+        }
+        if title_low.contains(&key_low) || key_low.contains(&title_low) {
+            matched.push((app.clone(), lines.clone()));
+        }
+    }
+    matched
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,6 +361,8 @@ pub struct MikoConfig {
     pub guardrails: GuardrailsConfig,
     pub learning: LearningConfig,
     pub search: SearchConfig,
+    pub privacy: PrivacyConfig,
+    pub app_notes: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for MikoConfig {
@@ -298,6 +379,8 @@ impl Default for MikoConfig {
             guardrails: GuardrailsConfig::default(),
             learning: LearningConfig::default(),
             search: SearchConfig::default(),
+            privacy: PrivacyConfig::default(),
+            app_notes: BTreeMap::new(),
         }
     }
 }

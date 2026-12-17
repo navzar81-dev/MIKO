@@ -397,6 +397,7 @@ async function init() {
   ttsReplyEnabled = Boolean(currentConfig.voice?.tts_enabled ?? true);
   applyTheme(currentConfig.ui?.theme_mode || "dark");
   applyPillTheme(currentConfig.ui?.pill_theme || "obsidian");
+  syncExecModeBar(currentConfig.permissions?.execution_mode || "drive");
   syncTtsButton();
   try {
     const boot = await invoke("get_boot_status");
@@ -510,6 +511,7 @@ listen("miko-event", (e) => {
     syncTtsButton();
     applyTheme(currentConfig.ui?.theme_mode || "dark");
     applyPillTheme(currentConfig.ui?.pill_theme || "obsidian");
+    syncExecModeBar(currentConfig.permissions?.execution_mode || "drive");
     refreshStatus();
   } else if (event === "toggle_hotkey") {
     setExpanded(!expanded);
@@ -1283,3 +1285,23 @@ document.querySelectorAll(".drawer-resize-handle").forEach((handle) => {
 });
 
 init();
+
+/* v1.9.0 Execution Mode Switcher (Drive / Background / Dry-Run / Guide) */
+function syncExecModeBar(mode) {
+  const norm = String(mode || "drive").toLowerCase();
+  document.querySelectorAll("#exec-mode-bar .exec-mode-btn").forEach((btn) => {
+    const active = btn.dataset.execMode === norm;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", active ? "true" : "false");
+  });
+}
+
+document.querySelectorAll("#exec-mode-bar .exec-mode-btn").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const mode = btn.dataset.execMode || "drive";
+    syncExecModeBar(mode);
+    try {
+      await invoke("set_execution_mode", { mode });
+    } catch (_) {}
+  });
+});
