@@ -23,6 +23,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[link(name = "user32")]
+extern "system" {
+    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
 #[derive(Debug, Clone)]
 pub struct WindowInfo {
     pub hwnd: isize,
@@ -111,7 +121,15 @@ fn bring_hwnd_to_foreground(hwnd: HWND) -> bool {
     if unsafe { GetForegroundWindow() == hwnd } {
         return true;
     }
-    // Brief Alt tap + SwitchToThisWindow helps Windows release foreground lock reliably
+    // Attach input thread to current foreground window + Alt tap so Windows releases foreground lock reliably
+    let cur_tid = unsafe { GetCurrentThreadId() };
+    let fg_now = unsafe { GetForegroundWindow() };
+    let fg_tid = if !fg_now.is_null() {
+        unsafe { GetWindowThreadProcessId(fg_now, std::ptr::null_mut()) }
+    } else {
+        0
+    };
+    let attached = fg_tid != 0 && fg_tid != cur_tid && unsafe { AttachThreadInput(cur_tid, fg_tid, 1) } != 0;
     let _ = send_inputs(&[
         key_input(0x12, 0, 0),
         key_input(0x12, 0, KEYEVENTF_KEYUP),
@@ -125,6 +143,11 @@ fn bring_hwnd_to_foreground(hwnd: HWND) -> bool {
         SwitchToThisWindow(hwnd, 1);
         BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
+    }
+    if attached {
+        unsafe {
+            AttachThreadInput(cur_tid, fg_tid, 0);
+        }
     }
     for _ in 0..4 {
         std::thread::sleep(Duration::from_millis(50));
@@ -546,51 +569,113 @@ fn normalize_ocr_parts(raw: &str) -> (String, String) {
     (spaced.trim().to_string(), flat)
 }
 
-/// Scores how well an OCR line matches a user's target text (`0..=100`, where `>= 55` is a plausible match).
+fn has_ordered_whole_words(line_tokens: &[&str], query_tokens: &[&str]) -> bool {
+    if query_tokens.is_empty() || query_tokens.len() > line_tokens.len() {
+        return false;
+    }
+    line_tokens
+        .windows(query_tokens.len())
+        .any(|win| win == query_tokens)
+}
+
+/// Scores how well an OCR line matches a user's target text (`0..=100`, where `>= 75` is a reliable click target).
+/// Strictly enforces whole-word boundaries, length tightness, and minimum prefix length so short fragments
+/// (like `"D"`, `"C?"`, `"B"`, `"me"`, `"com"`) or substrings inside other words (`"sent"` in `"consent"`,
+/// `"reply"` in `"noreply"`) never false-match.
 pub fn score_ocr_match(line_text: &str, query: &str) -> u32 {
     let (norm_line, flat_line) = normalize_ocr_parts(line_text);
     let (norm_query, flat_query) = normalize_ocr_parts(query);
     if norm_line.is_empty() || norm_query.is_empty() {
         return 0;
     }
+    // 1. Exact match
     if norm_line == norm_query || (!flat_query.is_empty() && flat_line == flat_query) {
         return 100;
     }
-    if norm_line.contains(&norm_query) {
-        return 92;
+
+    let line_tokens: Vec<&str> = norm_line.split_whitespace().collect();
+    let all_query_tokens: Vec<&str> = norm_query.split_whitespace().collect();
+
+    // 2. Contiguous whole-word phrase match (never matches inside another word like "sent" in "consent")
+    if !all_query_tokens.is_empty() && has_ordered_whole_words(&line_tokens, &all_query_tokens) {
+        let tightness = norm_query.len() as f64 / norm_line.len().max(1) as f64;
+        // Reject tiny 1-word labels buried inside long email rows/paragraphs
+        if all_query_tokens.len() == 1
+            && ((norm_query.len() <= 3 && norm_line.len() > 36)
+                || (tightness < 0.12 && norm_line.len() > 45))
+        {
+            return 0;
+        }
+        if tightness >= 0.45 {
+            return 94;
+        }
+        if tightness >= 0.20 {
+            return 86;
+        }
+        if all_query_tokens.len() >= 3 {
+            return 84;
+        }
+        return 74;
     }
-    if flat_query.len() >= 4 && flat_line.contains(&flat_query) {
+
+    // 3. Spaceless compound-word match (e.g. "AI history time wheel" vs "AI History Timewheel Three.js Prototype")
+    if flat_query.len() >= 6
+        && flat_line.contains(&flat_query)
+        && flat_line.len() <= flat_query.len() * 3
+    {
         return 88;
     }
-    if norm_line.len() >= 6
-        && (norm_query.contains(&norm_line)
-            || (flat_line.len() >= 6 && flat_query.contains(&flat_line)))
+
+    // 4. Truncated sidebar/tab label prefix (requires >= 8 chars so 1-7 char garbage like "D"/"C?"/"me" never matches)
+    if norm_line.len() >= 8
+        && (norm_query.starts_with(&norm_line)
+            || (flat_line.len() >= 8 && flat_query.starts_with(&flat_line)))
     {
         return 82;
     }
 
-    let query_tokens: Vec<&str> = norm_query
-        .split_whitespace()
-        .filter(|t| t.len() >= 2)
-        .collect();
-    if query_tokens.is_empty() {
+    // 5. Single-word OCR typo tolerance (e.g. "Gmai" <-> "Gmail", "Compos" <-> "Compose")
+    if all_query_tokens.len() == 1 && norm_query.len() >= 4 {
+        let typo_hit = line_tokens.iter().any(|&lt| {
+            lt.len() >= 4 && crate::voice::levenshtein_distance(lt, &norm_query) <= 1
+        });
+        if typo_hit {
+            return if norm_line.len() <= norm_query.len() + 14 {
+                82
+            } else {
+                70
+            };
+        }
         return 0;
     }
-    let line_tokens: Vec<&str> = norm_line.split_whitespace().collect();
+
+    // 6. Multi-word token-overlap fuzzy match (requires >= 2 query tokens and >= 70% token match)
+    let query_tokens: Vec<&str> = all_query_tokens
+        .into_iter()
+        .filter(|t| t.len() >= 2)
+        .collect();
+    if query_tokens.len() < 2 {
+        return 0;
+    }
     let mut matched = 0usize;
     for qt in &query_tokens {
-        let hit = norm_line.contains(qt)
-            || (qt.len() >= 4
-                && line_tokens
-                    .iter()
-                    .any(|lt| lt.starts_with(qt) || qt.starts_with(lt)));
+        let hit = line_tokens.iter().any(|&lt| {
+            lt == *qt
+                || (lt.len() >= 4
+                    && qt.len() >= 4
+                    && lt.len() * 2 >= qt.len()
+                    && (lt.starts_with(qt) || qt.starts_with(lt)))
+                || (lt.len() >= 5
+                    && qt.len() >= 5
+                    && crate::voice::levenshtein_distance(lt, qt) <= 1)
+        });
         if hit {
             matched += 1;
         }
     }
     let ratio = matched as f64 / query_tokens.len() as f64;
-    if ratio >= 0.5 {
-        (50.0 + ratio * 30.0).round() as u32
+    if ratio >= 0.70 {
+        (58.0 + ratio * 26.0).round() as u32
     } else {
         0
     }
@@ -1182,7 +1267,7 @@ function Mkp-ResolveWin($target, $fgStr, $skipPid) {
       if ($skipVal -gt 0 -and -not $allowMiko -and $w.Current.ProcessId -eq $skipVal) { continue }
       if ($w.Current.Name -and $w.Current.Name.ToLower().Contains($target)) { return $w }
     }
-    return $null
+    # Fall through to active non-MIKO foreground window when target is an in-page dialog (e.g. "New Message")
   }
   $fgVal = [int64]0
   [void][int64]::TryParse("$fgStr", [ref]$fgVal)
@@ -1203,6 +1288,30 @@ function Mkp-ResolveWin($target, $fgStr, $skipPid) {
   return $null
 }
 
+function Mkp-GetBrowserTabs($w) {
+  $allTabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+  $topStrip = @()
+  $fallback = @()
+  $winTop = 0.0
+  try {
+    $wr = $w.Current.BoundingRectangle
+    if (-not [double]::IsInfinity($wr.Top) -and -not [double]::IsNaN($wr.Top)) { $winTop = $wr.Top }
+  } catch {}
+  foreach ($t in $allTabs) {
+    $n = $t.Current.Name
+    if (-not $n) { continue }
+    $fallback += $t
+    try {
+      $tr = $t.Current.BoundingRectangle
+      if (-not [double]::IsInfinity($tr.Top) -and -not [double]::IsNaN($tr.Top) -and $tr.Width -gt 4 -and $tr.Height -gt 4) {
+        if ($tr.Top -le ($winTop + 125)) { $topStrip += $t }
+      }
+    } catch {}
+  }
+  if ($topStrip.Count -gt 0) { return $topStrip }
+  return $fallback
+}
+
 while ($null -ne ($line = [Console]::In.ReadLine())) {
   if ([string]::IsNullOrWhiteSpace($line)) { continue }
   $resp = @{ ok = $false; out = '' }
@@ -1220,7 +1329,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $isBrowser = ($wtLow -match 'edge|chrome|brave|firefox|opera|vivaldi')
         if ($hint -and ($wtLow -notlike "*$hint*")) { continue }
         if (-not $hint -and -not $isBrowser) { continue }
-        $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+        $tabs = Mkp-GetBrowserTabs $w
         if ($tabs.Count -gt 0) {
           $out += "Window [PID $($w.Current.ProcessId)]: $wt"
           $i = 1
@@ -1250,7 +1359,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         if (-not $wt) { continue }
         $wtLow = $wt.ToLower()
         if ($wtLow -notmatch 'edge|chrome|brave|firefox|opera|vivaldi') { continue }
-        $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+        $tabs = Mkp-GetBrowserTabs $w
         foreach ($t in $tabs) {
           $n = $t.Current.Name
           if ($n -and $n.ToLower().Contains($needle)) {
@@ -1314,7 +1423,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         }
         if (-not $targetWin -and $browserWins.Count -gt 0) { $targetWin = $browserWins[0] }
         if ($targetWin) {
-          $tabs = $targetWin.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+          $tabs = Mkp-GetBrowserTabs $targetWin
           foreach ($t in $tabs) {
             $isSel = $false
             try {
@@ -1335,7 +1444,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           $wt = $w.Current.Name
           if (-not $wt) { continue }
           if ($wt.ToLower() -notmatch 'edge|chrome|brave|firefox|opera|vivaldi') { continue }
-          $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+          $tabs = Mkp-GetBrowserTabs $w
           foreach ($t in $tabs) {
             $n = $t.Current.Name
             if ($n -and $n.ToLower().Contains($needle)) {
@@ -1369,11 +1478,26 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         if ($closedViaUia) {
           $resp.out = "CLOSED|$($hwnd.ToInt64())|$($exact.Name)"
         } else {
-          try {
-            $pat = $exact.Tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-            $pat.Select()
-          } catch {}
-          $resp.out = "NEED_HOTKEY|$($hwnd.ToInt64())|$($exact.Name)"
+          $clickedClose = ''
+          if ($closeBtn) {
+            try {
+              $cr = $closeBtn.Current.BoundingRectangle
+              if (-not [double]::IsInfinity($cr.X) -and $cr.Width -ge 4 -and $cr.Height -ge 4) {
+                $cx = [int]($cr.X + $cr.Width / 2)
+                $cy = [int]($cr.Y + $cr.Height / 2)
+                $clickedClose = "CLICK_CLOSE|$cx|$cy|$($hwnd.ToInt64())|$($exact.Name)"
+              }
+            } catch {}
+          }
+          if ($clickedClose) {
+            $resp.out = $clickedClose
+          } else {
+            try {
+              $pat = $exact.Tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+              $pat.Select()
+            } catch {}
+            $resp.out = "NEED_HOTKEY|$($hwnd.ToInt64())|$($exact.Name)"
+          }
         }
       } elseif ($matches.Count -gt 1) {
         $i = 1
@@ -1458,7 +1582,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $resp.out = 'NO_WIN'
       } else {
         $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $primaryTypes = @('Button','TabItem','MenuItem','Edit','Hyperlink','ListItem','CheckBox','ComboBox','TreeItem','DataItem')
+        $primaryTypes = @('Button','TabItem','MenuItem','Edit','Document','Hyperlink','ListItem','CheckBox','ComboBox','TreeItem','DataItem')
         $fallbackTypes = @('Text','Group','Custom')
         $escaped = [regex]::Escape($ctrl)
         $best = $null
@@ -1468,6 +1592,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         foreach ($c in $all) {
           $n = $c.Current.Name
           if (-not $n) { continue }
+          try { if ($c.Current.IsOffscreen) { continue } } catch {}
           $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
           $isPrimary = ($tp -in $primaryTypes)
           $isFb = (-not $isPrimary) -and ($tp -in $fallbackTypes)
@@ -1498,12 +1623,25 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $done = $false
         if ($null -ne $best) {
           $n = $best.Current.Name
-          try {
-            $inv = $best.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-            $inv.Invoke()
-            $resp.out = "INVOKED|$n"
-            $done = $true
-          } catch {}
+          $btp = $best.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
+          $isTextInput = ($btp -in @('Edit','Document'))
+          if ($isTextInput) {
+            $r = $best.Current.BoundingRectangle
+            if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
+              $cx = [int]($r.X + $r.Width / 2)
+              $cy = [int]($r.Y + $r.Height / 2)
+              $resp.out = "CLICK|$cx|$cy|$n"
+              $done = $true
+            }
+          }
+          if (-not $done) {
+            try {
+              $inv = $best.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+              $inv.Invoke()
+              $resp.out = "INVOKED|$n"
+              $done = $true
+            } catch {}
+          }
           if (-not $done) {
             try {
               $sel = $best.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
@@ -2039,6 +2177,25 @@ pub fn close_browser_tab(title_contains: &str) -> Result<String, String> {
             let tab_name = parts.next().unwrap_or(needle).trim();
             return Ok(format!("Closed browser tab '{}'.", tab_name));
         }
+        if let Some(rest) = res.strip_prefix("CLICK_CLOSE|") {
+            let mut parts = rest.splitn(4, '|');
+            if let (Some(xs), Some(ys), Some(hs), Some(tab_name)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            {
+                if let (Ok(cx), Ok(cy), Ok(hwnd_val)) = (
+                    xs.trim().parse::<i32>(),
+                    ys.trim().parse::<i32>(),
+                    hs.trim().parse::<isize>(),
+                ) {
+                    if hwnd_val != 0 {
+                        let _ = bring_hwnd_to_foreground(hwnd_val as HWND);
+                        wait_ms(80);
+                    }
+                    let _ = mouse_click(cx, cy, "left", 0, 0)?;
+                    return Ok(format!("Closed browser tab '{}'.", tab_name.trim()));
+                }
+            }
+        }
         if let Some(rest) = res.strip_prefix("NEED_HOTKEY|") {
             let mut parts = rest.splitn(2, '|');
             let hwnd_val = parts.next().and_then(|s| s.trim().parse::<isize>().ok()).unwrap_or(0);
@@ -2540,11 +2697,12 @@ pub fn find_text_on_screen(query: &str, region: Option<&str>) -> Result<String, 
         .into_iter()
         .filter_map(|l| {
             let s = score_ocr_match(&l.text, q);
-            if s >= 55 { Some((s, l)) } else { None }
+            if s >= 70 { Some((s, l)) } else { None }
         })
         .collect();
     scored.sort_by(|(sa, la), (sb, lb)| {
         sb.cmp(sa)
+            .then_with(|| la.text.len().cmp(&lb.text.len()))
             .then_with(|| la.y1.cmp(&lb.y1))
             .then_with(|| la.x1.cmp(&lb.x1))
     });
@@ -2607,7 +2765,7 @@ pub fn click_text(
         .iter()
         .filter_map(|l| {
             let s = score_ocr_match(&l.text, q);
-            if s >= 55 {
+            if s >= 75 {
                 Some((s, l.clone()))
             } else {
                 None
@@ -2616,11 +2774,21 @@ pub fn click_text(
         .collect();
     matches.sort_by(|(sa, la), (sb, lb)| {
         sb.cmp(sa)
+            .then_with(|| la.text.len().cmp(&lb.text.len()))
             .then_with(|| la.y1.cmp(&lb.y1))
             .then_with(|| la.x1.cmp(&lb.x1))
     });
 
     if matches.is_empty() {
+        // Automatic UIA fallback for icon buttons & ARIA-labeled inputs (e.g. "Message Body", "Delete", "To")
+        if button.eq_ignore_ascii_case("left") && occurrence <= 1 {
+            if let Ok(uia_res) = ui_click(window_title, q) {
+                return Ok(format!(
+                    "OCR had no high-confidence text match for '{}'; clicked via Windows UI Automation -> {}",
+                    q, uia_res
+                ));
+            }
+        }
         let mut samples = in_region;
         samples.sort_by_key(|l| (l.y1, l.x1));
         let preview: Vec<String> = samples

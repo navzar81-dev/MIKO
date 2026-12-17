@@ -6239,4 +6239,46 @@ mod tests {
         assert!(voice::is_valid_standby_resume("go to sleep", false));
         assert!(voice::is_valid_standby_resume("what time is it", false));
     }
+
+    #[test]
+    fn test_ocr_rejects_false_positive_substrings_and_short_prefixes() {
+        // Every real false-positive mis-click captured in the 2026-12-17 audit log must score 0
+        assert_eq!(hands::score_ocr_match("D", "Delete"), 0);
+        assert_eq!(hands::score_ocr_match("D", "deadline"), 0);
+        assert_eq!(hands::score_ocr_match("C? Al Mode", "Compose"), 0);
+        assert_eq!(hands::score_ocr_match("2; mail.google.com/mail/u/0/#inbox", "Compose"), 0);
+        assert_eq!(hands::score_ocr_match("2; music.youtube.com/watch?v=5GroWAOn8h8", "Compose"), 0);
+        assert_eq!(hands::score_ocr_match("TTV 'B r u A •", "Body"), 0);
+        assert_eq!(hands::score_ocr_match("to me", "Message Body"), 0);
+        assert_eq!(hands::score_ocr_match("me 2", "Message Body"), 0);
+        assert_eq!(hands::score_ocr_match("We're Here to Help - Here's How", "Recipient"), 0);
+        assert_eq!(hands::score_ocr_match("Consent Request for CKYC Information - Dear Sir", "Sent"), 0);
+        assert_eq!(hands::score_ocr_match("noreply", "Reply"), 0);
+        assert_eq!(
+            hands::score_ocr_match(
+                "Consent Request for CKYC Information - Dear Sir, No sir, you do not need to do anything",
+                "To"
+            ),
+            0
+        );
+        assert_eq!(
+            hands::score_ocr_match(
+                "Md - c On Tue, Aug 18, 2026 at 10:04 AM Navzar <navzar81@gmail.com> wrote: # Feedb...",
+                "Gmail"
+            ),
+            0
+        );
+
+        // Real UI labels, OCR 1-char typos, and email subjects must score high
+        assert_eq!(hands::score_ocr_match("Compose", "Compose"), 100);
+        assert_eq!(hands::score_ocr_match("Sent", "Sent"), 100);
+        assert_eq!(hands::score_ocr_match("To", "To"), 100);
+        assert!(hands::score_ocr_match("Gmai", "Gmail") >= 80);
+        assert!(
+            hands::score_ocr_match(
+                "receipt of proposal test email - Dear Vendor, Thank you for sending over your proposal.",
+                "receipt of proposal test email"
+            ) >= 80
+        );
+    }
 }
