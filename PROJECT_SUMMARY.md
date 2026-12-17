@@ -3,17 +3,17 @@
 **Version:** `1.9.4` (Pure Rust + Tauri v2 Edition)  
 **Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
 **Website Companion Directory:** `C:\Users\User\Software Projects\miko-assistant\website`  
-**Status:** `v1.9.4` production-built (`3.85 MiB` / `4,036,651` bytes signed NSIS installer), tested (`91 passed; 0 failed`), tagged (`v1.9.4`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
+**Status:** `v1.9.4` production-built (`3.86 MiB` / `4,048,954` bytes signed NSIS installer), tested (`93 passed; 0 failed`), tagged (`v1.9.4`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
 
 ---
 
 ## 1. Project Overview & Live Links
 
-**MIKO** is an ultra-lightweight (`3.85 MiB` / `4,036,651` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
+**MIKO** is an ultra-lightweight (`3.86 MiB` / `4,048,954` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
 
 - **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.9.4`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
 - **Live Website & Auto-Updater (Cloudflare Pages):** https://miko-assistant.pages.dev (`https://miko-assistant.pages.dev/updates/latest.json`)
-  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `c06cb349-69cc-4938-bb61-b318ac0d5442`)
+  - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `9308b4e2-6ee9-4502-89f0-61e91ffbac0a`)
   - **Cloudflare Account ID:** `16ce5291fa2973025e9e59f160030258` (`navzar81@gmail.com`)
 - **License:** Apache License, Version 2.0 (`LICENSE`)
 - **Legal & EULA:** `TERMS.md`, `website/terms.html`, and bundled NSIS `EULA.txt` (`bundle.licenseFile: "../EULA.txt"`)
@@ -58,7 +58,7 @@
 - `index.html`, `styles.css`, `app.js`, `terms.html`
 - `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.9.4`)
 - `assets/` — Theme-synced `1080×1080` H.264 looping launch videos & posters (Dark & Light)
-- `downloads/MIKO_1.9.4_x64-setup.exe` (`3.85 MiB` / `4,036,651` bytes; prior `1.0.0`–`1.9.3` installers archived in `downloads/`)
+- `downloads/MIKO_1.9.4_x64-setup.exe` (`3.86 MiB` / `4,048,954` bytes; prior `1.0.0`–`1.9.3` installers archived in `downloads/`)
 
 ### C. Runtime User Data & Local Install (Outside Repo)
 - **User Data (`%USERPROFILE%\.miko-rust\`):** `config.json`, `miko_memory.db`, `custom_skills/`, `voice_debug.log`, `last_click_debug.jpg`
@@ -112,7 +112,7 @@
 
 Run from inside `C:\Users\User\Software Projects\miko-rust`:
 
-1. **Rust Unit Tests (`91 passed; 0 failed`):**
+1. **Rust Unit Tests (`93 passed; 0 failed`):**
    ```powershell
    cargo test --manifest-path src-tauri\Cargo.toml --offline --release
    ```

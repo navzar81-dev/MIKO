@@ -681,6 +681,168 @@ pub fn score_ocr_match(line_text: &str, query: &str) -> u32 {
     }
 }
 
+/// Scores how well a Windows UIA control name matches a query (`0..=100`, `>= 75` is a reliable match).
+/// Evaluates only the primary first line of multi-line accessible names so Chrome extension tooltips
+/// like `"Ultimate Web Scraper\nHas access to this site"` never false-match short queries like `"To"`.
+pub fn score_uia_control_match(control_name: &str, query: &str) -> u32 {
+    let primary_raw = control_name.lines().next().unwrap_or("").trim();
+    let norm_primary = primary_raw
+        .to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let norm_query = query
+        .trim()
+        .to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if norm_primary.is_empty() || norm_query.is_empty() {
+        return 0;
+    }
+    if norm_primary == norm_query {
+        return 100;
+    }
+
+    let tightness = norm_query.len() as f64 / norm_primary.len().max(1) as f64;
+
+    // Prefix at a word boundary (e.g. "to recipients", "to:", "subject box")
+    if norm_primary.starts_with(&norm_query) {
+        let next_ch = norm_primary[norm_query.len()..].chars().next();
+        let boundary_ok = match next_ch {
+            None => true,
+            Some(c) => !c.is_ascii_alphanumeric(),
+        };
+        if boundary_ok {
+            if tightness >= 0.25 {
+                return 92;
+            }
+            if norm_primary.len() <= 48 {
+                return 86;
+            }
+            return 0;
+        }
+    }
+
+    let primary_tokens: Vec<&str> = norm_primary
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let query_tokens: Vec<&str> = norm_query
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    if !query_tokens.is_empty() && has_ordered_whole_words(&primary_tokens, &query_tokens) {
+        // Reject tiny 1-word queries ("to", "in", "ok") buried inside long sentences or inbox rows
+        if query_tokens.len() == 1 && norm_query.len() <= 3 && norm_primary.len() > 24 {
+            return 0;
+        }
+        if tightness < 0.15 && norm_primary.len() > 40 {
+            return 0;
+        }
+        if tightness >= 0.45 {
+            return 88;
+        }
+        if tightness >= 0.25 {
+            return 80;
+        }
+        return 72;
+    }
+
+    // Substring fallback strictly for 4+ char queries with reasonable tightness
+    if norm_query.len() >= 4 && norm_primary.contains(&norm_query) && tightness >= 0.30 {
+        return 68;
+    }
+    0
+}
+
+/// Expands common email/form field names into ordered candidate UIA/OCR labels (exact query first).
+pub fn expand_field_aliases(field: &str) -> Vec<String> {
+    let trimmed = field.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let extras: &[&str] = match low.as_str() {
+        "to" | "to field" | "to recipients" | "recipient" | "recipients" => {
+            &["To recipients", "To", "Recipients", "Recipient"]
+        }
+        "cc" | "cc field" | "cc recipients" => &["Cc recipients", "Cc"],
+        "bcc" | "bcc field" | "bcc recipients" => &["Bcc recipients", "Bcc"],
+        "subject" | "subject line" | "subject field" => &["Subject", "Subject box"],
+        "message body" | "body" | "email body" | "message" => &["Message Body", "Body", "Compose"],
+        _ => &[],
+    };
+    let mut out = vec![trimmed.to_string()];
+    for &ex in extras {
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(ex)) {
+            out.push(ex.to_string());
+        }
+    }
+    out
+}
+
+/// Returns true if the query explicitly targets browser chrome / window frame UI rather than webpage content.
+pub fn is_browser_chrome_query(query: &str) -> bool {
+    let low = query.trim().to_ascii_lowercase();
+    const CHROME_HINTS: &[&str] = &[
+        "address",
+        "url",
+        "omnibox",
+        "back",
+        "forward",
+        "reload",
+        "refresh",
+        "extension",
+        "bookmark",
+        "tab",
+        "minimize",
+        "maximize",
+        "restore",
+        "close",
+        "downloads",
+        "profile",
+        "settings",
+        "menu",
+        "sidebar",
+        "side panel",
+    ];
+    CHROME_HINTS.iter().any(|h| low.contains(h))
+}
+
+/// Returns true if the requested field explicitly targets the browser address/URL bar.
+pub fn is_address_bar_query(field: &str) -> bool {
+    let low = field.trim().to_ascii_lowercase();
+    ["address", "url", "omnibox", "location bar"]
+        .iter()
+        .any(|h| low.contains(h))
+}
+
+/// Returns true if the field name refers to an email recipient input (`To`, `Cc`, `Bcc`, `Recipients`).
+pub fn is_recipient_field(field: &str) -> bool {
+    matches!(
+        field.trim().to_ascii_lowercase().as_str(),
+        "to" | "to field"
+            | "to recipients"
+            | "recipient"
+            | "recipients"
+            | "cc"
+            | "cc recipients"
+            | "bcc"
+            | "bcc recipients"
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct FocusedElementInfo {
+    pub control_type: String,
+    pub name: String,
+    pub is_editable: bool,
+    pub value: Option<String>,
+    pub rect: Option<(i32, i32, i32, i32)>,
+}
+
 /// Captures the primary monitor at full native physical resolution alongside its virtual-desktop origin `(mon_x, mon_y)`.
 pub fn capture_primary_rgb() -> Result<(image::RgbImage, i32, i32, u32, u32), String> {
     let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
@@ -723,6 +885,24 @@ pub fn frame_diff_percent(before: &[u8], after: &[u8]) -> f32 {
         .filter(|(&a, &b)| a.abs_diff(b) > 18)
         .count();
     (changed as f32 * 100.0) / (n as f32)
+}
+
+/// Captures a downsampled luma thumbnail of a screen-space `(x, y, w, h)` rectangle on the primary monitor.
+pub fn capture_rect_luma_thumb(rect: (i32, i32, i32, i32)) -> Option<Vec<u8>> {
+    let (rgb, mon_x, mon_y, iw, ih) = capture_primary_rgb().ok()?;
+    let (rx, ry, rw, rh) = rect;
+    let pad = 4i32;
+    let x0 = (rx - mon_x - pad).clamp(0, (iw as i32 - 1).max(0)) as u32;
+    let y0 = (ry - mon_y - pad).clamp(0, (ih as i32 - 1).max(0)) as u32;
+    let x1 = (rx - mon_x + rw.max(8) + pad).clamp((x0 as i32 + 1).min(iw as i32), iw as i32) as u32;
+    let y1 = (ry - mon_y + rh.max(8) + pad).clamp((y0 as i32 + 1).min(ih as i32), ih as i32) as u32;
+    let cw = x1.saturating_sub(x0);
+    let ch = y1.saturating_sub(y0);
+    if cw < 4 || ch < 4 {
+        return None;
+    }
+    let cropped = image::imageops::crop_imm(&rgb, x0, y0, cw, ch).to_image();
+    Some(downsampled_luma_thumb(&cropped))
 }
 
 fn draw_debug_crosshair(img: &mut image::RgbImage, cx: i32, cy: i32) {
@@ -1158,10 +1338,7 @@ pub fn press_hotkey(keys: &[String]) -> Result<String, String> {
 pub fn type_text(text: &str, press_enter: bool) -> Result<String, String> {
     let char_count = text.chars().count();
     if char_count > 80 {
-        let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {}", e))?;
-        cb.set_text(text.to_string())
-            .map_err(|e| format!("Clipboard set failed: {}", e))?;
-        press_hotkey(&["ctrl".to_string(), "v".to_string()])?;
+        return paste_text(text, press_enter);
     } else {
         let mut inputs = Vec::new();
         for unit in text.encode_utf16() {
@@ -1175,6 +1352,23 @@ pub fn type_text(text: &str, press_enter: bool) -> Result<String, String> {
         }
         send_inputs(&inputs)?;
     }
+    if press_enter {
+        std::thread::sleep(Duration::from_millis(30));
+        send_inputs(&[key_input(0x0D, 0, 0), key_input(0x0D, 0, KEYEVENTF_KEYUP)])?;
+    }
+    Ok(format!("Typed {} characters.", char_count))
+}
+
+/// Pastes text into the foreground window via the Windows clipboard with settle delays before/after Ctrl+V.
+pub fn paste_text(text: &str, press_enter: bool) -> Result<String, String> {
+    let char_count = text.chars().count();
+    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {}", e))?;
+    cb.set_text(text.to_string())
+        .map_err(|e| format!("Clipboard set failed: {}", e))?;
+    std::thread::sleep(Duration::from_millis(40));
+    press_hotkey(&["ctrl".to_string(), "v".to_string()])?;
+    std::thread::sleep(Duration::from_millis(60));
+    drop(cb);
     if press_enter {
         std::thread::sleep(Duration::from_millis(30));
         send_inputs(&[key_input(0x0D, 0, 0), key_input(0x0D, 0, KEYEVENTF_KEYUP)])?;
@@ -1310,6 +1504,125 @@ function Mkp-GetBrowserTabs($w) {
   }
   if ($topStrip.Count -gt 0) { return $topStrip }
   return $fallback
+}
+
+function Mkp-ScoreUiaMatch($name, $query) {
+  if (-not $name -or -not $query) { return 0 }
+  $firstLine = (("$name" -split "\r?\n")[0]).Trim()
+  $np = ([regex]::Replace($firstLine.ToLower(), '\s+', ' ')).Trim()
+  $nq = ([regex]::Replace("$query".Trim().ToLower(), '\s+', ' ')).Trim()
+  if (-not $np -or -not $nq) { return 0 }
+  if ($np -eq $nq) { return 100 }
+  $tight = $nq.Length / [double][Math]::Max(1, $np.Length)
+  if ($np.StartsWith($nq)) {
+    if ($np.Length -eq $nq.Length -or $np[$nq.Length] -notmatch '[a-z0-9]') {
+      if ($tight -ge 0.25) { return 92 }
+      if ($np.Length -le 48) { return 86 }
+      return 0
+    }
+  }
+  $pToks = @([regex]::Split($np, '[^a-z0-9]+') | Where-Object { $_ })
+  $qToks = @([regex]::Split($nq, '[^a-z0-9]+') | Where-Object { $_ })
+  if ($qToks.Count -gt 0 -and $pToks.Count -ge $qToks.Count) {
+    $matchedPhrase = $false
+    for ($i = 0; $i -le ($pToks.Count - $qToks.Count); $i++) {
+      $allEq = $true
+      for ($j = 0; $j -lt $qToks.Count; $j++) {
+        if ($pToks[$i + $j] -ne $qToks[$j]) { $allEq = $false; break }
+      }
+      if ($allEq) { $matchedPhrase = $true; break }
+    }
+    if ($matchedPhrase) {
+      if ($qToks.Count -eq 1 -and $nq.Length -le 3 -and $np.Length -gt 24) { return 0 }
+      if ($tight -lt 0.15 -and $np.Length -gt 40) { return 0 }
+      if ($tight -ge 0.45) { return 88 }
+      if ($tight -ge 0.25) { return 80 }
+      return 72
+    }
+  }
+  if ($nq.Length -ge 4 -and $np.Contains($nq) -and $tight -ge 0.30) { return 68 }
+  return 0
+}
+
+function Mkp-IsBrowserWin($w) {
+  try {
+    $wn = "$($w.Current.Name)".ToLower()
+    return ($wn -match 'edge|chrome|brave|firefox|opera|vivaldi')
+  } catch { return $false }
+}
+
+function Mkp-GetPrimaryDoc($w) {
+  try {
+    $docCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+    $docs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $docCond)
+    $best = $null; $bestArea = 0.0
+    foreach ($d in $docs) {
+      try {
+        if ($d.Current.IsOffscreen) { continue }
+        $dr = $d.Current.BoundingRectangle
+        if (-not [double]::IsInfinity($dr.X) -and $dr.Width -gt 100 -and $dr.Height -gt 100) {
+          $area = $dr.Width * $dr.Height
+          if ($area -gt $bestArea) { $bestArea = $area; $best = $d }
+        }
+      } catch {}
+    }
+    return $best
+  } catch { return $null }
+}
+
+function Mkp-ReadFocusedElement {
+  $res = @{ control_type = ''; name = ''; is_editable = $false; value = $null; has_rect = $false; x = 0; y = 0; w = 0; h = 0 }
+  try {
+    $foc = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($null -eq $foc) { return $res }
+    $tp = "$($foc.Current.ControlType.ProgrammaticName)" -replace 'ControlType\.', ''
+    $nm = (("$($foc.Current.Name)" -split "\r?\n")[0]).Trim()
+    $isFocusable = $false
+    try { $isFocusable = [bool]$foc.Current.IsKeyboardFocusable } catch {}
+    $isReadOnly = $false
+    $hasWritableVal = $false
+    $valStr = $null
+    $vp = $null
+    try {
+      if ($foc.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        $isReadOnly = [bool]$vp.Current.IsReadOnly
+        if (-not $isReadOnly) { $hasWritableVal = $true }
+        $vRaw = "$($vp.Current.Value)"
+        if ($vRaw.Length -gt 200) { $vRaw = $vRaw.Substring(0, 200) }
+        $valStr = $vRaw
+      }
+    } catch {}
+    $hasTextPat = $false
+    $tpPat = $null
+    try {
+      if ($foc.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tpPat)) {
+        $hasTextPat = $true
+        if ($null -eq $valStr) {
+          try {
+            $tRaw = "$($tpPat.DocumentRange.GetText(200))"
+            $valStr = $tRaw
+          } catch {}
+        }
+      }
+    } catch {}
+    $nonEditable = @('Button','TabItem','MenuItem','Window','Pane','ToolBar','ScrollBar','TitleBar','Header','Hyperlink','CheckBox','RadioButton','Slider','Image','ListItem','TreeItem')
+    $isEditable = ($tp -notin $nonEditable) -and (($tp -in @('Edit','ComboBox','Document') -and -not $isReadOnly) -or $hasWritableVal -or ($hasTextPat -and $isFocusable))
+    $res.control_type = $tp
+    $res.name = $nm
+    $res.is_editable = $isEditable
+    $res.value = $valStr
+    try {
+      $r = $foc.Current.BoundingRectangle
+      if (-not [double]::IsInfinity($r.X) -and -not [double]::IsNaN($r.X) -and $r.Width -ge 4 -and $r.Height -ge 4) {
+        $res.has_rect = $true
+        $res.x = [int]$r.X
+        $res.y = [int]$r.Y
+        $res.w = [int]$r.Width
+        $res.h = [int]$r.Height
+      }
+    } catch {}
+  } catch {}
+  return $res
 }
 
 while ($null -ne ($line = [Console]::In.ReadLine())) {
@@ -1558,7 +1871,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           }
           $typeOk = ($tp -in $allowedTypes) -or ($query -and ($tp -in @('Text','Group','Custom')))
           if ($name -and $typeOk) {
-            if ($query -and (-not $name.ToLower().Contains($query)) -and (-not $tp.ToLower().Contains($query))) { continue }
+            if ($query -and ($tp.ToLower() -ne $query) -and ((Mkp-ScoreUiaMatch $name $query) -lt 75)) { continue }
             $r = $c.Current.BoundingRectangle
             if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
               $cx = [int]($r.X + $r.Width / 2)
@@ -1576,19 +1889,27 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     } elseif ($op -eq 'ui_click') {
       $target = "$($req.target)".ToLower()
       $ctrl = "$($req.ctrl)".ToLower()
+      $allowChrome = [bool]$req.allow_chrome
       $el = Mkp-ResolveWin $target "$($req.fg_hwnd)" "$($req.skip_pid)"
       $resp.ok = $true
       if ($null -eq $el) {
         $resp.out = 'NO_WIN'
       } else {
+        $isBrowser = Mkp-IsBrowserWin $el
+        $winTop = 0.0
+        try {
+          $wr = $el.Current.BoundingRectangle
+          if (-not [double]::IsInfinity($wr.Top) -and -not [double]::IsNaN($wr.Top)) { $winTop = $wr.Top }
+        } catch {}
         $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
         $primaryTypes = @('Button','TabItem','MenuItem','Edit','Document','Hyperlink','ListItem','CheckBox','ComboBox','TreeItem','DataItem')
         $fallbackTypes = @('Text','Group','Custom')
-        $escaped = [regex]::Escape($ctrl)
         $best = $null
-        $bestScore = 99
+        $bestScore = -1
+        $bestLen = 999999
         $bestFb = $null
-        $bestFbScore = 99
+        $bestFbScore = -1
+        $bestFbLen = 999999
         foreach ($c in $all) {
           $n = $c.Current.Name
           if (-not $n) { continue }
@@ -1597,25 +1918,27 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           $isPrimary = ($tp -in $primaryTypes)
           $isFb = (-not $isPrimary) -and ($tp -in $fallbackTypes)
           if (-not $isPrimary -and -not $isFb) { continue }
-          $nLow = $n.ToLower().Trim()
-          $score = 99
-          if ($nLow -eq $ctrl) { $score = 0 }
-          elseif ($nLow -match "(^|\b)$escaped(\b|$)") { $score = 1 }
-          elseif ($nLow.Contains($ctrl)) { $score = 2 }
-          if ($score -ge 99) { continue }
+          $rawScore = Mkp-ScoreUiaMatch $n $ctrl
+          if ($rawScore -lt 75) { continue }
+          $firstLen = (("$n" -split "\r?\n")[0]).Trim().Length
+          $adjScore = $rawScore
+          $r = $c.Current.BoundingRectangle
+          $hasRect = (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2)
+          if ($isBrowser -and -not $allowChrome -and $hasRect) {
+            if (($r.Y + $r.Height / 2.0) -ge ($winTop + 125)) { $adjScore += 15 }
+          }
           if ($isPrimary) {
-            if ($score -lt $bestScore) {
+            if ($adjScore -gt $bestScore -or ($adjScore -eq $bestScore -and $firstLen -lt $bestLen)) {
               $best = $c
-              $bestScore = $score
-              if ($score -eq 0) { break }
+              $bestScore = $adjScore
+              $bestLen = $firstLen
+              if ($rawScore -eq 100 -and (-not $isBrowser -or $allowChrome -or $adjScore -ge 115)) { break }
             }
-          } else {
-            $r = $c.Current.BoundingRectangle
-            if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
-              if ($score -lt $bestFbScore) {
-                $bestFb = $c
-                $bestFbScore = $score
-              }
+          } elseif ($hasRect) {
+            if ($adjScore -gt $bestFbScore -or ($adjScore -eq $bestFbScore -and $firstLen -lt $bestFbLen)) {
+              $bestFb = $c
+              $bestFbScore = $adjScore
+              $bestFbLen = $firstLen
             }
           }
         }
@@ -1796,22 +2119,25 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       }
       $foundObj = @{ found = $false; x = 0; y = 0; w = 0; h = 0; name = '' }
       if ($null -ne $winEl -and $target) {
-        $best = $null; $bestScore = -1
+        $best = $null; $bestScore = -1; $bestLen = 999999
         $all = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
         $checked = 0
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
         foreach ($el in $all) {
-          if ($checked -ge 450) { break }
+          if ($checked -ge 3500 -or $sw.ElapsedMilliseconds -gt 1500) { break }
           $checked++
           try {
             if ($el.Current.IsOffscreen) { continue }
             $n = "$($el.Current.Name)".Trim()
             if (-not $n) { continue }
-            $nl = $n.ToLower()
-            $score = if ($nl -eq $target) { 100 } elseif ($nl.StartsWith($target)) { 80 } elseif ($nl.Contains($target)) { 60 } else { 0 }
-            if ($score -gt $bestScore) {
+            $score = Mkp-ScoreUiaMatch $n $target
+            if ($score -lt 75) { continue }
+            $firstLen = (("$n" -split "\r?\n")[0]).Trim().Length
+            if ($score -gt $bestScore -or ($score -eq $bestScore -and $firstLen -lt $bestLen)) {
               $r = $el.Current.BoundingRectangle
               if (-not [double]::IsInfinity($r.X) -and $r.Width -ge 4 -and $r.Height -ge 4) {
                 $bestScore = $score
+                $bestLen = $firstLen
                 $best = $el
                 if ($score -eq 100) { break }
               }
@@ -1844,18 +2170,20 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $invoked = ''
       if ($null -ne $winEl -and $target) {
         $all = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $best = $null; $bestScore = -1
+        $best = $null; $bestScore = -1; $bestLen = 999999
         $checked = 0
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
         foreach ($el in $all) {
-          if ($checked -ge 450) { break }
+          if ($checked -ge 3500 -or $sw.ElapsedMilliseconds -gt 1500) { break }
           $checked++
           try {
             $n = "$($el.Current.Name)".Trim()
             if (-not $n) { continue }
-            $nl = $n.ToLower()
-            $score = if ($nl -eq $target) { 100 } elseif ($nl.StartsWith($target)) { 80 } elseif ($nl.Contains($target)) { 60 } else { 0 }
-            if ($score -gt $bestScore) {
-              $bestScore = $score; $best = $el
+            $score = Mkp-ScoreUiaMatch $n $target
+            if ($score -lt 75) { continue }
+            $firstLen = (("$n" -split "\r?\n")[0]).Trim().Length
+            if ($score -gt $bestScore -or ($score -eq $bestScore -and $firstLen -lt $bestLen)) {
+              $bestScore = $score; $bestLen = $firstLen; $best = $el
               if ($score -eq 100) { break }
             }
           } catch {}
@@ -1877,6 +2205,93 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       }
       $resp.ok = $true
       $resp.out = if ($invoked) { $invoked } else { 'NOT_FOUND' }
+    } elseif ($op -eq 'focused_element') {
+      $resp.ok = $true
+      $resp.out = (Mkp-ReadFocusedElement | ConvertTo-Json -Compress)
+    } elseif ($op -eq 'focus_field') {
+      $target = "$($req.target)".ToLower()
+      $allowAddr = [bool]$req.allow_address_bar
+      $aliases = @()
+      foreach ($a in @($req.aliases)) {
+        $as = "$a".Trim()
+        if ($as) { $aliases += $as }
+      }
+      $el = Mkp-ResolveWin $target "$($req.fg_hwnd)" "$($req.skip_pid)"
+      $resp.ok = $true
+      if ($null -eq $el -or $aliases.Count -eq 0) {
+        $resp.out = if ($null -eq $el) { 'NO_WIN' } else { 'NOT_FOUND' }
+      } else {
+        $isBrowser = Mkp-IsBrowserWin $el
+        $winTop = 0.0
+        try {
+          $wr = $el.Current.BoundingRectangle
+          if (-not [double]::IsInfinity($wr.Top) -and -not [double]::IsNaN($wr.Top)) { $winTop = $wr.Top }
+        } catch {}
+        $searchRoot = $el
+        if ($isBrowser -and -not $allowAddr) {
+          $docEl = Mkp-GetPrimaryDoc $el
+          if ($null -ne $docEl) { $searchRoot = $docEl }
+        }
+        $all = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $editTypes = @('Edit','ComboBox','Document')
+        $openerTypes = @('Text','Group','Custom','Button')
+        $bestEdit = $null; $bestEditScore = -1; $bestEditLen = 999999
+        $bestOpen = $null; $bestOpenScore = -1; $bestOpenLen = 999999
+        foreach ($c in $all) {
+          try { if ($c.Current.IsOffscreen) { continue } } catch {}
+          $n = "$($c.Current.Name)".Trim()
+          if (-not $n) { continue }
+          $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
+          $isEdit = ($tp -in $editTypes)
+          $isOpener = (-not $isEdit) -and ($tp -in $openerTypes)
+          if (-not $isEdit -and -not $isOpener) { continue }
+          $r = $c.Current.BoundingRectangle
+          if ([double]::IsInfinity($r.X) -or [double]::IsNaN($r.X) -or $r.Width -le 4 -or $r.Height -le 4) { continue }
+          $cy = [int]($r.Y + $r.Height / 2)
+          $firstLine = (("$n" -split "\r?\n")[0]).Trim()
+          $firstLow = $firstLine.ToLower()
+          if ($isBrowser -and -not $allowAddr) {
+            if ($cy -lt ($winTop + 120)) { continue }
+            if ($firstLow -match 'address and search bar|address bar|omnibox') { continue }
+          }
+          if ($isEdit) {
+            $vp = $null
+            try {
+              if ($c.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+                if ($vp.Current.IsReadOnly) { continue }
+              }
+            } catch {}
+          }
+          $maxAliasScore = 0
+          for ($ai = 0; $ai -lt $aliases.Count; $ai++) {
+            $sc = Mkp-ScoreUiaMatch $n $aliases[$ai]
+            if ($sc -gt $maxAliasScore) { $maxAliasScore = $sc }
+          }
+          if ($isEdit -and $maxAliasScore -ge 75) {
+            if ($maxAliasScore -gt $bestEditScore -or ($maxAliasScore -eq $bestEditScore -and $firstLine.Length -lt $bestEditLen)) {
+              $bestEdit = $c; $bestEditScore = $maxAliasScore; $bestEditLen = $firstLine.Length
+            }
+          } elseif ($isOpener -and $maxAliasScore -ge 88 -and $cy -ge ($winTop + 125)) {
+            if ($maxAliasScore -gt $bestOpenScore -or ($maxAliasScore -eq $bestOpenScore -and $firstLine.Length -lt $bestOpenLen)) {
+              $bestOpen = $c; $bestOpenScore = $maxAliasScore; $bestOpenLen = $firstLine.Length
+            }
+          }
+        }
+        $winner = if ($null -ne $bestEdit) { $bestEdit } else { $bestOpen }
+        if ($null -ne $winner) {
+          $wtp = $winner.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
+          $wn = (("$($winner.Current.Name)" -split "\r?\n")[0]).Trim()
+          if ($wtp -in $editTypes) {
+            try { $winner.SetFocus() } catch {}
+          }
+          $r = $winner.Current.BoundingRectangle
+          $cx = [int]($r.X + $r.Width / 2)
+          $cy = [int]($r.Y + $r.Height / 2)
+          $resp.out = "CLICK|$cx|$cy|$wtp|$wn"
+        } else {
+          $resp.out = 'NOT_FOUND'
+        }
+      }
     } elseif ($op -eq 'warmup') {
       $null = Mkp-GetOcrEngine
       $resp.ok = $true
@@ -2492,11 +2907,13 @@ foreach ($c in $all) {
   $isPrimary = ($tp -in $primaryTypes)
   $isFb = (-not $isPrimary) -and ($tp -in $fallbackTypes)
   if (-not $isPrimary -and -not $isFb) { continue }
-  $nLow = $n.ToLower().Trim()
+  $firstLine = (("$n" -split "\r?\n")[0]).Trim()
+  $nLow = ([regex]::Replace($firstLine.ToLower(), '\s+', ' ')).Trim()
   $score = 99
   if ($nLow -eq $ctrl) { $score = 0 }
-  elseif ($nLow -match "(^|\b)$escaped(\b|$)") { $score = 1 }
-  elseif ($nLow.Contains($ctrl)) { $score = 2 }
+  elseif ($nLow.StartsWith($ctrl) -and ($nLow.Length -eq $ctrl.Length -or $nLow[$ctrl.Length] -notmatch '[a-z0-9]') -and $nLow.Length -le 48) { $score = 1 }
+  elseif ($nLow -match "(^|\b)$escaped(\b|$)" -and -not ($ctrl.Length -le 3 -and $nLow.Length -gt 24) -and ($ctrl.Length / [double][Math]::Max(1, $nLow.Length)) -ge 0.25) { $score = 2 }
+  elseif ($ctrl.Length -ge 4 -and $nLow.Contains($ctrl) -and ($ctrl.Length / [double][Math]::Max(1, $nLow.Length)) -ge 0.30) { $score = 3 }
   if ($score -ge 99) { continue }
   if ($isPrimary) {
     if ($score -lt $bestScore) {
@@ -2539,10 +2956,12 @@ if ($null -ne $best) {
 }
 Write-Output 'NOT_FOUND'
 "#;
+    let allow_chrome = is_browser_chrome_query(ctrl);
     let res = match run_warm_uia(json!({
         "op": "ui_click",
         "target": target,
         "ctrl": ctrl,
+        "allow_chrome": allow_chrome,
         "fg_hwnd": fg_hwnd,
         "skip_pid": skip_pid
     })) {
@@ -2573,6 +2992,95 @@ Write-Output 'NOT_FOUND'
         return Err("Target window was not found.".to_string());
     }
     Err(format!("Control matching '{}' was not found.", control_name))
+}
+
+/// Queries Windows UI Automation for the currently keyboard-focused element (control type, name, editability, value, bounds).
+pub fn get_focused_element() -> Option<FocusedElementInfo> {
+    let raw = run_warm_uia(json!({ "op": "focused_element" })).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let control_type = v["control_type"].as_str().unwrap_or("").to_string();
+    let name = v["name"].as_str().unwrap_or("").to_string();
+    let is_editable = v["is_editable"].as_bool().unwrap_or(false);
+    let value = v["value"].as_str().map(|s| s.to_string());
+    let rect = if v["has_rect"].as_bool().unwrap_or(false) {
+        Some((
+            v["x"].as_i64().unwrap_or(0) as i32,
+            v["y"].as_i64().unwrap_or(0) as i32,
+            v["w"].as_i64().unwrap_or(0) as i32,
+            v["h"].as_i64().unwrap_or(0) as i32,
+        ))
+    } else {
+        None
+    };
+    Some(FocusedElementInfo {
+        control_type,
+        name,
+        is_editable,
+        value,
+        rect,
+    })
+}
+
+/// Focuses an editable input field via UIA (`focus_field` with field-alias expansion & webpage DOM priority)
+/// and verifies that keyboard focus actually landed on an editable control.
+pub fn focus_input_field(
+    window_title: Option<&str>,
+    field: &str,
+) -> Result<(String, FocusedElementInfo), String> {
+    let f = field.trim();
+    if f.is_empty() {
+        return Err("Provide a non-empty field name.".to_string());
+    }
+    if let Some(wt) = window_title.filter(|s| !s.trim().is_empty()) {
+        let _ = focus_window(wt);
+        wait_ms(120);
+    }
+    let allow_addr = is_address_bar_query(f);
+    let aliases = expand_field_aliases(f);
+    let fg_hwnd = non_miko_foreground_hwnd().to_string();
+    let skip_pid = std::process::id().to_string();
+    let res = run_warm_uia(json!({
+        "op": "focus_field",
+        "target": window_title.unwrap_or("").trim(),
+        "aliases": aliases,
+        "allow_address_bar": allow_addr,
+        "fg_hwnd": fg_hwnd,
+        "skip_pid": skip_pid
+    }))?;
+    if res == "NO_WIN" {
+        return Err("Target window was not found.".to_string());
+    }
+    let Some(rest) = res.strip_prefix("CLICK|") else {
+        return Err(format!("No editable UIA field matching '{}' was found.", f));
+    };
+    let parts: Vec<&str> = rest.splitn(4, '|').collect();
+    if parts.len() < 4 {
+        return Err(format!("Unexpected UIA focus_field response for '{}'.", f));
+    }
+    let cx = parts[0].parse::<i32>().unwrap_or(0);
+    let cy = parts[1].parse::<i32>().unwrap_or(0);
+    let btp = parts[2];
+    let name = parts[3];
+    let _ = mouse_click_with_context(cx, cy, "left", 0, 0, None, Some(name))?;
+    wait_ms(160);
+    let focused = get_focused_element()
+        .ok_or_else(|| format!("Clicked [{}] '{}' but could not read focused element.", btp, name))?;
+    let name_low = focused.name.to_ascii_lowercase();
+    let accidental_addr = !allow_addr
+        && (name_low.contains("address and search bar") || name_low.contains("omnibox"));
+    if !focused.is_editable || accidental_addr {
+        return Err(format!(
+            "Clicked [{}] '{}' but focus landed on non-editable [{}] '{}'.",
+            btp, name, focused.control_type, focused.name
+        ));
+    }
+    Ok((
+        format!(
+            "UIA: clicked [{}] '{}' -> focused [{}] '{}'",
+            btp, name, focused.control_type, focused.name
+        ),
+        focused,
+    ))
 }
 
 /// Runs Windows WinRT OCR on a captured RGB image and returns screen-space `OcrLine` entries.
@@ -3301,6 +3809,44 @@ pub fn find_text_rect_norm1000(text: &str, region: Option<&str>) -> Option<[f32;
         (best.y2 - best.y1).max(8),
         mon,
     ))
+}
+
+/// Finds visible text on screen via WinRT OCR with an optional `min_y_px` filter (e.g. to skip browser top chrome),
+/// returning `(cx, cy, norm1000_rect, matched_text)`.
+pub fn find_text_rect_norm1000_filtered(
+    query: &str,
+    min_y_px: Option<i32>,
+) -> Option<(i32, i32, [f32; 4], String)> {
+    let q = query.trim();
+    if q.is_empty() {
+        return None;
+    }
+    let (rgb, mon_x, mon_y, w, h) = capture_primary_rgb().ok()?;
+    let all_lines = ocr_screen_lines_from_image(&rgb, mon_x, mon_y).ok()?;
+    let mut matches: Vec<(u32, OcrLine)> = all_lines
+        .into_iter()
+        .filter(|l| min_y_px.map(|my| l.cy >= mon_y + my).unwrap_or(true))
+        .filter_map(|l| {
+            let s = score_ocr_match(&l.text, q);
+            if s >= 75 { Some((s, l)) } else { None }
+        })
+        .collect();
+    matches.sort_by(|(sa, la), (sb, lb)| {
+        sb.cmp(sa)
+            .then_with(|| la.text.len().cmp(&lb.text.len()))
+            .then_with(|| la.y1.cmp(&lb.y1))
+            .then_with(|| la.x1.cmp(&lb.x1))
+    });
+    let (_, best) = matches.first()?;
+    let mon = (mon_x, mon_y, w as i32, h as i32);
+    let norm = px_rect_to_norm1000(
+        best.x1,
+        best.y1,
+        (best.x2 - best.x1).max(8),
+        (best.y2 - best.y1).max(8),
+        mon,
+    );
+    Some((best.cx, best.cy, norm, best.text.clone()))
 }
 
 /// Finds a UIA element by name and returns its normalized `0..=1000` `[x, y, w, h]` rectangle on the primary monitor.

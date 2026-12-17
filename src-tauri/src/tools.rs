@@ -2091,62 +2091,212 @@ async fn execute_tool_inner(
                 return "Error: Provide a non-empty `field` name to type into.".to_string();
             }
 
-            // Tier 1 (UIA) -> Tier 2 (OCR) field focus
+            let allow_addr = hands::is_address_bar_query(&field);
+            let aliases = hands::expand_field_aliases(&field);
+            let is_valid_focus = move |fe: &hands::FocusedElementInfo| -> bool {
+                if !fe.is_editable {
+                    return false;
+                }
+                if allow_addr {
+                    return true;
+                }
+                let nl = fe.name.to_ascii_lowercase();
+                !nl.contains("address and search bar") && !nl.contains("omnibox")
+            };
+
+            // Tier 1 (UIA editable focus_field) -> Tier 2 (OCR across field aliases, skipping browser top chrome)
             let field_c = field.clone();
             let wt_c = wt.clone();
-            let focused_via: Result<String, String> = tokio::task::spawn_blocking(move || {
-                if let Some(ref w) = wt_c.as_deref().filter(|s| !s.trim().is_empty()) {
-                    let _ = hands::focus_window(w);
-                    hands::wait_ms(120);
-                }
-                if let Ok(uia_res) = hands::ui_click(wt_c.as_deref(), &field_c) {
-                    return Ok(format!("UIA: {}", uia_res));
-                }
-                if let Ok(ocr_res) = hands::click_text(&field_c, "left", 1, None, wt_c.as_deref()) {
-                    return Ok(format!("OCR: {}", ocr_res));
-                }
-                Err(format!("Could not focus field '{}' via UIA or OCR.", field_c))
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-
-            // Tier 3 (2-stage zoom vision) fallback if UIA & OCR missed the field
-            let focus_method = match focused_via {
-                Ok(m) => m,
-                Err(err) => {
-                    let vis_target = format!("{} input field", field);
-                    match locate_on_screen_rect_norm1000(&llm_cfg, &vis_target, &privacy, &memory).await {
-                        Ok((cx, cy, _norm, label, stage_note)) => {
-                            match tokio::task::spawn_blocking(move || {
-                                hands::mouse_click(cx, cy, "left", 0, 0)
-                            })
-                            .await
-                            .unwrap_or_else(|e| Err(e.to_string()))
-                            {
-                                Ok(click_res) => format!("{} ('{}'): {}", stage_note, label, click_res),
-                                Err(ce) => return format_tool_err(ce),
+            let aliases_c = aliases.clone();
+            let focused_t1_t2: Option<(String, hands::FocusedElementInfo)> =
+                tokio::task::spawn_blocking(move || {
+                    if let Ok((method, fe)) = hands::focus_input_field(wt_c.as_deref(), &field_c) {
+                        if is_valid_focus(&fe) {
+                            return Some((method, fe));
+                        }
+                    }
+                    let min_y = if allow_addr { None } else { Some(125) };
+                    for alias in &aliases_c {
+                        if let Some((cx, cy, _norm, matched_label)) =
+                            hands::find_text_rect_norm1000_filtered(alias, min_y)
+                        {
+                            if hands::mouse_click(cx, cy, "left", 0, 0).is_ok() {
+                                hands::wait_ms(160);
+                                if let Some(fe) = hands::get_focused_element() {
+                                    if is_valid_focus(&fe) {
+                                        return Some((
+                                            format!(
+                                                "OCR '{}' -> [{}] '{}'",
+                                                matched_label, fe.control_type, fe.name
+                                            ),
+                                            fe,
+                                        ));
+                                    }
+                                }
                             }
                         }
-                        Err(_) => return format_tool_err(err),
+                    }
+                    None
+                })
+                .await
+                .ok()
+                .flatten();
+
+            // Tier 3 (Calibrated 2-stage 1:1 zoom vision) fallback if UIA & OCR both failed to focus an editable control
+            let focus_locked: Option<(String, hands::FocusedElementInfo)> = match focused_t1_t2 {
+                Some(ok) => Some(ok),
+                None => {
+                    let vis_target = if aliases.len() > 1 {
+                        format!("{} (or {}) text input field", field, aliases[1])
+                    } else {
+                        format!("{} text input field", field)
+                    };
+                    if let Ok((cx, cy, _norm, label, stage_note)) =
+                        locate_on_screen_rect_norm1000(&llm_cfg, &vis_target, &privacy, &memory).await
+                    {
+                        if allow_addr || cy >= 125 {
+                            tokio::task::spawn_blocking(move || {
+                                if hands::mouse_click(cx, cy, "left", 0, 0).is_ok() {
+                                    hands::wait_ms(160);
+                                    if let Some(fe) = hands::get_focused_element() {
+                                        if is_valid_focus(&fe) {
+                                            return Some((
+                                                format!(
+                                                    "{} '{}' -> [{}] '{}'",
+                                                    stage_note, label, fe.control_type, fe.name
+                                                ),
+                                                fe,
+                                            ));
+                                        }
+                                    }
+                                }
+                                None
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
                     }
                 }
             };
 
-            let typed = tokio::task::spawn_blocking(move || {
-                hands::wait_ms(120);
+            // HARD FOCUS GATE: never send Ctrl+A/Backspace or type into a non-editable button/toolbar/thin air
+            let Some((focus_method, focused)) = focus_locked else {
+                let diag = tokio::task::spawn_blocking(hands::get_focused_element)
+                    .await
+                    .ok()
+                    .flatten();
+                let (ct, nm) = match diag {
+                    Some(fe) => (
+                        if fe.control_type.is_empty() { "Unknown".to_string() } else { fe.control_type },
+                        if fe.name.is_empty() { "<unnamed>".to_string() } else { fe.name },
+                    ),
+                    None => ("None".to_string(), "<none>".to_string()),
+                };
+                return format!(
+                    "Error: Could not focus an editable text field for '{}' (focus landed on [{}] '{}'). Did NOT type anything. Call ui_inspect(dom_only=true) to check the exact field label.",
+                    field, ct, nm
+                );
+            };
+
+            // Pre-type snapshot, clear, type, and post-type verification (with 1 clipboard-paste retry)
+            let field_verify = field.clone();
+            let txt_c = txt.clone();
+            let focused_c = focused.clone();
+            let verified_res = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let before_val = focused_c.value.clone();
+                let before_crop = focused_c.rect.and_then(hands::capture_rect_luma_thumb);
+
                 if clear_first {
                     let _ = hands::press_hotkey(&["ctrl".to_string(), "a".to_string()]);
                     hands::wait_ms(40);
                     let _ = hands::press_hotkey(&["backspace".to_string()]);
                     hands::wait_ms(40);
                 }
-                hands::type_text(&txt, enter)
+                hands::type_text(&txt_c, enter)?;
+                hands::wait_ms(180);
+
+                let first_token = txt_c
+                    .split_whitespace()
+                    .find(|t| t.len() >= 2)
+                    .unwrap_or(txt_c.trim())
+                    .to_ascii_lowercase();
+
+                let check_entered = || -> (bool, Option<f32>, Option<String>) {
+                    let after_fe = hands::get_focused_element();
+                    let after_val = after_fe.as_ref().and_then(|f| f.value.clone());
+                    let val_ok = match &after_val {
+                        Some(v) if !v.trim().is_empty() => {
+                            before_val.as_deref() != Some(v.as_str())
+                                || (!first_token.is_empty()
+                                    && v.to_ascii_lowercase().contains(&first_token))
+                        }
+                        _ => false,
+                    };
+                    let crop_diff = match (&before_crop, focused_c.rect.and_then(hands::capture_rect_luma_thumb)) {
+                        (Some(b), Some(a)) => Some(hands::frame_diff_percent(b, &a)),
+                        _ => None,
+                    };
+                    (val_ok, crop_diff, after_val)
+                };
+
+                let (mut val_ok, mut crop_diff, _after_val) = check_entered();
+                let mut retried = false;
+                if !val_ok && crop_diff.unwrap_or(0.0) < 0.4 && !txt_c.trim().is_empty() {
+                    retried = true;
+                    if let Some((rx, ry, rw, rh)) = focused_c.rect {
+                        let _ = hands::mouse_click(rx + rw / 2, ry + rh / 2, "left", 0, 0);
+                        hands::wait_ms(100);
+                    }
+                    let _ = hands::paste_text(&txt_c, enter);
+                    hands::wait_ms(180);
+                    let (v2, d2, _) = check_entered();
+                    val_ok = v2;
+                    crop_diff = d2;
+                }
+
+                if !val_ok && crop_diff.unwrap_or(0.0) < 0.4 && !txt_c.trim().is_empty() {
+                    return Err(format!(
+                        "Focused [{}] '{}' and attempted to type, but post-type verification detected no text entered (crop change {:.1}%). Do NOT tell the user it is done.",
+                        focused_c.control_type,
+                        focused_c.name,
+                        crop_diff.unwrap_or(0.0)
+                    ));
+                }
+
+                // Safely commit email recipient chips (Gmail/Outlook) with Tab without ever triggering Enter send
+                let mut chip_note = "";
+                if hands::is_recipient_field(&field_verify) && txt_c.contains('@') && !enter {
+                    hands::wait_ms(60);
+                    let _ = hands::press_hotkey(&["tab".to_string()]);
+                    chip_note = ", committed recipient chip via Tab";
+                }
+
+                let verify_note = match (val_ok, crop_diff) {
+                    (true, Some(d)) => format!("UIA value verified, crop {:.1}%{}{}", d, if retried { " on paste retry" } else { "" }, chip_note),
+                    (true, None) => format!("UIA value verified{}{}", if retried { " on paste retry" } else { "" }, chip_note),
+                    (false, Some(d)) => format!("visual crop changed {:.1}%{}{}", d, if retried { " on paste retry" } else { "" }, chip_note),
+                    (false, None) => format!("typed{}", chip_note),
+                };
+
+                Ok(format!(
+                    "Verified: Focused [{}] '{}' ({}) and typed {} characters ({}).",
+                    focused_c.control_type,
+                    focused_c.name,
+                    focus_method,
+                    txt_c.chars().count(),
+                    verify_note
+                ))
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
 
-            match typed {
-                Ok(t_res) => format!("Focused '{}' ({}) and {}", field, focus_method, t_res),
+            match verified_res {
+                Ok(msg) => msg,
                 Err(e) => format_tool_err(e),
             }
         }
