@@ -131,6 +131,9 @@ const FRIENDLY_ACTION_NAMES = {
   type_text: "Typing text",
   press_hotkey: "Pressing shortcut",
   word_write_draft: "Writing in Microsoft Word",
+  draw_on_screen: "Drawing on screen overlay",
+  track_faces_on_screen: "Tracking faces on screen",
+  clear_screen_overlay: "Clearing screen overlay",
 };
 
 function friendlyActionText(name) {

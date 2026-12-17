@@ -274,6 +274,70 @@ pub fn tool_schemas() -> Vec<Value> {
             "description": "Delete a scheduled job or reminder by ID or name.",
             "parameters": {"type": "object", "properties": {"id_or_name": {"type": "string"}}, "required": ["id_or_name"]}
         }),
+        json!({
+            "name": "draw_on_screen",
+            "description": "Draw click-through visual labels, floating badges, arrows, highlight boxes, circles, or text on top of ANY open window (camera, browser, apps, desktop). Coordinates x, y, w, h, x2, y2 are normalized 0..1000 relative to the primary screen.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "description": "List of visual annotations to draw on screen",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string", "description": "badge, text, box, circle, or arrow"},
+                                "x": {"type": "number", "description": "Normalized X coordinate 0..1000"},
+                                "y": {"type": "number", "description": "Normalized Y coordinate 0..1000"},
+                                "w": {"type": "number", "description": "Width or diameter (0..1000) for box/circle"},
+                                "h": {"type": "number", "description": "Height (0..1000) for box"},
+                                "x2": {"type": "number", "description": "End X (0..1000) for arrow"},
+                                "y2": {"type": "number", "description": "End Y (0..1000) for arrow"},
+                                "text": {"type": "string", "description": "Primary label text"},
+                                "subtitle": {"type": "string", "description": "Optional secondary subtitle"},
+                                "color": {"type": "string", "description": "Hex color e.g. #34d399, #fbbf24, #fb7185, #38bdf8"},
+                                "duration_secs": {"type": "number", "description": "Optional auto-clear timeout in seconds"}
+                            },
+                            "required": ["kind", "x", "y"]
+                        }
+                    },
+                    "clear_previous": {"type": "boolean", "description": "If true, clears existing static annotations before drawing new ones (default false)"}
+                },
+                "required": ["items"]
+            }
+        }),
+        json!({
+            "name": "track_faces_on_screen",
+            "description": "Start or update real-time local ONNX face tracking over ANY open window (e.g. Windows Camera, Zoom, Teams, YouTube, photos) and float crisp name tags directly above each person's head as they move. Pass `names` in left-to-right order (e.g. [\"Ali\", \"Sara\"]) or `rename` (e.g. {\"left\": \"Navzar\"}).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Names to float above detected people's heads in left-to-right order"
+                    },
+                    "subtitles": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional subtitles/roles matching names left-to-right"
+                    },
+                    "rename": {
+                        "type": "object",
+                        "description": "Optional targeted rename map, e.g. {\"left\": \"Ali\", \"right\": \"Sara\"} or {\"1\": \"Navzar\"}"
+                    },
+                    "show_boxes": {
+                        "type": "boolean",
+                        "description": "If true, also draw subtle frames around detected faces (default false)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "clear_screen_overlay",
+            "description": "Clear all floating screen annotations, labels, and stop live face tracking overlay.",
+            "parameters": {"type": "object", "properties": {}}
+        }),
     ]
 }
 
@@ -707,6 +771,24 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
             risk: "safe".to_string(),
             message: "MIKO wants to list your proactive background schedules.".to_string(),
             details: "Read-only schedule list".to_string(),
+        },
+        "draw_on_screen" => ToolActionPromptInfo {
+            title: "Draw Labels on Screen".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to draw click-through labels or highlights on top of your screen.".to_string(),
+            details: format!("Items: {}", args["items"].as_array().map(|a| a.len()).unwrap_or(0)),
+        },
+        "track_faces_on_screen" => ToolActionPromptInfo {
+            title: "Float Names Above People on Screen".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to run local face tracking and float name tags above people's heads on screen.".to_string(),
+            details: format!("Names: {}", clip_detail(&args["names"].to_string(), 160)),
+        },
+        "clear_screen_overlay" => ToolActionPromptInfo {
+            title: "Clear Screen Overlay".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to remove all floating labels and stop live face tracking.".to_string(),
+            details: "Hide transparent overlay".to_string(),
         },
         "create_schedule" => ToolActionPromptInfo {
             title: "Create Proactive Schedule".to_string(),
@@ -1185,6 +1267,7 @@ pub async fn execute_tool(
     active_ps_pid: Arc<AtomicU32>,
     ask_permission: Option<PermissionAskFn>,
     session: Option<Arc<Mutex<AppSessionContext>>>,
+    overlay: Option<crate::overlay::OverlayContext>,
 ) -> String {
     let args_summary = args.to_string();
 
@@ -1290,6 +1373,7 @@ pub async fn execute_tool(
         abort_actions,
         active_ps_pid,
         allow_launch,
+        overlay,
     )
     .await;
     record_session_context(&session, name, &args);
@@ -1308,6 +1392,7 @@ async fn execute_tool_inner(
     abort_actions: Arc<AtomicBool>,
     active_ps_pid: Arc<AtomicU32>,
     allow_launch: bool,
+    overlay: Option<crate::overlay::OverlayContext>,
 ) -> String {
     if name.starts_with("mcp_") {
         return mcp.call_tool(name, args).await;
@@ -1704,6 +1789,48 @@ async fn execute_tool_inner(
             memory
                 .find_and_delete_scheduled_job(key)
                 .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "draw_on_screen" => {
+            let Some(ov) = overlay else {
+                return "Error: Screen overlay is unavailable in this context.".to_string();
+            };
+            let items = args["items"].as_array().cloned().unwrap_or_default();
+            let clear_prev = args["clear_previous"].as_bool().unwrap_or(false);
+            ov.manager
+                .draw_items(&ov.app, items, clear_prev)
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "track_faces_on_screen" => {
+            let Some(ov) = overlay else {
+                return "Error: Screen overlay is unavailable in this context.".to_string();
+            };
+            let names = args["names"].as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+            });
+            let subtitles = args["subtitles"].as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+            });
+            let rename = args["rename"].as_object().map(|obj| {
+                obj.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect::<std::collections::HashMap<_, _>>()
+            });
+            let show_boxes = args["show_boxes"].as_bool();
+            ov.manager
+                .start_or_update_face_tracking(&ov.app, names, subtitles, rename, show_boxes)
+                .await
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "clear_screen_overlay" => {
+            let Some(ov) = overlay else {
+                return "Overlay cleared.".to_string();
+            };
+            ov.manager.clear_all(&ov.app);
+            "Cleared screen overlay and stopped face tracking.".to_string()
         }
         _ => format!("Unknown tool: {}", name),
     }

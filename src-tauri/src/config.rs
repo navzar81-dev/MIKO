@@ -135,6 +135,9 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "list_schedules",
         "list_displays",
         "wait_for_ui",
+        "draw_on_screen",
+        "track_faces_on_screen",
+        "clear_screen_overlay",
     ] {
         m.insert(t.to_string(), "allow".to_string());
     }

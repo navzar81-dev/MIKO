@@ -291,7 +291,8 @@ const SIMPLE_PERM_GROUPS = [
       "read_file", "list_dir", "see_screen", "find_text_on_screen", "locate_on_screen",
       "search_web", "fetch_webpage", "get_system_info", "clipboard_read",
       "list_windows", "list_displays", "list_browser_tabs", "ui_inspect",
-      "wait_for_ui", "wait_ms", "search_memory", "save_memory", "load_skill", "list_schedules"
+      "wait_for_ui", "wait_ms", "search_memory", "save_memory", "load_skill", "list_schedules",
+      "draw_on_screen", "track_faces_on_screen", "clear_screen_overlay"
     ],
   },
   {
@@ -410,7 +411,8 @@ async function loadPermissions() {
     "read_file", "list_dir", "get_system_info", "search_web", "fetch_webpage", "clipboard_read", "clipboard_write",
     "load_skill", "save_memory", "search_memory", "see_screen", "find_text_on_screen", "locate_on_screen", "play_music",
     "media_control", "list_windows", "list_displays", "focus_window", "wait_ms", "wait_for_ui", "list_browser_tabs",
-    "switch_browser_tab", "navigate_browser_tab", "ui_inspect", "list_schedules"
+    "switch_browser_tab", "navigate_browser_tab", "ui_inspect", "list_schedules",
+    "draw_on_screen", "track_faces_on_screen", "clear_screen_overlay"
   ]);
   const defaultPol = (name) => DEFAULT_ALLOW_TOOLS.has(name) ? "allow" : "ask";
   const normPol = (raw, name) => {

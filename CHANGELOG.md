@@ -5,6 +5,13 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-17
+
+### Added
+- **Live AR Screen Overlay (`overlay.rs`, `ui/overlay.html`, `ui/overlay.css`, `ui/overlay.js`, `tauri.conf.json`, `capabilities/default.json`)**: Adds a transparent, frameless, always-on-top, 100% click-through full-screen Tauri v2 `"overlay"` window (`setIgnoreCursorEvents(true)`) so MIKO can draw and write directly over ANY open window (Camera app, Zoom, Teams, browser, or desktop) without ever stealing focus or blocking mouse clicks. Includes `draw_on_screen` (floating badges, text callouts, highlight boxes, circles, and directional arrows with custom colors and auto-expiry) and `clear_screen_overlay` (also triggered instantly by pressing `Esc` when idle or via zero-LLM voice commands like `"clear screen"`, `"hide overlay"`, or `"stop face tracking"`).
+- **Real-Time Moving Head-Tagging via Local ONNX YuNet (`overlay.rs`, `tools.rs`, `lib.rs`)**: Adds `track_faces_on_screen` powered by OpenCV Zoo's ultra-lightweight Apache-2.0 **YuNet** face detection ONNX model (`face_detection_yunet_2023mar.onnx`, ~227 KB, auto-downloaded on first use into `%USERPROFILE%\.miko-rust\models\`), running 100% locally via Windows 11's built-in `onnxruntime.dll` (`ort`) with zero new Cargo crates. Continuously captures screen frames at ~12 FPS, tracks moving faces via IoU/centroid matching + EMA smoothing + 60 FPS frontend `requestAnimationFrame` interpolation, and floats crisp glowing name pills directly above each person's forehead (supporting left-to-right naming via `names=[...]` or targeted renames via `rename={"left": "..."}`).
+- **Seamless Permissions & UI Integration (`config.rs`, `ui/app.js`, `ui/dashboard.js`)**: All 3 overlay tools default to `allow` under the **Read & Look** category in Dashboard Permissions & Safety, with friendly action labels in the floating pill and drawer.
+
 ## [1.7.1] - 2026-12-16
 
 ### Added

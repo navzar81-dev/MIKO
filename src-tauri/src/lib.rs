@@ -6,6 +6,7 @@ mod learning;
 mod llm;
 mod mcp;
 mod memory;
+mod overlay;
 mod scheduler;
 mod skills;
 mod tools;
@@ -57,6 +58,7 @@ pub struct AppState {
     pub pill_anchor: Mutex<Option<(f64, f64)>>,
     pub drawer_open_up: AtomicBool,
     pub latest_workspace_artifact: Mutex<Option<Value>>,
+    pub overlay: Arc<overlay::OverlayManager>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -337,7 +339,7 @@ fn build_prompt_layers(
     );
 
     let static_sys = format!(
-        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Live Research & Post-Cutoff Rule (CRITICAL)\n- **Your training knowledge is older than Today's Date** (see `Current Local Date, Time & Environment` below). For any question about products, smartphones, hardware, software versions, pricing, news, laws, or events from 2025 onward — or whenever uncertain — ALWAYS call `search_web(query, deep=true)` first.\n- **NEVER claim a product, phone, or event \"hasn't launched yet\" or \"doesn't exist\" based on your training cutoff.**\n- Use the returned URLs and dates (call `fetch_webpage(url)` on authoritative links if you need full specs or pricing tables), synthesize facts clearly, and cite sources.\n- If `search_web` reports rate-limiting or unavailability, tell the user live search failed instead of guessing that the topic does not exist.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Opening Folders (Direct):** To open any folder (e.g. 'Software Projects', 'Downloads', 'Documents', 'Desktop'), ALWAYS call `open_app_or_url(target)` directly with the folder name or full path — it automatically locates your Windows user folders and opens them in File Explorer. NEVER single-click a folder in File Explorer (if you ever click a folder inside File Explorer, use `button=\"double\"`).\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Structured Presentation & Anti-Slop Rule\n- For research, comparisons, specs, plans, coding help, or multi-part answers: write clean GitHub-flavored Markdown starting with a crisp **1-2 sentence TL;DR** (no filler like \"Sure! Here is...\"), followed by clear `##` headings, **Markdown comparison tables** (`| Feature | ... |`) when comparing options, concise bullets, and clickable `[Source Title](https://...)` citations.\n- For quick questions or conversational chat, keep replies brief and direct.\n\n## Concise Action Replies (CRITICAL)\n- After completing a direct desktop, browser, or media action (clicking, switching tabs, scrolling, focusing a window, pausing/skipping media, volume, or hotkeys), reply in 1-3 words (e.g. \"Done.\", \"Switched.\", \"Paused.\"). Do NOT narrate coordinates, tool names, or repeat the user's command unless an error occurred or the user asked a question.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
+        "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Live Research & Post-Cutoff Rule (CRITICAL)\n- **Your training knowledge is older than Today's Date** (see `Current Local Date, Time & Environment` below). For any question about products, smartphones, hardware, software versions, pricing, news, laws, or events from 2025 onward — or whenever uncertain — ALWAYS call `search_web(query, deep=true)` first.\n- **NEVER claim a product, phone, or event \"hasn't launched yet\" or \"doesn't exist\" based on your training cutoff.**\n- Use the returned URLs and dates (call `fetch_webpage(url)` on authoritative links if you need full specs or pricing tables), synthesize facts clearly, and cite sources.\n- If `search_web` reports rate-limiting or unavailability, tell the user live search failed instead of guessing that the topic does not exist.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Opening Folders (Direct):** To open any folder (e.g. 'Software Projects', 'Downloads', 'Documents', 'Desktop'), ALWAYS call `open_app_or_url(target)` directly with the folder name or full path — it automatically locates your Windows user folders and opens them in File Explorer. NEVER single-click a folder in File Explorer (if you ever click a folder inside File Explorer, use `button=\"double\"`).\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **Word Continuation:** Use `word_write_draft` for Microsoft Word. If the user asks to add to, continue, or extend an already-open Word document, pass `append=true` so it writes at the end of the open document instead of creating a new window.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Click Labeled Text First (`click_text`):** To click any visible text item (sidebar conversations in Antigravity/VS Code/Teams/Slack, links, menus, web buttons), ALWAYS call `click_text(text, window_title, region)` first — it uses offline Windows OCR pixel coordinates and verifies the click. Use `find_text_on_screen(query, region)` if you need to disambiguate multiple matches.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** NEVER guess `mouse_click` pixel coordinates from `see_screen` prose descriptions. Call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test and `Screen changed: X%` verification returned by `click_text` / `mouse_click`. If it warns the screen barely changed or shows the wrong element under the cursor, admit the miss and re-locate instead of claiming success.\n- **Live Screen Overlay & AR Labeling (`track_faces_on_screen`, `draw_on_screen`, `clear_screen_overlay`):** You can write or draw directly over ANY open window (Camera app, Zoom, Teams, browser, desktop) via a transparent click-through overlay! When the user asks to **name or label people above their heads** (e.g. while Camera or a video call is open), call `track_faces_on_screen(names=[...])` (left-to-right order) or `rename={{\"left\": \"...\"}}` — local ONNX YuNet tracks their heads in real time! If they ask you to identify who is on screen AND label them, call `see_screen` once to identify them, then call `track_faces_on_screen(names=[...])`. To draw arrows, highlight boxes, circles, or floating text anywhere on screen, call `draw_on_screen(items=[...])`. To hide everything, call `clear_screen_overlay`.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Structured Presentation & Anti-Slop Rule\n- For research, comparisons, specs, plans, coding help, or multi-part answers: write clean GitHub-flavored Markdown starting with a crisp **1-2 sentence TL;DR** (no filler like \"Sure! Here is...\"), followed by clear `##` headings, **Markdown comparison tables** (`| Feature | ... |`) when comparing options, concise bullets, and clickable `[Source Title](https://...)` citations.\n- For quick questions or conversational chat, keep replies brief and direct.\n\n## Concise Action Replies (CRITICAL)\n- After completing a direct desktop, browser, or media action (clicking, switching tabs, scrolling, focusing a window, pausing/skipping media, volume, or hotkeys), reply in 1-3 words (e.g. \"Done.\", \"Switched.\", \"Paused.\"). Do NOT narrate coordinates, tool names, or repeat the user's command unless an error occurred or the user asked a question.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
@@ -766,6 +768,17 @@ pub fn match_fast_desktop_action(raw: &str) -> Option<FastActionPlan> {
         }
         "go forward" | "navigate forward" => {
             return Some(plan("press_hotkey", json!({"keys": ["alt", "right"]}), None));
+        }
+        // 7. Screen AR Overlay Clear
+        "clear screen"
+        | "clear overlay"
+        | "clear screen overlay"
+        | "hide overlay"
+        | "clear annotations"
+        | "remove names from screen"
+        | "stop face tracking"
+        | "stop tracking faces" => {
+            return Some(plan("clear_screen_overlay", json!({}), None));
         }
         "minimize" | "minimize window" | "minimize this window" => {
             return Some(plan("manage_window", json!({"action": "minimize"}), None));
@@ -1204,6 +1217,10 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
             &format!("{} {}", fast_plan.tool, fast_plan.args),
         );
 
+        let fp_overlay = overlay::OverlayContext {
+            manager: state.overlay.clone(),
+            app: app.clone(),
+        };
         let mut fp_res = tools::execute_tool(
             &fast_plan.tool,
             fast_plan.args.clone(),
@@ -1217,6 +1234,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
             state.active_ps_pid.clone(),
             Some(fp_ask_cb.clone()),
             Some(state.session.clone()),
+            Some(fp_overlay.clone()),
         )
         .await;
 
@@ -1253,6 +1271,7 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
                     state.active_ps_pid.clone(),
                     Some(fp_ask_cb),
                     Some(state.session.clone()),
+                    Some(fp_overlay),
                 )
                 .await;
                 if state.abort_actions.load(Ordering::SeqCst) {
@@ -1398,6 +1417,10 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
     let session_clone = state.session.clone();
     let llm_for_tool = cfg_llm.clone();
     let st_for_tool = state.clone();
+    let ov_for_tool = overlay::OverlayContext {
+        manager: state.overlay.clone(),
+        app: app.clone(),
+    };
 
     let ask_cb: tools::PermissionAskFn = Arc::new(move |tool_name, tool_args| {
         let a = app_for_perm.clone();
@@ -1418,8 +1441,9 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         };
         let ask = ask_cb.clone();
         let sess = session_clone.clone();
+        let ov = ov_for_tool.clone();
         Box::pin(async move {
-            tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, Some(ask), Some(sess)).await
+            tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, Some(ask), Some(sess), Some(ov)).await
         })
     });
 
@@ -1818,7 +1842,11 @@ fn send_prompt(
 
 #[tauri::command]
 fn stop_task(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    let was_running = state.task_running.load(Ordering::SeqCst);
     cancel_active_task(&app, &state);
+    if !was_running && state.overlay.is_active() {
+        state.overlay.clear_all(&app);
+    }
 }
 
 #[tauri::command]
@@ -2354,6 +2382,10 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 let sess_c = state.session.clone();
                 let llm_c = cfg_llm_init.clone();
                 let st_exec = state.clone();
+                let ov_c = overlay::OverlayContext {
+                    manager: state.overlay.clone(),
+                    app: app.clone(),
+                };
                 let exec_cb: llm::ToolExec = Arc::new(move |name, args| {
                     let m = mem_c.clone();
                     let s = skills_c.clone();
@@ -2367,8 +2399,9 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     };
                     let ask = ask_cb.clone();
                     let sess = sess_c.clone();
+                    let ov = ov_c.clone();
                     Box::pin(async move {
-                        tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, Some(ask), Some(sess)).await
+                        tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, Some(ask), Some(sess), Some(ov)).await
                     })
                 });
 
@@ -2889,6 +2922,16 @@ async fn send_report_to_word(title: String, content: String) -> Result<String, S
 }
 
 #[tauri::command]
+fn get_overlay_state(state: tauri::State<'_, Arc<AppState>>) -> Value {
+    state.overlay.snapshot_json()
+}
+
+#[tauri::command]
+fn clear_screen_overlay(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    state.overlay.clear_all(&app);
+}
+
+#[tauri::command]
 fn open_dashboard(app: AppHandle) {
     if let Some(w) = app.get_webview_window("dashboard") {
         let _ = w.show();
@@ -3319,7 +3362,7 @@ async fn execute_scheduled_job_internal(
         let sess = session_clone.clone();
         Box::pin(async move {
             // Unattended background runs never prompt interactively; 'ask' tools require interactive approval.
-            tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, None, Some(sess)).await
+            tools::execute_tool(&name, args, l, p, sc, m, s, mc, ab, psp, None, Some(sess), None).await
         })
     });
     let status_cb: llm::StatusCb<'_> = Box::new(|_, _| Box::pin(async {}));
@@ -3488,6 +3531,7 @@ pub fn run() {
         pill_anchor: Mutex::new(None),
         drawer_open_up: AtomicBool::new(false),
         latest_workspace_artifact: Mutex::new(None),
+        overlay: Arc::new(overlay::OverlayManager::new()),
     });
 
     tauri::Builder::default()
@@ -3893,6 +3937,8 @@ pub fn run() {
             open_external_url,
             export_workspace_report,
             send_report_to_word,
+            get_overlay_state,
+            clear_screen_overlay,
             get_pending_permission,
             respond_permission,
             set_theme,
@@ -5534,5 +5580,79 @@ mod tests {
         assert!(voice::match_wake_phrase("microwave cup", &phrases).0);
         assert!(voice::match_wake_phrase("make a wake", &phrases).0);
         assert!(voice::match_wake_phrase("wake up me", &phrases).0);
+    }
+
+    #[test]
+    fn test_yunet_decode_and_nms_math() {
+        // Synthetic 32x32 input with stride 16 -> 2x2 feature grid (4 cells)
+        let cls = vec![0.1, 0.9, 0.95, 0.05];
+        let obj = vec![0.1, 0.9, 0.92, 0.05];
+        let mut bbox = vec![0.0f32; 16];
+        // Cell 1 (r=0, c=1): center at (16, 0), w=16, h=16
+        bbox[4] = 0.0;
+        bbox[5] = 0.5;
+        bbox[6] = 0.0;
+        bbox[7] = 0.0;
+        // Cell 2 (r=1, c=0): overlapping slightly shifted detection
+        bbox[8] = 0.9;
+        bbox[9] = -0.4;
+        bbox[10] = 0.0;
+        bbox[11] = 0.0;
+
+        let mut dets = Vec::new();
+        overlay::decode_yunet_stride(&cls, &obj, &bbox, 16, 32, 32, 0.62, &mut dets);
+        assert_eq!(dets.len(), 2);
+        // Overlapping detections should collapse to 1 via NMS
+        let kept = overlay::nms_faces(dets, 0.35);
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].score > 0.9);
+    }
+
+    #[test]
+    fn test_face_tracker_preserves_names_across_movement() {
+        let mut tracker = overlay::FaceTrackerState::new();
+        tracker.set_names_left_to_right(
+            vec!["Ali".to_string(), "Sara".to_string()],
+            vec!["Host".to_string(), "Guest".to_string()],
+        );
+
+        let frame1 = vec![
+            overlay::RawFace { x: 180.0, y: 200.0, w: 120.0, h: 150.0, score: 0.95 },
+            overlay::RawFace { x: 640.0, y: 210.0, w: 120.0, h: 150.0, score: 0.93 },
+        ];
+        let out1 = tracker.update(&frame1);
+        assert_eq!(out1.len(), 2);
+        assert_eq!(out1[0].name, "Ali");
+        assert_eq!(out1[0].subtitle, "Host");
+        assert_eq!(out1[1].name, "Sara");
+
+        // Move both people slightly in frame 2 — names & track IDs stay locked
+        let frame2 = vec![
+            overlay::RawFace { x: 205.0, y: 195.0, w: 120.0, h: 150.0, score: 0.94 },
+            overlay::RawFace { x: 620.0, y: 215.0, w: 120.0, h: 150.0, score: 0.92 },
+        ];
+        let out2 = tracker.update(&frame2);
+        assert_eq!(out2.len(), 2);
+        assert_eq!(out2[0].track_id, out1[0].track_id);
+        assert_eq!(out2[0].name, "Ali");
+        assert_eq!(out2[1].track_id, out1[1].track_id);
+        assert_eq!(out2[1].name, "Sara");
+    }
+
+    #[test]
+    fn test_overlay_fast_path_and_tool_policies() {
+        let fp = match_fast_desktop_action("clear screen").expect("expected clear screen fast-path");
+        assert_eq!(fp.tool, "clear_screen_overlay");
+        let fp2 = match_fast_desktop_action("stop face tracking").expect("expected stop face tracking fast-path");
+        assert_eq!(fp2.tool, "clear_screen_overlay");
+
+        let perms = config::PermissionsConfig::default();
+        assert_eq!(tools::resolve_policy("draw_on_screen", &perms), "allow");
+        assert_eq!(tools::resolve_policy("track_faces_on_screen", &perms), "allow");
+        assert_eq!(tools::resolve_policy("clear_screen_overlay", &perms), "allow");
+
+        let desc = tools::describe_tool_action("track_faces_on_screen", &json!({"names": ["Navzar"]}));
+        assert_eq!(desc.risk, "safe");
+        assert!(desc.title.contains("People"));
     }
 }

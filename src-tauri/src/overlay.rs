@@ -1,0 +1,780 @@
+use crate::config::models_dir;
+use crate::vad_wake::ensure_ort_env;
+use image::imageops::FilterType;
+use ort::session::Session;
+use ort::value::Tensor;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager};
+
+const YUNET_URL_PRIMARY: &str =
+    "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx";
+const YUNET_URL_FALLBACK: &str =
+    "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx";
+const YUNET_FILENAME: &str = "face_detection_yunet_2023mar.onnx";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OverlayItem {
+    pub id: u64,
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub text: String,
+    pub subtitle: String,
+    pub color: String,
+    pub expires_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawFace {
+    /// Normalized 0..=1000 screen coordinates
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub score: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackedFaceOverlay {
+    pub track_id: u32,
+    pub name: String,
+    pub subtitle: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub score: f32,
+    pub show_box: bool,
+}
+
+#[derive(Debug, Clone)]
+struct TrackEntry {
+    track_id: u32,
+    name: String,
+    subtitle: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    score: f32,
+    missed_frames: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct FaceTrackerState {
+    next_id: u32,
+    tracks: Vec<TrackEntry>,
+    pending_names: Vec<String>,
+    pending_subtitles: Vec<String>,
+    pub show_boxes: bool,
+}
+
+impl FaceTrackerState {
+    pub fn new() -> Self {
+        Self {
+            next_id: 1,
+            tracks: Vec::new(),
+            pending_names: Vec::new(),
+            pending_subtitles: Vec::new(),
+            show_boxes: false,
+        }
+    }
+
+    pub fn set_names_left_to_right(&mut self, names: Vec<String>, subtitles: Vec<String>) {
+        self.pending_names = names;
+        self.pending_subtitles = subtitles;
+        self.apply_names_to_active_tracks();
+    }
+
+    pub fn rename_target(&mut self, selector: &str, name: String, subtitle: Option<String>) -> bool {
+        if self.tracks.is_empty() {
+            return false;
+        }
+        let mut order: Vec<usize> = (0..self.tracks.len()).collect();
+        order.sort_by(|&a, &b| {
+            let ca = self.tracks[a].x + self.tracks[a].w * 0.5;
+            let cb = self.tracks[b].x + self.tracks[b].w * 0.5;
+            ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let sel = selector.trim().to_ascii_lowercase();
+        let target_idx = if sel == "left" || sel == "first" || sel == "1" {
+            order.first().copied()
+        } else if sel == "right" || sel == "last" {
+            order.last().copied()
+        } else if sel == "center" || sel == "middle" {
+            order.get(order.len() / 2).copied()
+        } else if let Ok(num) = sel.parse::<usize>() {
+            if num >= 1 {
+                self.tracks
+                    .iter()
+                    .position(|t| t.track_id == num as u32)
+                    .or_else(|| order.get(num - 1).copied())
+            } else {
+                None
+            }
+        } else {
+            self.tracks
+                .iter()
+                .position(|t| t.name.to_ascii_lowercase().contains(&sel))
+        };
+
+        if let Some(idx) = target_idx {
+            self.tracks[idx].name = name;
+            if let Some(sub) = subtitle {
+                self.tracks[idx].subtitle = sub;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn apply_names_to_active_tracks(&mut self) {
+        if self.pending_names.is_empty() || self.tracks.is_empty() {
+            return;
+        }
+        let mut order: Vec<usize> = (0..self.tracks.len()).collect();
+        order.sort_by(|&a, &b| {
+            let ca = self.tracks[a].x + self.tracks[a].w * 0.5;
+            let cb = self.tracks[b].x + self.tracks[b].w * 0.5;
+            ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (slot, &track_idx) in order.iter().enumerate() {
+            if let Some(n) = self.pending_names.get(slot) {
+                if !n.trim().is_empty() {
+                    self.tracks[track_idx].name = n.trim().to_string();
+                }
+            }
+            if let Some(sub) = self.pending_subtitles.get(slot) {
+                self.tracks[track_idx].subtitle = sub.trim().to_string();
+            }
+        }
+    }
+
+    pub fn update(&mut self, detections: &[RawFace]) -> Vec<TrackedFaceOverlay> {
+        let mut matched_track = vec![false; self.tracks.len()];
+        let mut matched_det = vec![false; detections.len()];
+
+        // Greedy matching by combined IoU + center proximity
+        let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
+        for (ti, tr) in self.tracks.iter().enumerate() {
+            let tcx = tr.x + tr.w * 0.5;
+            let tcy = tr.y + tr.h * 0.5;
+            for (di, det) in detections.iter().enumerate() {
+                let dcx = det.x + det.w * 0.5;
+                let dcy = det.y + det.h * 0.5;
+                let dist = ((tcx - dcx).powi(2) + (tcy - dcy).powi(2)).sqrt();
+                let iou = box_iou(tr.x, tr.y, tr.w, tr.h, det.x, det.y, det.w, det.h);
+                if iou > 0.12 || dist < 150.0 {
+                    let affinity = iou * 2.0 + (1.0 - (dist / 220.0).min(1.0));
+                    pairs.push((affinity, ti, di));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let alpha = 0.55f32;
+        for (_, ti, di) in pairs {
+            if matched_track[ti] || matched_det[di] {
+                continue;
+            }
+            matched_track[ti] = true;
+            matched_det[di] = true;
+            let det = &detections[di];
+            let tr = &mut self.tracks[ti];
+            tr.x = tr.x * (1.0 - alpha) + det.x * alpha;
+            tr.y = tr.y * (1.0 - alpha) + det.y * alpha;
+            tr.w = tr.w * (1.0 - alpha) + det.w * alpha;
+            tr.h = tr.h * (1.0 - alpha) + det.h * alpha;
+            tr.score = det.score;
+            tr.missed_frames = 0;
+        }
+
+        for (ti, matched) in matched_track.iter().enumerate() {
+            if !matched {
+                self.tracks[ti].missed_frames += 1;
+            }
+        }
+        self.tracks.retain(|t| t.missed_frames <= 12);
+
+        let had_tracks = !self.tracks.is_empty();
+        let mut added_any = false;
+        for (di, det) in detections.iter().enumerate() {
+            if matched_det[di] {
+                continue;
+            }
+            let id = self.next_id.max(1);
+            self.next_id = id + 1;
+            self.tracks.push(TrackEntry {
+                track_id: id,
+                name: format!("Person {}", id),
+                subtitle: String::new(),
+                x: det.x,
+                y: det.y,
+                w: det.w,
+                h: det.h,
+                score: det.score,
+                missed_frames: 0,
+            });
+            added_any = true;
+        }
+
+        // Apply pending left-to-right names when initial faces appear
+        if added_any && !had_tracks && !self.pending_names.is_empty() {
+            self.apply_names_to_active_tracks();
+        } else if added_any && !self.pending_names.is_empty() {
+            // Fill any default "Person N" tracks if pending_names has unused labels
+            let used: Vec<String> = self.tracks.iter().map(|t| t.name.clone()).collect();
+            let mut order: Vec<usize> = (0..self.tracks.len()).collect();
+            order.sort_by(|&a, &b| {
+                (self.tracks[a].x + self.tracks[a].w * 0.5)
+                    .partial_cmp(&(self.tracks[b].x + self.tracks[b].w * 0.5))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            for (slot, &idx) in order.iter().enumerate() {
+                if self.tracks[idx].name.starts_with("Person ") {
+                    if let Some(n) = self.pending_names.get(slot) {
+                        if !n.trim().is_empty() && !used.iter().any(|u| u.eq_ignore_ascii_case(n.trim())) {
+                            self.tracks[idx].name = n.trim().to_string();
+                        }
+                    }
+                }
+            }
+        }
+
+        self.snapshot()
+    }
+
+    pub fn snapshot(&self) -> Vec<TrackedFaceOverlay> {
+        let mut out: Vec<TrackedFaceOverlay> = self
+            .tracks
+            .iter()
+            .filter(|t| t.missed_frames <= 4)
+            .map(|t| TrackedFaceOverlay {
+                track_id: t.track_id,
+                name: t.name.clone(),
+                subtitle: t.subtitle.clone(),
+                x: t.x,
+                y: t.y,
+                w: t.w,
+                h: t.h,
+                score: t.score,
+                show_box: self.show_boxes,
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            (a.x + a.w * 0.5)
+                .partial_cmp(&(b.x + b.w * 0.5))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        out
+    }
+
+    pub fn clear(&mut self) {
+        self.tracks.clear();
+        self.pending_names.clear();
+        self.pending_subtitles.clear();
+        self.next_id = 1;
+    }
+}
+
+pub fn box_iou(ax: f32, ay: f32, aw: f32, ah: f32, bx: f32, by: f32, bw: f32, bh: f32) -> f32 {
+    let x1 = ax.max(bx);
+    let y1 = ay.max(by);
+    let x2 = (ax + aw).min(bx + bw);
+    let y2 = (ay + ah).min(by + bh);
+    let inter = (x2 - x1).max(0.0) * (y2 - y1).max(0.0);
+    if inter <= 0.0 {
+        return 0.0;
+    }
+    let area_a = aw.max(0.0) * ah.max(0.0);
+    let area_b = bw.max(0.0) * bh.max(0.0);
+    let union = area_a + area_b - inter;
+    if union <= 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
+pub fn nms_faces(mut dets: Vec<RawFace>, iou_thresh: f32) -> Vec<RawFace> {
+    dets.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    let mut keep: Vec<RawFace> = Vec::new();
+    for d in dets {
+        let suppressed = keep
+            .iter()
+            .any(|k| box_iou(k.x, k.y, k.w, k.h, d.x, d.y, d.w, d.h) > iou_thresh);
+        if !suppressed {
+            keep.push(d);
+        }
+    }
+    keep
+}
+
+/// Decodes one YuNet feature-map stride using OpenCV's exact `face_detect.cpp` equations.
+pub fn decode_yunet_stride(
+    cls: &[f32],
+    obj: &[f32],
+    bbox: &[f32],
+    stride: usize,
+    inp_w: usize,
+    inp_h: usize,
+    score_thresh: f32,
+    out: &mut Vec<RawFace>,
+) {
+    let feat_w = inp_w / stride;
+    let feat_h = inp_h / stride;
+    let count = feat_w * feat_h;
+    if cls.len() < count || obj.len() < count || bbox.len() < count * 4 {
+        return;
+    }
+    let s = stride as f32;
+    let iw = inp_w as f32;
+    let ih = inp_h as f32;
+
+    for r in 0..feat_h {
+        for c in 0..feat_w {
+            let idx = r * feat_w + c;
+            let cls_s = cls[idx].clamp(0.0, 1.0);
+            let obj_s = obj[idx].clamp(0.0, 1.0);
+            let score = (cls_s * obj_s).sqrt();
+            if score < score_thresh {
+                continue;
+            }
+            let b = idx * 4;
+            let cx = (c as f32 + bbox[b]) * s;
+            let cy = (r as f32 + bbox[b + 1]) * s;
+            let bw = bbox[b + 2].exp() * s;
+            let bh = bbox[b + 3].exp() * s;
+            if !bw.is_finite() || !bh.is_finite() || bw < 8.0 || bh < 8.0 {
+                continue;
+            }
+            let x1 = (cx - bw * 0.5).clamp(0.0, iw);
+            let y1 = (cy - bh * 0.5).clamp(0.0, ih);
+            let w_clamped = bw.min(iw - x1).max(1.0);
+            let h_clamped = bh.min(ih - y1).max(1.0);
+            out.push(RawFace {
+                x: (x1 / iw) * 1000.0,
+                y: (y1 / ih) * 1000.0,
+                w: (w_clamped / iw) * 1000.0,
+                h: (h_clamped / ih) * 1000.0,
+                score,
+            });
+        }
+    }
+}
+
+pub fn yunet_model_path() -> PathBuf {
+    models_dir().join(YUNET_FILENAME)
+}
+
+pub async fn ensure_yunet_model() -> Result<PathBuf, String> {
+    let dest = yunet_model_path();
+    if let Ok(meta) = fs::metadata(&dest) {
+        if meta.len() >= 150_000 {
+            return Ok(dest);
+        }
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent("MIKO-AR-Overlay/1.8")
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
+
+    let mut last_err = String::new();
+    for url in [YUNET_URL_PRIMARY, YUNET_URL_FALLBACK] {
+        match client.get(url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) if bytes.len() >= 150_000 => {
+                    if let Some(parent) = dest.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    fs::write(&dest, &bytes)
+                        .map_err(|e| format!("Failed saving {}: {}", dest.display(), e))?;
+                    return Ok(dest);
+                }
+                Ok(bytes) => last_err = format!("Downloaded file too small ({} bytes)", bytes.len()),
+                Err(e) => last_err = format!("Read error: {}", e),
+            },
+            Ok(resp) => last_err = format!("HTTP {} from {}", resp.status(), url),
+            Err(e) => last_err = format!("Download error: {}", e),
+        }
+    }
+    Err(format!("Failed to download YuNet face detector (~230 KB): {}", last_err))
+}
+
+struct StrideIndices {
+    stride: usize,
+    cls: usize,
+    obj: usize,
+    bbox: usize,
+}
+
+pub struct YuNetDetector {
+    session: Session,
+    input_name: String,
+    strides: Vec<StrideIndices>,
+}
+
+impl YuNetDetector {
+    pub fn load() -> Result<Self, String> {
+        let env = ensure_ort_env()?;
+        let path = yunet_model_path();
+        if !path.exists() {
+            return Err("YuNet face detection model is not downloaded yet.".to_string());
+        }
+        let session = Session::builder(env)
+            .map_err(|e| format!("ORT Session::builder failed: {}", e))?
+            .with_intra_threads(2)
+            .map_err(|e| format!("ORT with_intra_threads failed: {}", e))?
+            .commit_from_file(&path)
+            .map_err(|e| format!("Failed to load YuNet ONNX: {}", e))?;
+
+        let input_name = session
+            .inputs()
+            .first()
+            .map(|i| i.name().to_string())
+            .unwrap_or_else(|| "input".to_string());
+
+        let mut name_map: HashMap<String, usize> = HashMap::new();
+        for (i, out) in session.outputs().iter().enumerate() {
+            name_map.insert(out.name().to_string(), i);
+        }
+
+        let mut strides = Vec::new();
+        for s in [8usize, 16, 32] {
+            if let (Some(&cls), Some(&obj), Some(&bbox)) = (
+                name_map.get(&format!("cls_{}", s)),
+                name_map.get(&format!("obj_{}", s)),
+                name_map.get(&format!("bbox_{}", s)),
+            ) {
+                strides.push(StrideIndices { stride: s, cls, obj, bbox });
+            }
+        }
+        if strides.is_empty() {
+            return Err("Unexpected YuNet ONNX output tensor layout.".to_string());
+        }
+
+        Ok(Self {
+            session,
+            input_name,
+            strides,
+        })
+    }
+
+    pub fn detect(&mut self, img: &image::RgbaImage, score_thresh: f32) -> Result<Vec<RawFace>, String> {
+        let orig_w = img.width().max(1);
+        let orig_h = img.height().max(1);
+        let inp_w: u32 = 640;
+        let scaled_h = ((orig_h as f32 * (inp_w as f32 / orig_w as f32)) / 32.0).round() as u32 * 32;
+        let inp_h = scaled_h.clamp(256, 640);
+
+        let resized = image::imageops::resize(img, inp_w, inp_h, FilterType::Triangle);
+        let plane = (inp_w * inp_h) as usize;
+        let mut data = vec![0.0f32; 3 * plane];
+        let raw = resized.as_raw();
+        for idx in 0..plane {
+            let p = idx * 4;
+            // YuNet expects BGR in [0..255] NCHW layout
+            data[idx] = raw[p + 2] as f32;
+            data[plane + idx] = raw[p + 1] as f32;
+            data[2 * plane + idx] = raw[p] as f32;
+        }
+
+        let inp_t = Tensor::from_array(([1usize, 3, inp_h as usize, inp_w as usize], data))
+            .map_err(|e| format!("YuNet tensor creation failed: {}", e))?;
+        let outputs = self
+            .session
+            .run(ort::inputs![self.input_name.as_str() => inp_t])
+            .map_err(|e| format!("YuNet inference failed: {}", e))?;
+
+        let mut dets = Vec::new();
+        for st in &self.strides {
+            let Ok((_, cls)) = outputs[st.cls].try_extract_tensor::<f32>() else { continue };
+            let Ok((_, obj)) = outputs[st.obj].try_extract_tensor::<f32>() else { continue };
+            let Ok((_, bbox)) = outputs[st.bbox].try_extract_tensor::<f32>() else { continue };
+            decode_yunet_stride(
+                cls,
+                obj,
+                bbox,
+                st.stride,
+                inp_w as usize,
+                inp_h as usize,
+                score_thresh,
+                &mut dets,
+            );
+        }
+
+        Ok(nms_faces(dets, 0.35))
+    }
+}
+
+#[derive(Clone)]
+pub struct OverlayContext {
+    pub manager: Arc<OverlayManager>,
+    pub app: AppHandle,
+}
+
+pub struct OverlayManager {
+    annotations: Mutex<Vec<OverlayItem>>,
+    next_ann_id: Mutex<u64>,
+    pub tracking_active: Arc<AtomicBool>,
+    tracker: Arc<Mutex<FaceTrackerState>>,
+}
+
+impl OverlayManager {
+    pub fn new() -> Self {
+        Self {
+            annotations: Mutex::new(Vec::new()),
+            next_ann_id: Mutex::new(1),
+            tracking_active: Arc::new(AtomicBool::new(false)),
+            tracker: Arc::new(Mutex::new(FaceTrackerState::new())),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        if self.tracking_active.load(Ordering::SeqCst) {
+            return true;
+        }
+        let now = now_ms();
+        let mut anns = self.annotations.lock().unwrap();
+        anns.retain(|a| a.expires_at_ms.map(|e| e > now).unwrap_or(true));
+        !anns.is_empty()
+    }
+
+    pub fn snapshot_json(&self) -> Value {
+        let now = now_ms();
+        let anns = {
+            let mut g = self.annotations.lock().unwrap();
+            g.retain(|a| a.expires_at_ms.map(|e| e > now).unwrap_or(true));
+            g.clone()
+        };
+        let faces = self.tracker.lock().unwrap().snapshot();
+        json!({
+            "annotations": anns,
+            "faces": faces,
+            "tracking": self.tracking_active.load(Ordering::SeqCst),
+        })
+    }
+
+    pub fn emit_state(&self, app: &AppHandle) {
+        let _ = app.emit_to("overlay", "overlay-update", self.snapshot_json());
+    }
+
+    pub fn draw_items(&self, app: &AppHandle, items: Vec<Value>, clear_previous: bool) -> Result<String, String> {
+        let now = now_ms();
+        let mut parsed = Vec::new();
+        let mut next_id = self.next_ann_id.lock().unwrap();
+        for raw in items {
+            let id = *next_id;
+            *next_id += 1;
+            let kind = raw["kind"].as_str().unwrap_or("badge").to_string();
+            let x = raw["x"].as_f64().unwrap_or(500.0) as f32;
+            let y = raw["y"].as_f64().unwrap_or(500.0) as f32;
+            let w = raw["w"].as_f64().unwrap_or(120.0) as f32;
+            let h = raw["h"].as_f64().unwrap_or(80.0) as f32;
+            let x2 = raw["x2"].as_f64().unwrap_or(x as f64) as f32;
+            let y2 = raw["y2"].as_f64().unwrap_or(y as f64) as f32;
+            let text = raw["text"].as_str().unwrap_or("").to_string();
+            let subtitle = raw["subtitle"].as_str().unwrap_or("").to_string();
+            let color = raw["color"].as_str().unwrap_or("#34d399").to_string();
+            let expires_at_ms = raw["duration_secs"]
+                .as_f64()
+                .filter(|&d| d > 0.0)
+                .map(|d| now + (d * 1000.0) as u64);
+            parsed.push(OverlayItem {
+                id,
+                kind,
+                x: x.clamp(0.0, 1000.0),
+                y: y.clamp(0.0, 1000.0),
+                w: w.clamp(1.0, 1000.0),
+                h: h.clamp(1.0, 1000.0),
+                x2: x2.clamp(0.0, 1000.0),
+                y2: y2.clamp(0.0, 1000.0),
+                text,
+                subtitle,
+                color,
+                expires_at_ms,
+            });
+        }
+        drop(next_id);
+
+        if parsed.is_empty() {
+            return Err("Provide at least one overlay item in `items`.".to_string());
+        }
+
+        let count = parsed.len();
+        {
+            let mut g = self.annotations.lock().unwrap();
+            if clear_previous {
+                g.clear();
+            }
+            g.extend(parsed);
+        }
+        show_overlay_window(app);
+        self.emit_state(app);
+        Ok(format!(
+            "Drew {} item{} on screen overlay (click-through).",
+            count,
+            if count == 1 { "" } else { "s" }
+        ))
+    }
+
+    pub async fn start_or_update_face_tracking(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        names: Option<Vec<String>>,
+        subtitles: Option<Vec<String>>,
+        rename: Option<HashMap<String, String>>,
+        show_boxes: Option<bool>,
+    ) -> Result<String, String> {
+        ensure_yunet_model().await?;
+
+        {
+            let mut tr = self.tracker.lock().unwrap();
+            if let Some(sb) = show_boxes {
+                tr.show_boxes = sb;
+            }
+            if let Some(ns) = names {
+                tr.set_names_left_to_right(ns, subtitles.unwrap_or_default());
+            }
+            if let Some(rmap) = rename {
+                for (sel, new_name) in rmap {
+                    tr.rename_target(&sel, new_name, None);
+                }
+            }
+        }
+
+        show_overlay_window(app);
+
+        // If already tracking, just emit updated names immediately
+        if self.tracking_active.load(Ordering::SeqCst) {
+            self.emit_state(app);
+            let faces = self.tracker.lock().unwrap().snapshot();
+            return Ok(format_face_summary(&faces));
+        }
+
+        // Run one immediate detection pass so we can report detected people right away
+        let initial_faces = tokio::task::spawn_blocking({
+            let tracker_c = self.tracker.clone();
+            move || -> Result<Vec<TrackedFaceOverlay>, String> {
+                let mut det = YuNetDetector::load()?;
+                let frame = capture_primary_screen()?;
+                let raw = det.detect(&frame, 0.62)?;
+                let faces = tracker_c.lock().unwrap().update(&raw);
+                Ok(faces)
+            }
+        })
+        .await
+        .map_err(|e| format!("Face detection task error: {}", e))??;
+
+        self.tracking_active.store(true, Ordering::SeqCst);
+        self.emit_state(app);
+
+        // Spawn continuous ~12 FPS local face-tracking thread
+        let mgr = self.clone();
+        let app_c = app.clone();
+        std::thread::spawn(move || {
+            let Ok(mut det) = YuNetDetector::load() else {
+                mgr.tracking_active.store(false, Ordering::SeqCst);
+                return;
+            };
+            while mgr.tracking_active.load(Ordering::SeqCst) {
+                let t0 = std::time::Instant::now();
+                if let Ok(frame) = capture_primary_screen() {
+                    if let Ok(raw) = det.detect(&frame, 0.62) {
+                        let _ = mgr.tracker.lock().unwrap().update(&raw);
+                        mgr.emit_state(&app_c);
+                    }
+                }
+                let elapsed = t0.elapsed();
+                if elapsed < Duration::from_millis(80) {
+                    std::thread::sleep(Duration::from_millis(80) - elapsed);
+                }
+            }
+        });
+
+        Ok(format_face_summary(&initial_faces))
+    }
+
+    pub fn clear_all(&self, app: &AppHandle) {
+        self.tracking_active.store(false, Ordering::SeqCst);
+        self.annotations.lock().unwrap().clear();
+        self.tracker.lock().unwrap().clear();
+        self.emit_state(app);
+        if let Some(win) = app.get_webview_window("overlay") {
+            let _ = win.hide();
+        }
+    }
+}
+
+fn format_face_summary(faces: &[TrackedFaceOverlay]) -> String {
+    if faces.is_empty() {
+        return "Live face tracking is active on screen, but no faces are currently visible. Floating name tags will appear automatically as soon as someone enters the frame.".to_string();
+    }
+    let list: Vec<String> = faces
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            format!(
+                "#{} \"{}\" (center x={:.0}, y={:.0})",
+                i + 1,
+                f.name,
+                f.x + f.w * 0.5,
+                f.y
+            )
+        })
+        .collect();
+    format!(
+        "Live face overlay active — tracking {} {} left-to-right: {}. Names will follow heads in real time.",
+        faces.len(),
+        if faces.len() == 1 { "person" } else { "people" },
+        list.join(", ")
+    )
+}
+
+fn capture_primary_screen() -> Result<image::RgbaImage, String> {
+    let monitors = xcap::Monitor::all().map_err(|e| format!("Screen capture error: {}", e))?;
+    let primary = monitors
+        .into_iter()
+        .find(|m| m.is_primary())
+        .or_else(|| xcap::Monitor::all().ok().and_then(|v| v.into_iter().next()))
+        .ok_or_else(|| "No monitor found.".to_string())?;
+    primary
+        .capture_image()
+        .map_err(|e| format!("Monitor capture failed: {}", e))
+}
+
+pub fn show_overlay_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("overlay") {
+        if let (Ok(Some(mon)), Ok(sf)) = (win.primary_monitor(), win.scale_factor()) {
+            let mx = mon.position().x as f64 / sf;
+            let my = mon.position().y as f64 / sf;
+            let mw = mon.size().width as f64 / sf;
+            let mh = mon.size().height as f64 / sf;
+            let _ = win.set_position(LogicalPosition::new(mx, my));
+            let _ = win.set_size(LogicalSize::new(mw, mh));
+        }
+        let _ = win.set_ignore_cursor_events(true);
+        let _ = win.set_always_on_top(true);
+        let _ = win.show();
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}

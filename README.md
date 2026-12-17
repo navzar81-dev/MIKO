@@ -2,12 +2,12 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.7.1%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Installer](https://img.shields.io/badge/Installer-v1.8.0%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
 **Website & Windows Installer:** https://miko-assistant.pages.dev
 
-**MIKO** is an ultra-lightweight (**3.75 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot (**12 customizable glossy capsule colorways** via **Dashboard → Appearance** and Quick Settings), orbiting state borders, **Always-On Auto-Listening** (continuous conversation mode with zero-cost local standby + automatic Gemini Live resume until you say `"stop listening"` / `"go to sleep"` / `"mic off"` or click the mic off), **Smart Folder Opening** (auto-locates Windows user folders + zero-LLM fast-path), **Ultra-Simple Permissions & Safety** (3 one-click trust presets, 5 plain-English categories with auto-save, and plain-English approval popups with a one-click **Always Allow** button), a **quadrant-aware drag-resizable Bento Companion Drawer**, a **Detachable MIKO Workspace Window (`1060×720`)** with a split-pane **Research & Report Canvas** (safe Markdown tables, code blocks with Copy, clickable source chips, Rendered/Raw toggle, Copy Formatted, Save `.md`, Open in Word, Pin on Top & Auto-Open Reports), **spoken executive summaries** for long reports, **Gemini Live Real-Time Native Audio Voice Mode**, **Native Windows Hands v2**, **local offline Silero VAD + openWakeWord ONNX with personal `"Hey MIKO"` voice enrollment**, **18-language dynamic neural voice pickers with speed/pitch controls**, **echo-aware voice barge-in**, **SQLite FTS5 memory**, **Token Usage & Cost Analytics**, a **Proactive Local Scheduler**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
+**MIKO** is an ultra-lightweight (**3.78 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot (**12 customizable glossy capsule colorways** via **Dashboard → Appearance** and Quick Settings), orbiting state borders, **Live AR Screen Overlay & Real-Time Moving Head-Tagging** (transparent 100% click-through full-screen overlay over Camera, Zoom, Teams, or any window powered by OpenCV Zoo's local ONNX **YuNet** face tracker + arrows, boxes, circles & floating labels), **Always-On Auto-Listening** (continuous conversation mode with zero-cost local standby + automatic Gemini Live resume until you say `"stop listening"` / `"go to sleep"` / `"mic off"` or click the mic off), **Smart Folder Opening** (auto-locates Windows user folders + zero-LLM fast-path), **Ultra-Simple Permissions & Safety** (3 one-click trust presets, 5 plain-English categories with auto-save, and plain-English approval popups with a one-click **Always Allow** button), a **quadrant-aware drag-resizable Bento Companion Drawer**, a **Detachable MIKO Workspace Window (`1060×720`)** with a split-pane **Research & Report Canvas** (safe Markdown tables, code blocks with Copy, clickable source chips, Rendered/Raw toggle, Copy Formatted, Save `.md`, Open in Word, Pin on Top & Auto-Open Reports), **spoken executive summaries** for long reports, **Gemini Live Real-Time Native Audio Voice Mode**, **Native Windows Hands v2**, **local offline Silero VAD + openWakeWord ONNX with personal `"Hey MIKO"` voice enrollment**, **18-language dynamic neural voice pickers with speed/pitch controls**, **echo-aware voice barge-in**, **SQLite FTS5 memory**, **Token Usage & Cost Analytics**, a **Proactive Local Scheduler**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
 
 <p align="center">
   <img src="docs/screenshots/website-hero.png" alt="MIKO Floating Pill Companion Showcase" width="820" />
@@ -17,9 +17,9 @@
 
 ## Why Rust + Tauri v2?
 
-| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.7.1`) |
+| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.8.0`) |
 |---|---|---|
-| **Installer Size** | ~353 MB | **3.75 MB** (~94× smaller) |
+| **Installer Size** | ~353 MB | **3.78 MB** (~93× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
 | **Startup & RAM** | Heavy multi-process | Instant launch, minimal memory |
 | **Security & Control** | Direct tool execution | 5-Layer Cross-Tool Guardrails + 3-Tier Permissions Gate + SQLite Audit Log |
@@ -185,7 +185,7 @@ npm install
 # 2. Run in development mode
 npm run dev
 
-# 3. Run Rust unit tests (73 passed; 0 failed)
+# 3. Run Rust unit tests (76 passed; 0 failed)
 cargo test --manifest-path src-tauri\Cargo.toml --offline --release
 
 # 4. Build standalone signed Windows NSIS installer
@@ -193,7 +193,7 @@ npx tauri build -- --offline
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.7.1_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.8.0_x64-setup.exe`
 
 ---
 
@@ -203,7 +203,7 @@ The installer is generated at:
 |---|---|
 | `Ctrl + Space` | Toggle MIKO drawer open / closed |
 | `Ctrl + Shift + T` | Toggle right-side Live Thinking Trace panel |
-| `Esc` | Stop active task, PowerShell, or speech immediately |
+| `Esc` | Stop active task, PowerShell, speech, or clear live AR screen overlay |
 | Hover Pill → `×` | Quick exit |
 
 ---
@@ -215,9 +215,10 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.7.1`)
+## Versioning & Signed Auto-Updates (`v1.8.0`)
 
-- **Latest (`v1.7.1`)**: **Always-On Auto-Listening, Smart Folder Opening & Ultra-Simple Permissions** (`gemini_live.rs`, `voice.rs`, `tools.rs`, `lib.rs`, `dashboard.html/css/js`, `permission.html/js`): Conversation mode stays continuously listening (zero-cost local standby + automatic Gemini Live reconnect on speech, zero silence auto-exit in Standard Voice) until you say `"stop listening"` / `"go to sleep"` / `"mic off"` or click the mic off; `open_app_or_url` auto-locates Windows user folders + zero-LLM `"open folder <name>"` fast-path; redesigned **Permissions & Safety** into **3 One-Click Trust Presets** + **5 plain-English categories** with instant auto-save & automatic `Smart` mode switching (with per-tool rules tucked into `Advanced`); plain-English approval popups (`Click "Software Projects"`, `Create a Folder`) with one-click **Always Allow** and live per-call permission checks in active Gemini Live sessions.
+- **Latest (`v1.8.0`)**: **Live AR Screen Overlay & Real-Time Moving Head-Tagging** (`overlay.rs`, `ui/overlay.html/css/js`, `tauri.conf.json`, `capabilities/default.json`, `tools.rs`, `lib.rs`): Adds a transparent, frameless, always-on-top, 100% click-through full-screen Tauri v2 `"overlay"` window (`setIgnoreCursorEvents(true)`) so MIKO can draw and write over ANY open window (Camera app, Zoom, Teams, browser, or desktop) without stealing focus or blocking clicks (`draw_on_screen` for floating badges, text, arrows, boxes, circles; `clear_screen_overlay` via tool, `Esc`, or zero-LLM voice commands). Powered by OpenCV Zoo's Apache-2.0 **YuNet** ONNX face detector (`face_detection_yunet_2023mar.onnx`, ~227 KB auto-downloaded on first use, running 100% locally via `ort` + Windows 11's `onnxruntime.dll`), `track_faces_on_screen` tracks moving faces in real time (~12 FPS capture + IoU/centroid matching + EMA smoothing + 60 FPS frontend interpolation) to float crisp glowing name tags directly above people's heads.
+- **`v1.7.1`**: **Always-On Auto-Listening, Smart Folder Opening & Ultra-Simple Permissions** (`gemini_live.rs`, `voice.rs`, `tools.rs`, `lib.rs`, `dashboard.html/css/js`, `permission.html/js`): Conversation mode stays continuously listening (zero-cost local standby + automatic Gemini Live reconnect on speech, zero silence auto-exit in Standard Voice) until you say `"stop listening"` / `"go to sleep"` / `"mic off"` or click the mic off; `open_app_or_url` auto-locates Windows user folders + zero-LLM `"open folder <name>"` fast-path; redesigned **Permissions & Safety** into **3 One-Click Trust Presets** + **5 plain-English categories** with instant auto-save & automatic `Smart` mode switching (with per-tool rules tucked into `Advanced`); plain-English approval popups (`Click "Software Projects"`, `Create a Folder`) with one-click **Always Allow** and live per-call permission checks in active Gemini Live sessions.
 - **`v1.7.0`**: **Detachable MIKO Workspace Window, Safe Markdown Presentation & Quadrant-Aware Smart Drawer** (`workspace.html/css/js`, `markdown.js/css`, `lib.rs`, `voice.rs`, `config.rs`): Dedicated `1060×720` split-pane Workspace with live-synced formatted chat, collapsible Work Steps, and editorial Research & Report Canvas (Rendered/Raw toggle, Copy Formatted, Copy MD, Save `.md` to `Documents\MIKO Reports\`, Open in Word, Pin on Top, Auto-Open Reports); zero-dependency HTML-escaped Markdown renderer with scrollable comparison tables, code blocks with Copy, and clickable source chips; Anti-Slop presentation prompt rules + 2-sentence spoken executive summaries (`summarize_for_speech`); and quadrant-aware drawer positioning that auto-opens upward with top resize handles (`n`, `nw`, `ne`) when docked in the bottom half.
 - **`v1.6.0`**: **Gemini Live Real-Time Native Audio Voice Mode** (`gemini_live.rs` via `tungstenite` + `rustls` + `webpki-roots`): full-duplex `BidiGenerateContent` `16 kHz` / `24 kHz` audio streaming, dynamic Live model discovery (`gemini-3.1-flash-live-preview`), 8 expressive voices (`Aoede`..`Zephyr`), optional separate Live Gemini API key, native MIKO tool calling + Permissions Gate, instant server-side barge-in flush, Laptop Speaker Echo Guard (RMS + Silero VAD), 25s idle auto-disconnect (`$0` idle tokens), **Test Live Connection**, and seamless Standard Voice fallback.
 - **`v1.5.2`**: **Native Windows Hands v2** (`hands.rs`, `tools.rs`): smooth `mouse_drag`, horizontal `mouse_scroll`, `manage_window` (maximize/minimize/restore/snap/quadrant/center/move_resize) & multi-monitor `list_displays`, DOM-only browser `ui_inspect` (`RootWebArea` + `[Scrollable]` regions), event-driven `wait_for_ui` polling, zero-LLM fast-paths for horizontal scroll & window snapping, and a **Physical User-Mouse Takeover Guard**.

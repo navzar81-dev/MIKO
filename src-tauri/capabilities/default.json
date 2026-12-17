@@ -2,13 +2,14 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for MIKO",
-  "windows": ["main", "dashboard", "permission", "thinking", "workspace"],
+  "windows": ["main", "dashboard", "permission", "thinking", "workspace", "overlay"],
   "permissions": [
     "core:default",
     "core:window:allow-set-size",
     "core:window:allow-set-position",
     "core:window:allow-start-dragging",
     "core:window:allow-set-focus",
+    "core:window:allow-set-ignore-cursor-events",
     "core:event:default",
     "updater:default"
   ]

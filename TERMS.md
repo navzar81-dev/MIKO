@@ -1,7 +1,7 @@
 # Terms and Conditions of Use — MIKO
 
-**Effective Date:** December 16, 2026  
-**Latest Software Version:** v1.7.1  
+**Effective Date:** December 17, 2026  
+**Latest Software Version:** v1.8.0  
 **Project:** MIKO (Rust / Tauri v2 Desktop Companion)  
 **Repository:** https://github.com/navzar81-dev/MIKO  
 
@@ -10,7 +10,7 @@ By downloading, installing, compiling, or using **MIKO** ("the Software"), you (
 ---
 
 ## 1. Relationship to the Apache License 2.0
-The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.7.1** — `MIKO_1.7.1_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
+The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.8.0** — `MIKO_1.8.0_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
 
 ---
 
@@ -71,7 +71,8 @@ You agree to indemnify and hold harmless the developers and contributors of MIKO
 
 | Version | Release Date | Installer / Tag | Highlights |
 |---|---|---|---|
-| **v1.7.1 (Current)** | December 16, 2026 | `MIKO_1.7.1_x64-setup.exe` | Always-On Auto-Listening (zero-cost local standby + automatic Gemini Live resume on speech until stop/sleep or Mic off), Smart Folder Opening (auto-locates Windows user folders + zero-LLM open folder fast-path), and Ultra-Simple Permissions & Safety (3 one-click trust presets, 5 plain-English categories w/ auto-save, plain-English popups + Always Allow button) |
+| **v1.8.0 (Current)** | December 17, 2026 | `MIKO_1.8.0_x64-setup.exe` | Live AR Screen Overlay & Real-Time Moving Head-Tagging: transparent 100% click-through full-screen overlay (`draw_on_screen`, `clear_screen_overlay`) + local ONNX YuNet real-time face tracker (`track_faces_on_screen`) floating crisp name tags above moving heads over Camera, Zoom, Teams, or any open window |
+| **v1.7.1** | December 16, 2026 | `MIKO_1.7.1_x64-setup.exe` | Always-On Auto-Listening (zero-cost local standby + automatic Gemini Live resume on speech until stop/sleep or Mic off), Smart Folder Opening (auto-locates Windows user folders + zero-LLM open folder fast-path), and Ultra-Simple Permissions & Safety (3 one-click trust presets, 5 plain-English categories w/ auto-save, plain-English popups + Always Allow button) |
 | **v1.7.0** | December 16, 2026 | `MIKO_1.7.0_x64-setup.exe` | Detachable MIKO Workspace window with split-pane Research & Report Canvas (Rendered/Raw, Copy Formatted, Save `.md`, Open in Word, Pin, Auto-Open), shared safe Markdown renderer, spoken executive summaries & quadrant-aware smart contextual drawer |
 | **v1.6.0** | December 16, 2026 | `MIKO_1.6.0_x64-setup.exe` | Gemini Live Real-Time Native Audio Voice Mode (`BidiGenerateContent` 16kHz/24kHz WebSocket, 8 voices, dynamic Live model discovery, native MIKO tool calling + Permissions Gate, Laptop Speaker Echo Guard & 25s idle auto-disconnect) |
 | **v1.5.2** | December 16, 2026 | `MIKO_1.5.2_x64-setup.exe` | Native Windows Hands v2 (`mouse_drag`, horizontal `mouse_scroll`, `manage_window`, `list_displays`, DOM-only `ui_inspect`, `wait_for_ui` & Physical User-Mouse Takeover Guard) |

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MIKO Screen Overlay</title>
+  <link rel="stylesheet" href="overlay.css" />
+</head>
+<body>
+  <svg id="overlay-svg" class="overlay-svg" aria-hidden="true">
+    <defs>
+      <marker id="ar-arrowhead" markerWidth="10" markerHeight="7" refX="8" refY="3.5" orient="auto">
+        <polygon points="0 0, 10 3.5, 0 7" fill="#34d399" />
+      </marker>
+    </defs>
+  </svg>
+  <div id="overlay-layer" class="overlay-layer"></div>
+  <div id="faces-layer" class="faces-layer"></div>
+  <div id="overlay-hud" class="overlay-hud hidden">
+    <span class="hud-dot"></span>
+    <span id="overlay-hud-text">MIKO AR Overlay Active · Say "clear screen" or press Esc</span>
+  </div>
+  <script src="overlay.js"></script>
+</body>
+</html>
