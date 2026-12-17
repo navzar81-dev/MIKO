@@ -257,10 +257,10 @@ pub fn build_realtime_audio_json(pcm_16k: &[i16]) -> String {
 pub fn build_realtime_image_json(jpeg_b64: &str) -> String {
     json!({
         "realtimeInput": {
-            "mediaChunks": [{
-                "mimeType": "image/jpeg",
-                "data": jpeg_b64
-            }]
+            "video": {
+                "data": jpeg_b64,
+                "mimeType": "image/jpeg"
+            }
         }
     })
     .to_string()
@@ -672,6 +672,13 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
         let priv_c = params.privacy.clone();
         let ov_c = params.overlay.clone();
         std::thread::spawn(move || {
+            // Let initial voice greeting settle before streaming first video frame
+            for _ in 0..20 {
+                if stop_c.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             let mut prev_thumb: Option<Vec<u8>> = None;
             while !stop_c.load(Ordering::SeqCst) {
                 let elapsed_since_start = session_start.elapsed().as_millis() as u64;
@@ -864,7 +871,17 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
                     did_work = true;
                     let _ = ws.send(Message::Pong(p));
                 }
-                Ok(Message::Close(_)) => {
+                Ok(Message::Close(cf)) => {
+                    let detail = cf
+                        .map(|c| format!("code={} reason={}", c.code, c.reason))
+                        .unwrap_or_else(|| "server closed connection".to_string());
+                    params
+                        .voice
+                        .log_diag(&format!("Gemini Live WebSocket closed: {}", detail));
+                    (params.on_ui_event)(LiveUiEvent::Info {
+                        title: "Gemini Live Closed".to_string(),
+                        body: detail,
+                    });
                     closed = true;
                     break;
                 }

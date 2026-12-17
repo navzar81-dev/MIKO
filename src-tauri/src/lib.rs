@@ -6015,8 +6015,9 @@ mod tests {
     fn test_gemini_live_realtime_image_payload() {
         let raw = gemini_live::build_realtime_image_json("AQID");
         let v: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(v["realtimeInput"]["mediaChunks"][0]["mimeType"], "image/jpeg");
-        assert_eq!(v["realtimeInput"]["mediaChunks"][0]["data"], "AQID");
+        assert_eq!(v["realtimeInput"]["video"]["mimeType"], "image/jpeg");
+        assert_eq!(v["realtimeInput"]["video"]["data"], "AQID");
+        assert!(v["realtimeInput"].get("mediaChunks").is_none());
     }
 
     #[test]

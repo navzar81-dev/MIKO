@@ -5,6 +5,13 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.1] - 2026-12-17
+
+### Added
+- **Fixed Dashboard Unresponsiveness (`ui/dashboard.js`)**: Fixed a duplicate `const lvEl` identifier in `loadSettings()` that caused a parse-time `SyntaxError` preventing Dashboard tabs and controls from initializing; verified all 9 `ui/*.js` files with `node --check`.
+- **Fixed Gemini Live Voice Disconnect Mid-Reply (`src-tauri/src/gemini_live.rs`)**: Switched Live Screen Vision frames from deprecated `realtimeInput.mediaChunks` (which `gemini-3.1-flash-live-preview` rejects with WebSocket close code `1007`) to the current `realtimeInput.video` schema, added a 2s greeting settle delay before the first vision frame, and logged WebSocket close codes/reasons to `voice_debug.log` and the Thinking panel.
+- **Fixed AR Overlay Auto-Hide (`src-tauri/src/overlay.rs`)**: Automatically hides the transparent `"overlay"` window in `update_hud()` when no AR elements, face tracking, aura, or Live Vision remain active.
+
 ## [1.9.0] - 2026-12-17
 
 ### Added

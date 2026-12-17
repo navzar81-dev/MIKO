@@ -1331,8 +1331,8 @@ async function loadSettingsTab() {
   if (lkEl) lkEl.value = currentConfig.voice.gemini_live_api_key || "";
   const legEl = document.getElementById("d-live-echo-guard");
   if (legEl) legEl.checked = currentConfig.voice.gemini_live_echo_guard !== false;
-  const lvEl = document.getElementById("d-live-vision");
-  if (lvEl) lvEl.checked = currentConfig.voice.live_vision_enabled !== false;
+  const lvisEl = document.getElementById("d-live-vision");
+  if (lvisEl) lvisEl.checked = currentConfig.voice.live_vision_enabled !== false;
   const lmInp = document.getElementById("d-live-model");
   const curLiveModel = currentConfig.voice.gemini_live_model || "gemini-3.1-flash-live-preview";
   if (lmInp) lmInp.value = curLiveModel;

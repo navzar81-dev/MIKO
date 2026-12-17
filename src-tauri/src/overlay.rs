@@ -833,8 +833,13 @@ impl OverlayManager {
         }
         if self.is_active() {
             show_overlay_window(app);
+            self.emit_state(app);
+        } else {
+            self.emit_state(app);
+            if let Some(win) = app.get_webview_window("overlay") {
+                let _ = win.hide();
+            }
         }
-        self.emit_state(app);
     }
 
     pub fn draw_items(self: &Arc<Self>, app: &AppHandle, items: Vec<Value>, clear_previous: bool) -> Result<String, String> {

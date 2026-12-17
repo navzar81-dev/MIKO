@@ -1,7 +1,7 @@
 # Terms and Conditions of Use — MIKO
 
 **Effective Date:** December 17, 2026  
-**Latest Software Version:** v1.9.0  
+**Latest Software Version:** v1.9.1  
 **Project:** MIKO (Rust / Tauri v2 Desktop Companion)  
 **Repository:** https://github.com/navzar81-dev/MIKO  
 
@@ -10,7 +10,7 @@ By downloading, installing, compiling, or using **MIKO** ("the Software"), you (
 ---
 
 ## 1. Relationship to the Apache License 2.0
-The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.9.0** — `MIKO_1.9.0_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
+The source code of MIKO is licensed under the **Apache License, Version 2.0** (`LICENSE`). These Terms and Conditions govern your installation and operational use of the compiled application, installer (**MIKO v1.9.1** — `MIKO_1.9.1_x64-setup.exe` and all subsequent releases/updates), and associated tools, and reinforce Sections 7 and 8 (Disclaimer of Warranty and Limitation of Liability) of the Apache License 2.0.
 
 ---
 
@@ -71,7 +71,8 @@ You agree to indemnify and hold harmless the developers and contributors of MIKO
 
 | Version | Release Date | Installer / Tag | Highlights |
 |---|---|---|---|
-| **v1.9.0 (Current)** | December 17, 2026 | `MIKO_1.9.0_x64-setup.exe` | Animated AR Working Window v2 (Flying Mini-MIKO Bezier arc, corner reticles, curved arrows, pen/highlighter ink, step badges, glass cards, UIA element anchoring, Working Aura & Guide Spotlight), 4 Execution Modes (`Drive`, `Background`, `Dry-Run`, `Guide`), Fail-Closed Privacy Shield (Auto-Mask Passwords + Single-App Private Mode), Change-Gated ~1 FPS Live Vision in Gemini Live, Per-App Notes, Semantic Risk Floor & stateful repeat commands |
+| **v1.9.1 (Current)** | December 17, 2026 | `MIKO_1.9.1_x64-setup.exe` | Hotfix: Dashboard JS initialization fix (`ui/dashboard.js`), Gemini Live `realtimeInput.video` schema fix for `gemini-3.1-flash-live-preview`, Live WebSocket close diagnostics & AR overlay auto-hide |
+| **v1.9.0** | December 17, 2026 | `MIKO_1.9.0_x64-setup.exe` | Animated AR Working Window v2 (Flying Mini-MIKO Bezier arc, corner reticles, curved arrows, pen/highlighter ink, step badges, glass cards, UIA element anchoring, Working Aura & Guide Spotlight), 4 Execution Modes (`Drive`, `Background`, `Dry-Run`, `Guide`), Fail-Closed Privacy Shield (Auto-Mask Passwords + Single-App Private Mode), Change-Gated ~1 FPS Live Vision in Gemini Live, Per-App Notes, Semantic Risk Floor & stateful repeat commands |
 | **v1.8.0** | December 17, 2026 | `MIKO_1.8.0_x64-setup.exe` | Live AR Screen Overlay & Real-Time Moving Head-Tagging: transparent 100% click-through full-screen overlay (`draw_on_screen`, `clear_screen_overlay`) + local ONNX YuNet real-time face tracker (`track_faces_on_screen`) floating crisp name tags above moving heads over Camera, Zoom, Teams, or any open window |
 | **v1.7.1** | December 16, 2026 | `MIKO_1.7.1_x64-setup.exe` | Always-On Auto-Listening (zero-cost local standby + automatic Gemini Live resume on speech until stop/sleep or Mic off), Smart Folder Opening (auto-locates Windows user folders + zero-LLM open folder fast-path), and Ultra-Simple Permissions & Safety (3 one-click trust presets, 5 plain-English categories w/ auto-save, plain-English popups + Always Allow button) |
 | **v1.7.0** | December 16, 2026 | `MIKO_1.7.0_x64-setup.exe` | Detachable MIKO Workspace window with split-pane Research & Report Canvas (Rendered/Raw, Copy Formatted, Save `.md`, Open in Word, Pin, Auto-Open), shared safe Markdown renderer, spoken executive summaries & quadrant-aware smart contextual drawer |
