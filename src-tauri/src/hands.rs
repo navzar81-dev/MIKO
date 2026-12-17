@@ -210,7 +210,7 @@ pub fn check_human_takeover(threshold_px: i32) -> Option<String> {
         return None;
     }
     let last_ms = AI_CURSOR_TS_MS.load(Ordering::SeqCst);
-    if now_epoch_ms().saturating_sub(last_ms) > 15_000 {
+    if now_epoch_ms().saturating_sub(last_ms) > 2_500 {
         AI_CURSOR_ARMED.store(false, Ordering::SeqCst);
         return None;
     }

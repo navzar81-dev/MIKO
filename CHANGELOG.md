@@ -5,6 +5,11 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.2] - 2026-12-17
+
+### Added
+- **Fixed Continuous Listening Turning Off After 1–2 Actions (`gemini_live.rs`, `hands.rs`, `tools.rs`)**: Decoupled `abort_actions` from terminating the Gemini Live session so pressing `Esc`/Stop or yielding a mouse action only interrupts that single action/utterance while keeping continuous listening (`in_conversation`) active until you say a sleep command or click the Mic button off. Scoped `check_human_takeover` strictly to pointer-moving tools (`mouse_click`, `mouse_drag`, `click_text` — never `type_text`, `press_hotkey`, `mouse_scroll`, or `ui_click`), tightened the active AI mouse burst window from 15s to 2.5s, and reset AI cursor tracking automatically on every new spoken turn.
+
 ## [1.9.1] - 2026-12-17
 
 ### Added

@@ -738,10 +738,20 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
     let mut exit_reason = LiveExitReason::UserStopped;
     let thresh = params.mic_threshold.clamp(60, 1200) as f32;
 
-    while params.voice.in_conversation.load(Ordering::SeqCst)
-        && !params.abort_actions.load(Ordering::SeqCst)
-    {
+    while params.voice.in_conversation.load(Ordering::SeqCst) {
         let mut did_work = false;
+
+        // If user pressed Esc / Stop to interrupt current speech or action, stop playback
+        // cleanly and KEEP continuous listening active (never kill in_conversation).
+        if params.abort_actions.swap(false, Ordering::SeqCst) {
+            sink.clear();
+            sink.play();
+            params.voice.is_speaking.store(false, Ordering::SeqCst);
+            was_speaking = false;
+            (params.on_ui_event)(LiveUiEvent::State("listening".to_string()));
+            last_activity = Instant::now();
+            hands::reset_ai_control_session();
+        }
 
         // 1. Check audio playback state
         let is_speaking_now = !sink.empty();
@@ -977,6 +987,7 @@ fn handle_server_event(
     }
 
     if let Some(in_txt) = ev.input_transcript {
+        hands::reset_ai_control_session();
         cur_user_transcript.push_str(&in_txt);
         *last_activity = Instant::now();
         if crate::voice::is_sleep_command(cur_user_transcript) {

@@ -1390,6 +1390,10 @@ pub fn check_semantic_risk_floor(
     }
 }
 
+pub fn is_pointer_takeover_tool(name: &str) -> bool {
+    matches!(name, "mouse_click" | "mouse_drag" | "click_text")
+}
+
 pub async fn execute_tool(
     name: &str,
     args: Value,
@@ -1458,18 +1462,8 @@ pub async fn execute_tool(
         }
     }
 
-    if matches!(
-        name,
-        "mouse_click"
-            | "mouse_drag"
-            | "mouse_scroll"
-            | "click_text"
-            | "ui_click"
-            | "type_text"
-            | "press_hotkey"
-    ) {
+    if is_pointer_takeover_tool(name) {
         if let Some(reason) = hands::check_human_takeover(85) {
-            abort_actions.store(true, Ordering::SeqCst);
             let msg = format!("Error: {}", reason);
             memory.log_audit(name, &args_summary, "blocked", &msg);
             return msg;

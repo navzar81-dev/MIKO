@@ -6028,4 +6028,21 @@ mod tests {
         assert!(snap["password_shields"].is_array());
         assert_eq!(snap["hud"]["mode"], "drive");
     }
+
+    #[test]
+    fn test_human_takeover_only_guards_pointer_tools_and_preserves_listening() {
+        assert!(tools::is_pointer_takeover_tool("mouse_click"));
+        assert!(tools::is_pointer_takeover_tool("mouse_drag"));
+        assert!(tools::is_pointer_takeover_tool("click_text"));
+        // Typing, hotkeys, scrolling, and pointerless UIA clicks must never false-trigger cursor takeover
+        assert!(!tools::is_pointer_takeover_tool("type_text"));
+        assert!(!tools::is_pointer_takeover_tool("press_hotkey"));
+        assert!(!tools::is_pointer_takeover_tool("mouse_scroll"));
+        assert!(!tools::is_pointer_takeover_tool("ui_click"));
+
+        // Resetting AI cursor session clears armed state cleanly
+        hands::record_ai_cursor(500, 500);
+        hands::reset_ai_control_session();
+        assert!(hands::check_human_takeover(85).is_none());
+    }
 }
