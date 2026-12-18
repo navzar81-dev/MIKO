@@ -1414,6 +1414,14 @@ struct WarmUiaWorker {
     child: Child,
     stdin: ChildStdin,
     rx: mpsc::Receiver<String>,
+    script_path: std::path::PathBuf,
+}
+
+impl Drop for WarmUiaWorker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = fs::remove_file(&self.script_path);
+    }
 }
 
 impl WarmUiaWorker {
@@ -2305,12 +2313,25 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   [Console]::Out.Flush()
 }
 "#;
+        let script_path = std::env::temp_dir().join(format!(
+            "miko_warm_uia_worker_{}.ps1",
+            std::process::id()
+        ));
+        fs::write(&script_path, loop_script.as_bytes())
+            .map_err(|e| format!("Warm UIA script write failed: {}", e))?;
         let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", loop_script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW);
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
         let mut child = cmd.spawn().map_err(|e| format!("Warm UIA spawn failed: {}", e))?;
         let stdin = child
             .stdin
@@ -2339,7 +2360,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             }
         });
 
-        Ok(Self { child, stdin, rx })
+        Ok(Self {
+            child,
+            stdin,
+            rx,
+            script_path,
+        })
     }
 
     fn call(&mut self, req: &Value) -> Result<String, String> {

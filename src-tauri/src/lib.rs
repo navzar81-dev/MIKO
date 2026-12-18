@@ -2657,6 +2657,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     model: cfg_voice_init.gemini_live_model.clone(),
                     voice_name: cfg_voice_init.gemini_live_voice.clone(),
                     echo_guard: cfg_voice_init.gemini_live_echo_guard,
+                    local_vad_enabled: cfg_voice_init.local_vad_enabled,
                     live_vision_enabled: cfg_voice_init.live_vision_enabled,
                     mic_threshold: cfg_voice_init.mic_energy_threshold,
                     system_instruction: live_sys,
@@ -5652,6 +5653,10 @@ mod tests {
         );
         assert!(setup["setup"].get("inputAudioTranscription").is_some());
         assert!(setup["setup"].get("outputAudioTranscription").is_some());
+        assert_eq!(
+            setup["setup"]["realtimeInputConfig"]["automaticActivityDetection"]["silenceDurationMs"],
+            450
+        );
         assert_eq!(setup["setup"]["tools"][0]["functionDeclarations"][0]["name"], "search_web");
 
         let audio_msg: Value =
@@ -6379,5 +6384,47 @@ mod tests {
         assert!(!hands::is_recipient_field("Subject"));
         assert!(!hands::is_browser_chrome_query("To"));
         assert!(hands::is_browser_chrome_query("Extensions"));
+    }
+
+    #[test]
+    fn test_live_speech_gate_silences_loud_music_and_passes_voice_with_preroll() {
+        let mut gate = gemini_live::LiveSpeechGate::new();
+        let music_frame = vec![2000i16; gemini_live::LIVE_VAD_FRAME_SAMPLES];
+        let voice_frame = vec![4300i16; gemini_live::LIVE_VAD_FRAME_SAMPLES];
+        let soft_quiet_frame = vec![450i16; gemini_live::LIVE_VAD_FRAME_SAMPLES];
+
+        // 1. Continuous loud speaker music (rms ~2000, speaker_rms 1800, low Silero VAD prob)
+        // must be replaced with 100% digital silence so Gemini Live's server VAD never stalls.
+        for _ in 0..12 {
+            let (out, active) = gate.process_frame(&music_frame, 0.08, 1800.0);
+            assert!(!active);
+            assert_eq!(out.len(), gemini_live::LIVE_VAD_FRAME_SAMPLES);
+            assert!(out.iter().all(|&s| s == 0));
+        }
+
+        // 2. User speaks at normal volume over loud music (rms ~4300, vad_prob 0.65):
+        // gate opens immediately and flushes pre-roll so the first syllable is never clipped.
+        let (onset, active) = gate.process_frame(&voice_frame, 0.65, 1800.0);
+        assert!(active);
+        assert!(onset.len() > gemini_live::LIVE_VAD_FRAME_SAMPLES);
+        assert!(onset.iter().any(|&s| s == 4300));
+
+        // 3. After speech finishes while loud music continues, gate holds for hangover then
+        // returns to pure digital silence so Gemini Live immediately fires End-of-Speech.
+        let mut closed_seen = false;
+        for _ in 0..(gemini_live::LIVE_HANGOVER_MUSIC_FRAMES + 3) {
+            let (out, act) = gate.process_frame(&music_frame, 0.08, 1800.0);
+            if !act {
+                assert!(out.iter().all(|&s| s == 0));
+                closed_seen = true;
+            }
+        }
+        assert!(closed_seen);
+
+        // 4. Quiet room soft speech opens immediately on low speaker_rms.
+        let mut quiet_gate = gemini_live::LiveSpeechGate::new();
+        let (q_out, q_active) = quiet_gate.process_frame(&soft_quiet_frame, 0.35, 0.0);
+        assert!(q_active);
+        assert!(q_out.iter().any(|&s| s == 450));
     }
 }

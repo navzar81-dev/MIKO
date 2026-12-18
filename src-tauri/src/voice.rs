@@ -7,7 +7,7 @@ use std::io::Write;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -836,7 +836,9 @@ pub struct VoiceEngine {
     pub mic_ready: Arc<AtomicBool>,
     pub mic_device_name: Arc<Mutex<String>>,
     pub active_spoken_text: Arc<Mutex<String>>,
+    pub speaker_rms_x10: Arc<AtomicU32>,
     mic_started: Arc<AtomicBool>,
+    loopback_started: Arc<AtomicBool>,
     mic_pcm: Arc<Mutex<Vec<i16>>>,
     ambient_noise_floor: Arc<Mutex<f32>>,
     stop_flag: Arc<AtomicBool>,
@@ -852,7 +854,9 @@ impl VoiceEngine {
             mic_ready: Arc::new(AtomicBool::new(false)),
             mic_device_name: Arc::new(Mutex::new(String::new())),
             active_spoken_text: Arc::new(Mutex::new(String::new())),
+            speaker_rms_x10: Arc::new(AtomicU32::new(0)),
             mic_started: Arc::new(AtomicBool::new(false)),
+            loopback_started: Arc::new(AtomicBool::new(false)),
             mic_pcm: Arc::new(Mutex::new(Vec::with_capacity(32_000))),
             ambient_noise_floor: Arc::new(Mutex::new(35.0)),
             stop_flag: Arc::new(AtomicBool::new(false)),
@@ -955,10 +959,137 @@ impl VoiceEngine {
         });
     }
 
+    /// Returns the live Windows WASAPI loopback speaker output RMS (`0.0..=32768.0`).
+    /// Used by `LiveSpeechGate` to detect when YouTube Music / Spotify / video is playing out of laptop speakers.
+    pub fn speaker_rms(&self) -> f32 {
+        self.speaker_rms_x10.load(Ordering::Relaxed) as f32 / 10.0
+    }
+
+    /// Starts a lightweight background WASAPI loopback energy monitor on the default output device.
+    /// Fails gracefully (leaving `speaker_rms() == 0.0`) if unavailable, without disturbing playback or mic capture.
+    pub fn start_loopback_monitor(&self) {
+        if self.loopback_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let spk_rms = self.speaker_rms_x10.clone();
+        let _ = std::thread::Builder::new()
+            .name("miko-speaker-loopback".to_string())
+            .spawn(move || {
+                loop {
+                    let host = cpal::default_host();
+                    let Some(dev) = host.default_output_device() else {
+                        spk_rms.store(0, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    };
+                    let Ok(config) = dev.default_output_config() else {
+                        spk_rms.store(0, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    };
+                    let channels = (config.channels() as usize).max(1);
+                    let raw_buf: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(Vec::new()));
+                    let raw_c = raw_buf.clone();
+                    let err_flag = Arc::new(AtomicBool::new(false));
+                    let err_c = err_flag.clone();
+
+                    let stream = match config.sample_format() {
+                        cpal::SampleFormat::F32 => dev.build_input_stream(
+                            &config.into(),
+                            move |data: &[f32], _| {
+                                if let Ok(mut b) = raw_c.lock() {
+                                    for frame in data.chunks(channels) {
+                                        let mut acc = 0.0f32;
+                                        for &s in frame {
+                                            acc += s;
+                                        }
+                                        let mono = (acc / frame.len().max(1) as f32).clamp(-1.0, 1.0);
+                                        b.push((mono * 32767.0) as i16);
+                                    }
+                                }
+                            },
+                            move |_| {
+                                err_c.store(true, Ordering::SeqCst);
+                            },
+                            None,
+                        ),
+                        cpal::SampleFormat::I16 => dev.build_input_stream(
+                            &config.into(),
+                            move |data: &[i16], _| {
+                                if let Ok(mut b) = raw_c.lock() {
+                                    for frame in data.chunks(channels) {
+                                        let mut acc = 0i32;
+                                        for &s in frame {
+                                            acc += s as i32;
+                                        }
+                                        b.push((acc / frame.len().max(1) as i32) as i16);
+                                    }
+                                }
+                            },
+                            move |_| {
+                                err_c.store(true, Ordering::SeqCst);
+                            },
+                            None,
+                        ),
+                        _ => {
+                            spk_rms.store(0, Ordering::Relaxed);
+                            std::thread::sleep(Duration::from_secs(3));
+                            continue;
+                        }
+                    };
+
+                    let Ok(stream) = stream else {
+                        spk_rms.store(0, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_secs(3));
+                        continue;
+                    };
+                    if stream.play().is_err() {
+                        spk_rms.store(0, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_secs(3));
+                        continue;
+                    }
+
+                    let mut smoothed = 0.0f32;
+                    let mut idle_ticks = 0u32;
+                    while !err_flag.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(40));
+                        let chunk: Vec<i16> = {
+                            let Ok(mut b) = raw_buf.lock() else { continue };
+                            if b.is_empty() {
+                                Vec::new()
+                            } else {
+                                std::mem::take(&mut *b)
+                            }
+                        };
+                        if chunk.is_empty() {
+                            idle_ticks += 1;
+                            if idle_ticks >= 3 {
+                                smoothed = 0.0;
+                                spk_rms.store(0, Ordering::Relaxed);
+                            }
+                            continue;
+                        }
+                        idle_ticks = 0;
+                        let sum: f64 = chunk.iter().map(|&s| (s as f64) * (s as f64)).sum();
+                        let rms = (sum / chunk.len() as f64).sqrt() as f32;
+                        smoothed = smoothed * 0.45 + rms * 0.55;
+                        spk_rms.store(
+                            (smoothed * 10.0).clamp(0.0, 327_680.0) as u32,
+                            Ordering::Relaxed,
+                        );
+                    }
+                    drop(stream);
+                    spk_rms.store(0, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            });
+    }
+
     pub fn start_mic_capture<F>(&self, on_status: F)
     where
         F: Fn(bool, String) + Send + Sync + 'static,
     {
+        self.start_loopback_monitor();
         if self.mic_started.swap(true, Ordering::SeqCst) {
             return;
         }

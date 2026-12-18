@@ -236,6 +236,18 @@ pub fn build_live_setup_json(
     }
     setup.insert("inputAudioTranscription".to_string(), json!({}));
     setup.insert("outputAudioTranscription".to_string(), json!({}));
+    setup.insert(
+        "realtimeInputConfig".to_string(),
+        json!({
+            "automaticActivityDetection": {
+                "disabled": false,
+                "startOfSpeechSensitivity": "START_SENSITIVITY_HIGH",
+                "endOfSpeechSensitivity": "END_SENSITIVITY_HIGH",
+                "prefixPaddingMs": 120,
+                "silenceDurationMs": 450
+            }
+        }),
+    );
 
     json!({ "setup": Value::Object(setup) })
 }
@@ -736,6 +748,110 @@ impl AudioJitterBuffer {
     }
 }
 
+pub const LIVE_VAD_FRAME_SAMPLES: usize = 512; // 32ms @ 16kHz (exact Silero VAD frame size)
+pub const LIVE_PREROLL_FRAMES: usize = 10; // ~320ms pre-roll so first consonants are never clipped
+pub const LIVE_HANGOVER_QUIET_FRAMES: usize = 22; // ~704ms natural pause tolerance in quiet room
+pub const LIVE_HANGOVER_MUSIC_FRAMES: usize = 17; // ~544ms snappy turn-end over loud speaker music
+
+/// Real-time Silero VAD + WASAPI speaker-loopback-aware speech gate for Gemini Live.
+/// Passes human speech (with 320ms pre-roll) cleanly while replacing non-speech music/noise
+/// with pure digital silence so Gemini Live's server-side VAD always sees crisp silence boundaries
+/// and immediately triggers End-of-Speech even when YouTube Music is blasting from laptop speakers.
+#[derive(Debug, Clone)]
+pub struct LiveSpeechGate {
+    gate_open: bool,
+    hangover_left: usize,
+    bg_rms: f32,
+    preroll: std::collections::VecDeque<Vec<i16>>,
+    open_frames: usize,
+}
+
+impl LiveSpeechGate {
+    pub fn new() -> Self {
+        Self {
+            gate_open: false,
+            hangover_left: 0,
+            bg_rms: 120.0,
+            preroll: std::collections::VecDeque::with_capacity(LIVE_PREROLL_FRAMES + 1),
+            open_frames: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.gate_open = false;
+        self.hangover_left = 0;
+        self.preroll.clear();
+        self.open_frames = 0;
+    }
+
+    /// Processes a 512-sample (32ms @ 16kHz) mic frame alongside its Silero `vad_prob` and live WASAPI `speaker_rms`.
+    /// Returns `(pcm_to_stream, speech_active)`.
+    pub fn process_frame(
+        &mut self,
+        frame_512: &[i16],
+        vad_prob: f32,
+        speaker_rms: f32,
+    ) -> (Vec<i16>, bool) {
+        let frame_rms = pcm_rms(frame_512);
+        let music_active = speaker_rms >= 200.0 || self.bg_rms >= 350.0;
+
+        let is_speech = if !music_active {
+            if self.gate_open {
+                vad_prob >= 0.22
+            } else {
+                vad_prob >= 0.30
+            }
+        } else {
+            let floor = self.bg_rms.max(250.0);
+            if self.gate_open {
+                (vad_prob >= 0.30 && frame_rms >= floor * 1.04) || vad_prob >= 0.62
+            } else {
+                (vad_prob >= 0.44 && frame_rms >= (floor * 1.18).max(420.0)) || vad_prob >= 0.72
+            }
+        };
+
+        if is_speech {
+            let mut out = Vec::with_capacity(
+                if !self.gate_open {
+                    self.preroll.len() * frame_512.len() + frame_512.len()
+                } else {
+                    frame_512.len()
+                },
+            );
+            if !self.gate_open {
+                while let Some(pre) = self.preroll.pop_front() {
+                    out.extend_from_slice(&pre);
+                }
+                self.gate_open = true;
+                self.open_frames = 0;
+            }
+            self.hangover_left = if music_active {
+                LIVE_HANGOVER_MUSIC_FRAMES
+            } else {
+                LIVE_HANGOVER_QUIET_FRAMES
+            };
+            self.open_frames += 1;
+            out.extend_from_slice(frame_512);
+            return (out, true);
+        }
+
+        if self.gate_open && self.hangover_left > 0 {
+            self.hangover_left -= 1;
+            self.open_frames += 1;
+            return (frame_512.to_vec(), true);
+        }
+
+        self.gate_open = false;
+        self.open_frames = 0;
+        self.bg_rms = (self.bg_rms * 0.90 + frame_rms * 0.10).clamp(60.0, 5000.0);
+        if self.preroll.len() >= LIVE_PREROLL_FRAMES {
+            self.preroll.pop_front();
+        }
+        self.preroll.push_back(frame_512.to_vec());
+        (vec![0i16; frame_512.len()], false)
+    }
+}
+
 fn pcm_rms(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.0;
@@ -758,6 +874,7 @@ pub struct LiveSessionParams {
     pub model: String,
     pub voice_name: String,
     pub echo_guard: bool,
+    pub local_vad_enabled: bool,
     pub live_vision_enabled: bool,
     pub mic_threshold: i32,
     pub system_instruction: String,
@@ -900,6 +1017,13 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
     let thresh = params.mic_threshold.clamp(60, 1200) as f32;
     let mut echo_gate = EchoGate::new(params.echo_guard);
     let mut jitter_buf = AudioJitterBuffer::new();
+    let mut silero_vad = if params.local_vad_enabled {
+        crate::vad_wake::SileroVad::load().ok()
+    } else {
+        None
+    };
+    let mut speech_gate = LiveSpeechGate::new();
+    let mut raw_vad_buf: Vec<i16> = Vec::with_capacity(2048);
 
     while params.voice.in_conversation.load(Ordering::SeqCst) {
         let mut did_work = false;
@@ -946,6 +1070,11 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
         if should_flush_mic {
             params.voice.clear_mic_pcm();
             pending_mic.clear();
+            raw_vad_buf.clear();
+            speech_gate.reset();
+            if let Some(ref mut v) = silero_vad {
+                v.reset();
+            }
         }
 
         // 1b. Drain change-gated Live Vision JPEG frame (non-blocking, paused while speaking or running a tool)
@@ -978,17 +1107,40 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
             // Hard-mute mic forwarding while MIKO is speaking / in 750ms acoustic echo tail
             // so Surface speakers can never leak back and self-interrupt Gemini Live.
             pending_mic.clear();
+            raw_vad_buf.clear();
+            speech_gate.reset();
         } else {
-            if !freshly_drained.is_empty() {
+            if let Some(ref mut vad) = silero_vad {
+                if !freshly_drained.is_empty() {
+                    raw_vad_buf.extend_from_slice(&freshly_drained);
+                }
+                let spk_rms = params.voice.speaker_rms();
+                while raw_vad_buf.len() >= LIVE_VAD_FRAME_SAMPLES {
+                    let frame: Vec<i16> = raw_vad_buf.drain(0..LIVE_VAD_FRAME_SAMPLES).collect();
+                    let prob = vad.speech_prob(&frame);
+                    let (gated, speech_active) = speech_gate.process_frame(&frame, prob, spk_rms);
+                    if speech_active {
+                        last_activity = Instant::now();
+                        last_activity_ms
+                            .store(session_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    }
+                    pending_mic.extend_from_slice(&gated);
+                }
+            } else if !freshly_drained.is_empty() {
                 pending_mic.extend_from_slice(&freshly_drained);
             }
             while pending_mic.len() >= 1280 {
                 let chunk: Vec<i16> = pending_mic.drain(0..1280).collect();
-                let rms = pcm_rms(&chunk);
                 did_work = true;
-                if rms >= (thresh * 1.25).max(150.0) {
-                    last_activity = Instant::now();
-                    last_activity_ms.store(session_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                if silero_vad.is_none() {
+                    let rms = pcm_rms(&chunk);
+                    if rms >= (thresh * 1.25).max(150.0) {
+                        last_activity = Instant::now();
+                        last_activity_ms.store(
+                            session_start.elapsed().as_millis() as u64,
+                            Ordering::Relaxed,
+                        );
+                    }
                 }
                 if let Err(e) = ws_send_text_nonblocking(&mut ws, build_realtime_audio_json(&chunk))
                 {
