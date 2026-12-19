@@ -276,9 +276,12 @@ fn build_prompt_layers(
         cfg.voice.language.clone()
     };
     let lang_rule = if lang == "en-US" {
-        "Always respond in clear English unless the user explicitly asks you to use another language.".to_string()
+        "Reply in the same language the user speaks or writes in (defaulting to clear English if unclear or mixed), and switch languages immediately whenever the user asks.".to_string()
     } else {
-        format!("Respond in {} by default, unless asked otherwise.", lang)
+        format!(
+            "Respond in {} by default, or match the user's spoken/written language if they speak or ask for another language.",
+            lang
+        )
     };
 
     let (_fg_pid, fg_title) = hands::foreground_pid_and_title();
@@ -2528,6 +2531,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 let live_sys = format!(
                     "{}\n\n{}\n\n[Gemini Live Voice Mode]\n\
                      - You are speaking directly to the user in real-time voice. Keep spoken replies natural, warm, and concise (1-3 short sentences unless asked for detail).\n\
+                     - **Multilingual Voice**: Automatically reply in the same language the user speaks, and switch languages immediately if the user asks.\n\
                      - **Live Vision is Passive Context Only**: Incoming screen frames give you visual context so you can answer if the user asks about their screen. NEVER proactively open apps, switch browser tabs, draw on screen, click, or run tools just because something is visible on screen — ONLY run tools when the user explicitly asks in their current spoken turn.\n\
                      - **Strict Coordinate Grounding (NEVER Eyeball Coordinates)**: Never estimate raw `(x, y)` coordinates from Live Vision video frames for `mouse_click` or `draw_on_screen`. Always use `type_into_field(field, text, window_title)` for filling named inputs (`To`, `Subject`, `Message Body`, `Search`), `click_text(text, window_title)` (3-tier OCR -> UIA -> 2-stage zoom vision) for clicking buttons/tabs/icons, and `anchor_text` / `anchor_element` / `anchor_visual` inside `draw_on_screen` so every guidance box or arrow locks pixel-exact onto its target. If `type_into_field` or `click_text` returns `Error:` or `WARNING:`, NEVER claim the field is filled or say 'Done' — call `ui_inspect(dom_only=true)` to check exact control names or tell the user honestly what failed.\n\
                      - **Never Resume Old Tasks Automatically**: Do not execute, continue, or bring up previous tasks from memory/facts unless the user explicitly mentions them right now.\n\
