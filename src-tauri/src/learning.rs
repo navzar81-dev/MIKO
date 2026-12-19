@@ -8,7 +8,6 @@ pub struct TurnTraceSummary {
     pub had_tool_error: bool,
     pub had_user_denial: bool,
     pub hit_max_steps: bool,
-    pub tool_events: Vec<String>,
 }
 
 pub fn is_poisoned_lesson(rule: &str) -> bool {

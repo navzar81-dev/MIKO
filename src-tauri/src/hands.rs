@@ -684,6 +684,7 @@ pub fn score_ocr_match(line_text: &str, query: &str) -> u32 {
 /// Scores how well a Windows UIA control name matches a query (`0..=100`, `>= 75` is a reliable match).
 /// Evaluates only the primary first line of multi-line accessible names so Chrome extension tooltips
 /// like `"Ultimate Web Scraper\nHas access to this site"` never false-match short queries like `"To"`.
+#[cfg(test)]
 pub fn score_uia_control_match(control_name: &str, query: &str) -> u32 {
     let primary_raw = control_name.lines().next().unwrap_or("").trim();
     let norm_primary = primary_raw

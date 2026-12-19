@@ -5,6 +5,12 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.5] - 2026-12-19
+
+### Added
+- **Security & Stability (`lib.rs`, `tools.rs`, `config.rs`)**: Hardened `open_external_url` with `validate_external_url` and `rundll32.exe` (eliminating `cmd /C start` shell injection), added redirect-hop SSRF validation in `build_safe_fetch_client`, serialized `save_config` with `CONFIG_SAVE_LOCK`, and capped `read_file` at 64 KB via `read_file_capped`.
+- **Reliability, Hygiene & Performance (`mcp.rs`, `lib.rs`, `tools.rs`, `scripts/test-markdown.mjs`)**: Parallelized `McpManager::reload` with `JoinSet`, removed the 30-line limit in stdio `rpc_call` and dropped timed-out stdio connections, summarized scheduled voice announcements via `voice::summarize_for_speech`, reused a shared `OnceLock` HTTP client in `fetch_webpage_async`, switched `get_system_info` to lightweight CPU/memory refresh, removed dead code (0 compiler warnings), and added `ui/markdown.js` + Rust security/concurrency tests.
+
 ## [1.9.4] - 2026-12-17
 
 ### Added

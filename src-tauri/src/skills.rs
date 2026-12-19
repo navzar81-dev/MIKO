@@ -167,10 +167,6 @@ pub fn delete_custom_skill_in(base_dir: &std::path::Path, name: &str) -> Result<
     fs::remove_dir_all(&canon_dir).map_err(|e| e.to_string())
 }
 
-pub fn delete_custom_skill(name: &str) -> Result<(), String> {
-    delete_custom_skill_in(&custom_skills_dir(), name)
-}
-
 fn parse_frontmatter(text: &str) -> (String, String) {
     let mut name = String::new();
     let mut desc = String::new();

@@ -12,6 +12,7 @@ pub struct InputGuardDecision {
 #[derive(Debug, Clone)]
 pub struct OutputGuardResult {
     pub text: String,
+    #[allow(dead_code)]
     pub redacted_secrets: usize,
     pub notes: Vec<String>,
 }

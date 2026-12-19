@@ -18,17 +18,6 @@ pub const LIVE_WS_HOST: &str = "generativelanguage.googleapis.com";
 pub const LIVE_WS_PATH: &str =
     "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
-pub const LIVE_VOICES: &[(&str, &str)] = &[
-    ("Aoede", "Aoede · Warm & Breezy"),
-    ("Kore", "Kore · Firm & Clear"),
-    ("Puck", "Puck · Upbeat & Lively"),
-    ("Charon", "Charon · Deep & Informative"),
-    ("Fenrir", "Fenrir · Expressive & Bold"),
-    ("Leda", "Leda · Youthful & Bright"),
-    ("Orus", "Orus · Calm & Grounded"),
-    ("Zephyr", "Zephyr · Crisp & Airy"),
-];
-
 pub fn resolve_live_api_key(voice_cfg: &VoiceConfig, llm_cfg: &LLMConfig) -> Option<String> {
     let explicit = voice_cfg.gemini_live_api_key.trim();
     if !explicit.is_empty() {

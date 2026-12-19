@@ -455,7 +455,10 @@ pub fn load_config() -> MikoConfig {
     cfg
 }
 
+static CONFIG_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn save_config(cfg: &MikoConfig) {
+    let _guard = CONFIG_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = data_dir();
     let path = dir.join("config.json");
     let tmp = dir.join("config.json.tmp");

@@ -1697,9 +1697,7 @@ async fn execute_tool_inner(
     match name {
         "read_file" => {
             let p = args["path"].as_str().unwrap_or("");
-            fs::read_to_string(p)
-                .map(|s| s.chars().take(16000).collect())
-                .unwrap_or_else(|e| format!("Failed to read '{}': {}", p, e))
+            read_file_capped(p, 65_536, 16_000)
         }
         "write_file" => {
             let p = PathBuf::from(args["path"].as_str().unwrap_or(""));
@@ -1751,8 +1749,11 @@ async fn execute_tool_inner(
                 .unwrap_or_else(|e| format!("Failed: {}", e))
         }
         "get_system_info" => {
-            let mut sys = System::new_all();
-            sys.refresh_all();
+            let mut sys = System::new();
+            sys.refresh_memory();
+            sys.refresh_cpu_usage();
+            std::thread::sleep(Duration::from_millis(150));
+            sys.refresh_cpu_usage();
             let used_gb = sys.used_memory() as f64 / 1_073_741_824.0;
             let tot_gb = sys.total_memory() as f64 / 1_073_741_824.0;
             let cpu = sys.global_cpu_usage();
@@ -3392,15 +3393,52 @@ pub fn html_to_clean_text(html: &str) -> String {
     }
 }
 
+pub fn read_file_capped(path: &str, max_bytes: u64, max_chars: usize) -> String {
+    use std::io::Read;
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => return format!("Failed to read '{}': {}", path, e),
+    };
+    let mut buf = Vec::with_capacity(max_bytes.min(65_536) as usize);
+    if let Err(e) = file.take(max_bytes).read_to_end(&mut buf) {
+        return format!("Failed to read '{}': {}", path, e);
+    }
+    String::from_utf8_lossy(&buf).chars().take(max_chars).collect()
+}
+
+pub fn build_safe_fetch_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .user_agent("MIKO/1.3")
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.error("Too many redirects")
+            } else if let Err(msg) = is_safe_fetch_url(attempt.url().as_str()) {
+                attempt.error(msg)
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()
+        .map_err(|e| format!("Error building HTTP client: {}", e))
+}
+
+fn shared_safe_fetch_client() -> Result<&'static reqwest::Client, String> {
+    static FETCH_CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    FETCH_CLIENT
+        .get_or_init(|| build_safe_fetch_client(10))
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
 async fn fetch_webpage_async(url: &str) -> String {
     if let Err(e) = is_safe_fetch_url(url) {
         return e;
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent("MIKO/1.3")
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = match shared_safe_fetch_client() {
+        Ok(c) => c,
+        Err(e) => return e,
+    };
     let mut resp = match client.get(url).send().await {
         Ok(r) => r,
         Err(e) => return format!("Error fetching URL: {}", e),
@@ -3568,12 +3606,6 @@ fn encode_rgb_jpeg_b64(img: &image::RgbImage, max_width: u32) -> Result<String, 
         .write_to(&mut buf, image::ImageFormat::Jpeg)
         .map_err(|e| e.to_string())?;
     Ok(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
-}
-
-fn capture_screen_b64() -> Result<(String, u32, u32), String> {
-    let (rgb, _, _, orig_w, orig_h) = hands::capture_primary_rgb()?;
-    let b64 = encode_rgb_jpeg_b64(&rgb, 1280)?;
-    Ok((b64, orig_w, orig_h))
 }
 
 /// Runs calibrated 2-stage 1:1 zoom vision grounding and returns

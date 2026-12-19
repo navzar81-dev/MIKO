@@ -1767,7 +1767,6 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
                 had_tool_error: turn.had_tool_error,
                 had_user_denial: turn.had_user_denial,
                 hit_max_steps: turn.hit_max_steps,
-                tool_events: turn.tool_events.clone(),
             };
             if cfg_learning.enabled && learning::should_reflect(&trace_summary, &clean) {
                 let app_learn = app.clone();
@@ -3055,20 +3054,25 @@ fn set_workspace_always_on_top(app: AppHandle, pinned: bool) {
     }
 }
 
-#[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
+pub fn validate_external_url(url: &str) -> Result<&str, String> {
     let clean = url.trim();
     if !(clean.starts_with("https://") || clean.starts_with("http://")) {
         return Err("Only http:// and https:// URLs are allowed.".to_string());
     }
-    if clean.contains('"') || clean.contains('\n') || clean.contains('\r') {
+    if clean.chars().any(|c| c.is_control() || c == '"') {
         return Err("Invalid characters in URL.".to_string());
     }
+    Ok(clean)
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let clean = validate_external_url(&url)?;
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", clean])
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", clean])
             .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|e| format!("Failed to open URL: {}", e))?;
@@ -3780,7 +3784,8 @@ async fn execute_scheduled_job_internal(
     if job.delivery == "voice_toast" && cfg_voice.tts_enabled {
         let v = state.voice.clone();
         let vc = cfg_voice.clone();
-        let spoken = format!("Scheduled update for {}: {}", job.name, clean_reply);
+        let summary = voice::summarize_for_speech(&clean_reply);
+        let spoken = format!("Scheduled update for {}: {}", job.name, summary);
         let _ = tokio::task::spawn_blocking(move || v.speak_blocking(&spoken, &vc)).await;
     }
     Ok(clean_reply)
@@ -6426,5 +6431,92 @@ mod tests {
         let (q_out, q_active) = quiet_gate.process_frame(&soft_quiet_frame, 0.35, 0.0);
         assert!(q_active);
         assert!(q_out.iter().any(|&s| s == 450));
+    }
+
+    #[test]
+    fn validate_external_url_enforces_http_and_safe_chars() {
+        assert_eq!(
+            validate_external_url("  https://example.com/path?a=1&b=2  ").unwrap(),
+            "https://example.com/path?a=1&b=2"
+        );
+        assert!(validate_external_url("http://example.com").is_ok());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_external_url("https://example.com/\"bad").is_err());
+        assert!(validate_external_url("https://example.com/\ncalc").is_err());
+        assert!(validate_external_url("https://example.com/\0").is_err());
+    }
+
+    #[test]
+    fn read_file_capped_limits_large_files() {
+        let dir = std::env::temp_dir().join("miko_phase1_read_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("big.txt");
+        let data = "A".repeat(200_000);
+        std::fs::write(&p, &data).unwrap();
+        let out = tools::read_file_capped(&p.to_string_lossy(), 65_536, 16_000);
+        assert_eq!(out.len(), 16_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_fetch_client_blocks_redirect_to_loopback() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9999/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt.block_on(async {
+            let client = tools::build_safe_fetch_client(5).unwrap();
+            client
+                .get(format!("http://127.0.0.1:{}/", port))
+                .send()
+                .await
+                .unwrap_err()
+        });
+        let _ = handle.join();
+        assert!(
+            err.to_string().contains("private or local host") || err.is_redirect(),
+            "unexpected error: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn save_config_concurrent_threads_remain_valid_json() {
+        let dir = std::env::temp_dir().join("miko_phase3_cfg_race");
+        let _ = std::fs::create_dir_all(&dir);
+        let orig_profile = std::env::var_os("USERPROFILE");
+        std::env::set_var("USERPROFILE", &dir);
+        let cfg = config::MikoConfig::default();
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let c = cfg.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..5 {
+                        config::save_config(&c);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let saved = std::fs::read_to_string(dir.join(".miko-rust").join("config.json")).unwrap();
+        assert!(serde_json::from_str::<config::MikoConfig>(&saved).is_ok());
+        if let Some(v) = orig_profile {
+            std::env::set_var("USERPROFILE", v);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -127,6 +127,7 @@ impl McpManager {
         self.statuses.lock().await.clear();
         self.tool_map.lock().await.clear();
 
+        let mut join_set = tokio::task::JoinSet::new();
         for srv in servers {
             if srv.name.trim().is_empty() {
                 continue;
@@ -144,7 +145,18 @@ impl McpManager {
                 );
                 continue;
             }
-            match connect_and_list(srv).await {
+            let srv_owned = srv.clone();
+            join_set.spawn(async move {
+                let res = connect_and_list(&srv_owned).await;
+                (srv_owned, res)
+            });
+        }
+
+        while let Some(joined) = join_set.join_next().await {
+            let Ok((srv, res)) = joined else {
+                continue;
+            };
+            match res {
                 Ok((conn, raw_tools)) => {
                     let mut discovered = Vec::new();
                     let mut tmap = self.tool_map.lock().await;
@@ -235,6 +247,7 @@ impl McpManager {
             return format!("MCP server '{}' is not connected.", srv_name);
         };
         let mut conn = conn_arc.lock().await;
+        let is_stdio = matches!(&*conn, TransportConn::Stdio(_));
         let rpc_res = match tokio::time::timeout(
             std::time::Duration::from_secs(30),
             rpc_call(&mut conn, "tools/call", json!({"name": orig_name, "arguments": args})),
@@ -242,7 +255,17 @@ impl McpManager {
         .await
         {
             Ok(r) => r,
-            Err(_) => return format!("MCP error ({}): timed out after 30s", exposed_name),
+            Err(_) => {
+                drop(conn);
+                if is_stdio {
+                    self.conns.lock().await.remove(&srv_name);
+                    if let Some(st) = self.statuses.lock().await.get_mut(&srv_name) {
+                        st.connected = false;
+                        st.status_text = "Timed out (reload MCP to reconnect)".to_string();
+                    }
+                }
+                return format!("MCP error ({}): timed out after 30s", exposed_name);
+            }
         };
         match rpc_res {
             Ok(res) => {
@@ -356,7 +379,7 @@ async fn rpc_call(conn: &mut TransportConn, method: &str, params: Value) -> Resu
             sc.stdin.flush().await.map_err(|e| e.to_string())?;
 
             let mut line = String::new();
-            for _ in 0..30 {
+            loop {
                 line.clear();
                 let n = sc
                     .stdout
@@ -375,7 +398,6 @@ async fn rpc_call(conn: &mut TransportConn, method: &str, params: Value) -> Resu
                     }
                 }
             }
-            Err("No matching JSON-RPC response".to_string())
         }
         TransportConn::Http {
             url,

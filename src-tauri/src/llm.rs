@@ -665,16 +665,6 @@ pub async fn complete_json_prompt_with_usage(
     }
 }
 
-pub async fn complete_json_prompt(
-    cfg: &LLMConfig,
-    system_prompt: &str,
-    user_prompt: &str,
-) -> Result<String, String> {
-    complete_json_prompt_with_usage(cfg, system_prompt, user_prompt)
-        .await
-        .map(|(txt, _)| txt)
-}
-
 async fn emit_reply_chunk(
     on_status: &mut StatusCb<'_>,
     raw_visible_acc: &str,
@@ -2708,12 +2698,6 @@ pub async fn analyze_image_with_usage(
         thoughts_tokens: data.pointer("/usage/completion_tokens_details/reasoning_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
     };
     Ok((data["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string(), usage))
-}
-
-pub async fn analyze_image(cfg: &LLMConfig, prompt: &str, image_b64: &str) -> Result<String, String> {
-    analyze_image_with_usage(cfg, prompt, image_b64)
-        .await
-        .map(|(txt, _)| txt)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
