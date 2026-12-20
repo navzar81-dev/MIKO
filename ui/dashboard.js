@@ -1314,6 +1314,7 @@ async function loadSettingsTab() {
   document.getElementById("d-tts-pitch-val").textContent = `${pitchVal >= 0 ? "+" : ""}${pitchVal} Hz`;
   document.getElementById("d-wake-phrases").value = (currentConfig.voice.wake_phrases || []).join(", ");
   document.getElementById("d-y-offset").value = currentConfig.ui.notch_y_offset ?? 6;
+  refreshMikoBrowserStatus();
   document.getElementById("d-tts").checked = Boolean(currentConfig.voice.tts_enabled);
   document.getElementById("d-wake").checked = Boolean(currentConfig.voice.wake_enabled);
   document.getElementById("d-barge-in").checked = currentConfig.voice.voice_barge_in !== false;
@@ -1688,6 +1689,42 @@ async function saveDashboardSettings(silent = false) {
 
 document.getElementById("btn-dash-save-cfg").addEventListener("click", () => {
   saveDashboardSettings(false);
+});
+
+async function refreshMikoBrowserStatus() {
+  const statusEl = document.getElementById("d-browser-status");
+  const toggleBtn = document.getElementById("btn-browser-toggle");
+  if (!statusEl) return;
+  try {
+    const st = await invoke("get_miko_browser_status");
+    if (st.open_tabs === 0) {
+      statusEl.textContent = "No tabs open · Isolated WebView2 profile ready.";
+      if (toggleBtn) toggleBtn.textContent = "Open Browser";
+    } else {
+      statusEl.textContent = `${st.open_tabs} tab(s) open · ${st.any_visible ? "Visible" : "Hidden in background"}`;
+      if (toggleBtn) toggleBtn.textContent = st.any_visible ? "Hide Browser" : "Show Browser";
+    }
+  } catch (_) {}
+}
+
+document.getElementById("btn-browser-toggle")?.addEventListener("click", async () => {
+  try {
+    const msg = await invoke("toggle_miko_browser_visibility");
+    showToast(msg);
+    await refreshMikoBrowserStatus();
+  } catch (err) {
+    showToast(String(err), true);
+  }
+});
+
+document.getElementById("btn-browser-clear")?.addEventListener("click", async () => {
+  try {
+    const msg = await invoke("clear_miko_browser_profile");
+    showToast(msg);
+    await refreshMikoBrowserStatus();
+  } catch (err) {
+    showToast(String(err), true);
+  }
 });
 
 // Token Usage Analytics

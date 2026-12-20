@@ -5,6 +5,13 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.6] - 2026-12-20
+
+### Added
+- **MIKO Built-In Browser (`browser.rs`, `tools.rs`, `guardrails.rs`, `ui/dashboard.html`, `ui/dashboard.js`)**: Added an isolated WebView2 browser (`~/.miko-rust/browser_profile`) with hidden background research and visible live browsing (`browser_open`, `browser_navigate`, `browser_show`, `browser_hide`, `browser_close`), DOM extraction and interaction (`browser_extract`, `browser_inspect`, `browser_click`, `browser_type`, `browser_wait`), multi-tab management (`browser_new_tab`, `browser_list_tabs`, `browser_switch_tab`, `browser_close_tab`), `<untrusted_external_data>` injection wrapping, and Dashboard browser controls.
+- **Canvas-First Tool (`tools.rs`, `config.rs`, `lib.rs`)**: Added `publish_to_canvas` so itineraries, comparison tables, and reports open in MIKO Workspace Canvas for review first, and restricted `word_write_draft` to explicit Microsoft Word requests.
+- **Calendar & Window-OCR Precision (`hands.rs`, `lib.rs`)**: Scoped `click_text` OCR to the active target window rectangle, blocked ambiguous bare day-number clicks on multi-month calendars, and added `unminimize()` when restoring Workspace and Dashboard windows.
+
 ## [1.9.5] - 2026-12-19
 
 ### Added

@@ -266,8 +266,83 @@ pub fn tool_schemas() -> Vec<Value> {
             "parameters": {"type": "object", "properties": {"keys": {"type": "array", "items": {"type": "string"}}, "window_title": {"type": "string"}}, "required": ["keys"]}
         }),
         json!({
+            "name": "publish_to_canvas",
+            "description": "Publish a formatted Markdown report, itinerary, comparison table, or plan directly into MIKO's Workspace Canvas for the user to review first. ALWAYS use this for itineraries, tables, plans, or when the user mentions 'canvas' or 'workspace'—unless the user explicitly asks for Microsoft Word.",
+            "parameters": {"type": "object", "properties": {"title": {"type": "string", "description": "Short report/itinerary title"}, "markdown": {"type": "string", "description": "Full GitHub-flavored Markdown content (with headings, | tables |, bullets, and links)"}}, "required": ["title", "markdown"]}
+        }),
+        json!({
+            "name": "browser_open",
+            "description": "Open MIKO's own built-in isolated WebView2 browser window (visible=false for hidden background research, visible=true so the user can watch or sign in). Never touches the user's personal Chrome/Edge tabs.",
+            "parameters": {"type": "object", "properties": {"url": {"type": "string", "description": "Optional initial http:// or https:// URL"}, "visible": {"type": "boolean", "description": "true to show the window on screen, false (default) for hidden background mode"}}, "required": []}
+        }),
+        json!({
+            "name": "browser_navigate",
+            "description": "Navigate MIKO's built-in browser to an http:// or https:// URL (opens it automatically if not open yet).",
+            "parameters": {"type": "object", "properties": {"url": {"type": "string", "description": "Target http:// or https:// URL"}, "visible": {"type": "boolean", "description": "Optional: true to show window, false to keep hidden"}}, "required": ["url"]}
+        }),
+        json!({
+            "name": "browser_show",
+            "description": "Make MIKO's built-in browser window visible and bring it to the foreground.",
+            "parameters": {"type": "object", "properties": {}, "required": []}
+        }),
+        json!({
+            "name": "browser_hide",
+            "description": "Hide MIKO's built-in browser window into the background while keeping its session alive.",
+            "parameters": {"type": "object", "properties": {}, "required": []}
+        }),
+        json!({
+            "name": "browser_close",
+            "description": "Close MIKO's built-in browser window completely.",
+            "parameters": {"type": "object", "properties": {}, "required": []}
+        }),
+        json!({
+            "name": "browser_extract",
+            "description": "Extract clean text, Markdown tables, or links from the active (or specified) MIKO Browser tab—works on JS-rendered pages in the background.",
+            "parameters": {"type": "object", "properties": {"mode": {"type": "string", "description": "all (default), tables, or links"}, "tab_id": {"type": "string"}}, "required": []}
+        }),
+        json!({
+            "name": "browser_inspect",
+            "description": "List visible interactive elements (buttons, links, inputs, selectors) in MIKO Browser for accurate clicking or typing.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "Optional text filter"}, "tab_id": {"type": "string"}}, "required": []}
+        }),
+        json!({
+            "name": "browser_click",
+            "description": "Click an element inside MIKO Browser by CSS selector or visible text without moving the user's physical mouse.",
+            "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": "CSS selector or visible button/link text"}, "tab_id": {"type": "string"}}, "required": ["target"]}
+        }),
+        json!({
+            "name": "browser_type",
+            "description": "Type text into an input/textarea inside MIKO Browser by CSS selector, label, or placeholder without moving the user's cursor.",
+            "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": "CSS selector, aria-label, placeholder, or field name"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "tab_id": {"type": "string"}}, "required": ["target", "text"]}
+        }),
+        json!({
+            "name": "browser_wait",
+            "description": "Wait for MIKO Browser page load completion, or wait until a CSS selector or text appears (up to 15s).",
+            "parameters": {"type": "object", "properties": {"ms": {"type": "integer"}, "selector": {"type": "string"}, "text": {"type": "string"}, "tab_id": {"type": "string"}}, "required": []}
+        }),
+        json!({
+            "name": "browser_new_tab",
+            "description": "Open a new tab in MIKO Browser sharing the same isolated session/cookies.",
+            "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "visible": {"type": "boolean"}}, "required": []}
+        }),
+        json!({
+            "name": "browser_list_tabs",
+            "description": "List all open tabs in MIKO Browser with their tab_id, title, url, and active/visible state.",
+            "parameters": {"type": "object", "properties": {}, "required": []}
+        }),
+        json!({
+            "name": "browser_switch_tab",
+            "description": "Switch the active MIKO Browser tab by tab_id.",
+            "parameters": {"type": "object", "properties": {"tab_id": {"type": "string"}}, "required": ["tab_id"]}
+        }),
+        json!({
+            "name": "browser_close_tab",
+            "description": "Close a specific MIKO Browser tab (or the active tab if omitted).",
+            "parameters": {"type": "object", "properties": {"tab_id": {"type": "string"}}, "required": []}
+        }),
+        json!({
             "name": "word_write_draft",
-            "description": "Write a formatted document/report in Microsoft Word (left open for review unless save_path is specified). Set append=true to continue writing inside the currently open Word document.",
+            "description": "Write a formatted document/report in Microsoft Word (left open for review unless save_path is specified). ONLY call this when the user explicitly asks for Microsoft Word or .docx; for itineraries, tables, or reports to review first, use publish_to_canvas instead. Set append=true to continue writing inside the currently open Word document.",
             "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "content": {"type": "string"}, "save_path": {"type": "string"}, "append": {"type": "boolean"}}, "required": ["title", "content"]}
         }),
         json!({
@@ -625,6 +700,73 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
                 } else {
                     format!("App: {}\nShortcut: {}", win, keys.join(" + "))
                 },
+            }
+        }
+        "publish_to_canvas" => {
+            let title = args["title"].as_str().unwrap_or("MIKO Report");
+            ToolActionPromptInfo {
+                title: "Publish to Workspace Canvas".to_string(),
+                risk: "safe".to_string(),
+                message: "MIKO wants to display a formatted report in MIKO Workspace Canvas.".to_string(),
+                details: format!("Title: {}", clip_detail(title, 120)),
+            }
+        }
+        "browser_open" | "browser_navigate" => {
+            let u = args["url"].as_str().unwrap_or("default page");
+            ToolActionPromptInfo {
+                title: "Open / Navigate MIKO Browser".to_string(),
+                risk: "safe".to_string(),
+                message: "MIKO wants to navigate its built-in browser.".to_string(),
+                details: format!("URL: {}", clip_detail(u, 140)),
+            }
+        }
+        "browser_show" => ToolActionPromptInfo {
+            title: "Show MIKO Browser".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to show its built-in browser window.".to_string(),
+            details: "Make MIKO Browser visible".to_string(),
+        },
+        "browser_hide" => ToolActionPromptInfo {
+            title: "Hide MIKO Browser".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to hide its built-in browser window.".to_string(),
+            details: "Move MIKO Browser to background".to_string(),
+        },
+        "browser_close" => ToolActionPromptInfo {
+            title: "Close MIKO Browser".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to close its built-in browser window.".to_string(),
+            details: "Close MIKO Browser".to_string(),
+        },
+        "browser_extract" | "browser_inspect" | "browser_wait" | "browser_list_tabs" => ToolActionPromptInfo {
+            title: "Read MIKO Browser Page".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to inspect or read content from its built-in browser.".to_string(),
+            details: format!("Tool: {}", name),
+        },
+        "browser_new_tab" | "browser_switch_tab" | "browser_close_tab" => ToolActionPromptInfo {
+            title: "Manage MIKO Browser Tabs".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to manage tabs in its built-in browser.".to_string(),
+            details: format!("Tool: {}", name),
+        },
+        "browser_click" => {
+            let t = args["target"].as_str().unwrap_or("");
+            ToolActionPromptInfo {
+                title: "Click in MIKO Browser".to_string(),
+                risk: "moderate".to_string(),
+                message: "MIKO wants to click an element in its built-in browser.".to_string(),
+                details: format!("Target: {}", clip_detail(t, 120)),
+            }
+        }
+        "browser_type" => {
+            let t = args["target"].as_str().unwrap_or("");
+            let txt = args["text"].as_str().unwrap_or("");
+            ToolActionPromptInfo {
+                title: "Type in MIKO Browser".to_string(),
+                risk: "moderate".to_string(),
+                message: "MIKO wants to type into a field in its built-in browser.".to_string(),
+                details: format!("Field: {} | Text: {}", clip_detail(t, 60), clip_detail(txt, 80)),
             }
         }
         "word_write_draft" => {
@@ -2471,6 +2613,182 @@ async fn execute_tool_inner(
             };
             ov.manager.clear_all(&ov.app);
             "Cleared screen overlay and stopped face tracking.".to_string()
+        }
+        "publish_to_canvas" => {
+            let title = args["title"].as_str().unwrap_or("MIKO Report").trim();
+            let title = if title.is_empty() { "MIKO Report" } else { title };
+            let markdown = args["markdown"].as_str().unwrap_or("").trim();
+            if markdown.is_empty() {
+                return "Error: markdown content cannot be empty.".to_string();
+            }
+            let Some(ov) = overlay else {
+                return "Error: Workspace window handle unavailable.".to_string();
+            };
+            use tauri::{Emitter, Manager};
+            let prompt_txt = ov
+                .app
+                .try_state::<Arc<crate::AppState>>()
+                .and_then(|st| st.last_user_prompt.lock().ok().map(|g| g.clone()))
+                .unwrap_or_default();
+            let artifact = json!({
+                "title": title,
+                "prompt": prompt_txt,
+                "markdown": markdown,
+                "steps": [],
+                "created_at": chrono::Local::now().format("%H:%M").to_string(),
+            });
+            if let Some(st) = ov.app.try_state::<Arc<crate::AppState>>() {
+                if let Ok(mut guard) = st.latest_workspace_artifact.lock() {
+                    *guard = Some(artifact.clone());
+                }
+            }
+            let _ = ov.app.emit("miko-event", json!({"event": "workspace_artifact", "data": artifact}));
+            if let Some(ws_win) = ov.app.get_webview_window("workspace") {
+                let _ = ws_win.unminimize();
+                let _ = ws_win.show();
+                let _ = ws_win.set_focus();
+            }
+            format!("Published '{}' to MIKO Workspace Canvas and opened it for review.", title)
+        }
+        "browser_open" => {
+            if !allow_launch {
+                return "[PERMISSION_BLOCKED] Opening URLs is disabled because 'Open an App or Website' is set to Block.".to_string();
+            }
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let url = args["url"].as_str();
+            let visible = args["visible"].as_bool().unwrap_or(false);
+            crate::browser::open_or_navigate(&ov.app, url, visible)
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_navigate" => {
+            if !allow_launch {
+                return "[PERMISSION_BLOCKED] Opening URLs is disabled because 'Open an App or Website' is set to Block.".to_string();
+            }
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let url = args["url"].as_str().unwrap_or("");
+            let visible = args["visible"].as_bool().unwrap_or_else(|| {
+                use tauri::Manager;
+                ov.app
+                    .get_webview_window(crate::browser::BROWSER_WINDOW_LABEL)
+                    .and_then(|w| w.is_visible().ok())
+                    .unwrap_or(false)
+            });
+            crate::browser::open_or_navigate(&ov.app, Some(url), visible)
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_show" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            crate::browser::set_visibility(&ov.app, true)
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_hide" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            crate::browser::set_visibility(&ov.app, false)
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_close" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            crate::browser::close_browser(&ov.app)
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_extract" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let mode = args["mode"].as_str().unwrap_or("all");
+            let tab_id = args["tab_id"].as_str();
+            crate::browser::extract_page(&ov.app, tab_id, mode)
+                .await
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_inspect" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let query = args["query"].as_str().unwrap_or("");
+            let tab_id = args["tab_id"].as_str();
+            crate::browser::inspect_elements(&ov.app, tab_id, query)
+                .await
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_click" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let target = args["target"].as_str().unwrap_or("");
+            let tab_id = args["tab_id"].as_str();
+            crate::browser::click_element(&ov.app, tab_id, target)
+                .await
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_type" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let target = args["target"].as_str().unwrap_or("");
+            let text = args["text"].as_str().unwrap_or("");
+            let submit = args["submit"].as_bool().unwrap_or(false);
+            let tab_id = args["tab_id"].as_str();
+            crate::browser::type_into_element(&ov.app, tab_id, target, text, submit)
+                .await
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_wait" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let ms = args["ms"].as_u64();
+            let sel = args["selector"].as_str();
+            let txt = args["text"].as_str();
+            let tab_id = args["tab_id"].as_str();
+            crate::browser::wait_for(&ov.app, tab_id, ms, sel, txt)
+                .await
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_new_tab" => {
+            if !allow_launch {
+                return "[PERMISSION_BLOCKED] Opening URLs is disabled because 'Open an App or Website' is set to Block.".to_string();
+            }
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let url = args["url"].as_str();
+            let visible = args["visible"].as_bool().unwrap_or(false);
+            crate::browser::new_tab(&ov.app, url, visible)
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_list_tabs" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let tabs = crate::browser::list_tabs(&ov.app);
+            serde_json::to_string_pretty(&tabs).unwrap_or_else(|_| "[]".to_string())
+        }
+        "browser_switch_tab" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let tab_id = args["tab_id"].as_str().unwrap_or("");
+            crate::browser::switch_tab(&ov.app, tab_id)
+                .unwrap_or_else(|e| format!("Error: {}", e))
+        }
+        "browser_close_tab" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let tab_id = args["tab_id"].as_str();
+            crate::browser::close_tab(&ov.app, tab_id)
+                .unwrap_or_else(|e| format!("Error: {}", e))
         }
         _ => format!("Unknown tool: {}", name),
     }

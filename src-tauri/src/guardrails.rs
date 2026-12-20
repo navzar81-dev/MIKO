@@ -365,6 +365,8 @@ pub fn wrap_untrusted_tool_output(tool_name: &str, output: &str, enabled: bool) 
             | "ui_inspect"
             | "find_text_on_screen"
             | "locate_on_screen"
+            | "browser_extract"
+            | "browser_inspect"
     ) || tool_name.starts_with("mcp_");
     if !is_external {
         return output.to_string();

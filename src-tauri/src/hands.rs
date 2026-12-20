@@ -3272,6 +3272,32 @@ pub fn find_text_on_screen(query: &str, region: Option<&str>) -> Result<String, 
     Ok(format!("{}\n\n[Screen size: {}x{}]", out.join("\n"), w, h))
 }
 
+pub fn is_ambiguous_numeric_ocr_target(query: &str, match_count: usize, region: Option<&str>, occurrence: usize) -> bool {
+    let q = query.trim();
+    let no_region = region.map(|r| r.trim().is_empty()).unwrap_or(true);
+    no_region
+        && occurrence <= 1
+        && match_count > 1
+        && !q.is_empty()
+        && q.len() <= 2
+        && q.chars().all(|c| c.is_ascii_digit())
+}
+
+pub fn foreground_window_bounds_px() -> Option<(i32, i32, i32, i32)> {
+    let hwnd = non_miko_foreground_hwnd();
+    if hwnd == 0 {
+        return None;
+    }
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { GetWindowRect(hwnd as HWND, &mut r) } == 0 {
+        return None;
+    }
+    if r.right - r.left < 40 || r.bottom - r.top < 40 {
+        return None;
+    }
+    Some((r.left, r.top, r.right, r.bottom))
+}
+
 /// Locates visible text on screen using offline Windows WinRT OCR and clicks its exact center with pre/post verification.
 pub fn click_text(
     text: &str,
@@ -3284,16 +3310,27 @@ pub fn click_text(
     if q.is_empty() {
         return Err("Provide non-empty text to click.".to_string());
     }
+    let mut win_bounds: Option<(i32, i32, i32, i32)> = None;
     if let Some(wt) = window_title.filter(|s| !s.trim().is_empty()) {
         let _ = focus_window(wt);
         wait_ms(180);
+        win_bounds = foreground_window_bounds_px();
+    } else if region.map(|r| r.trim().is_empty()).unwrap_or(true) {
+        win_bounds = foreground_window_bounds_px();
     }
     let cap = capture_primary_rgb()?;
     let (ref rgb, mon_x, mon_y, w, h) = cap;
     let all_lines = ocr_screen_lines_from_image(rgb, mon_x, mon_y)?;
     let in_region: Vec<OcrLine> = all_lines
         .into_iter()
-        .filter(|l| matches_ocr_region(l, region, mon_x, mon_y, w, h))
+        .filter(|l| {
+            if let Some((wx1, wy1, wx2, wy2)) = win_bounds {
+                if l.cx < wx1 || l.cx > wx2 || l.cy < wy1 || l.cy > wy2 {
+                    return false;
+                }
+            }
+            matches_ocr_region(l, region, mon_x, mon_y, w, h)
+        })
         .collect();
 
     let mut matches: Vec<(u32, OcrLine)> = in_region
@@ -3343,6 +3380,14 @@ pub fn click_text(
             } else {
                 preview.join("; ")
             }
+        ));
+    }
+
+    if is_ambiguous_numeric_ocr_target(q, matches.len(), region, occurrence) {
+        return Err(format!(
+            "Error: Ambiguous numeric target '{}' matched {} places on screen (such as a multi-month calendar). Do NOT click bare day numbers with click_text — use ui_inspect(dom_only=true, query='<Month Day>') + ui_click, or browser_inspect + browser_click, or pass an explicit region/occurrence.",
+            q,
+            matches.len()
         ));
     }
 

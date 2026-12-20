@@ -165,6 +165,19 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "draw_on_screen",
         "track_faces_on_screen",
         "clear_screen_overlay",
+        "publish_to_canvas",
+        "browser_open",
+        "browser_navigate",
+        "browser_show",
+        "browser_hide",
+        "browser_close",
+        "browser_extract",
+        "browser_inspect",
+        "browser_wait",
+        "browser_new_tab",
+        "browser_list_tabs",
+        "browser_switch_tab",
+        "browser_close_tab",
     ] {
         m.insert(t.to_string(), "allow".to_string());
     }
@@ -183,6 +196,8 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "type_into_field",
         "press_hotkey",
         "word_write_draft",
+        "browser_click",
+        "browser_type",
         "create_schedule",
         "delete_schedule",
     ] {
