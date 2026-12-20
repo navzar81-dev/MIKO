@@ -2562,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "miko-rust"
-version = "1.9.5"
+version = "1.9.6"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -2587,6 +2587,8 @@ dependencies = [
  "tts",
  "tungstenite",
  "webpki-roots",
+ "webview2-com",
+ "windows-core 0.62.2",
  "windows-sys 0.59.0",
  "xcap",
 ]

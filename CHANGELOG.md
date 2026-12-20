@@ -5,6 +5,13 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.7] - 2026-12-20
+
+### Added
+- **Native WebView2 `ExecuteScript` Bridge (`Cargo.toml`, `browser.rs`)**: Replaced the 4 KB `document.title` bridge with `ICoreWebView2::ExecuteScript` via `webview2-com` (`0.39.1`), removing JSON truncation crashes on complex booking pages like MakeMyTrip.
+- **`@ref` DOM Snapshots & React Widget Support (`browser.rs`, `tools.rs`, `lib.rs`)**: Upgraded `browser_inspect` to assign `@1..@90` refs across React booking widgets (`gridcell`, `option`, `tab`, `radio`, `combobox`, `aria-label`, `data-cy`) with `Visible Headers/Months`; updated `browser_click`/`browser_type` to accept `@ref` IDs directly and return post-action `Visible Calendar Months` and `Dropdown Options`.
+- **Bare Day-Number Vision Fallback Guard (`tools.rs`, `lib.rs`)**: Blocked `click_text` from escalating bare 1–2 digit numbers (`16`, `26`) to screenshot vision and kept MIKO Browser actions on `browser_inspect` → `browser_click("@ref")`.
+
 ## [1.9.6] - 2026-12-20
 
 ### Added

@@ -302,18 +302,18 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "browser_inspect",
-            "description": "List visible interactive elements (buttons, links, inputs, selectors) in MIKO Browser for accurate clicking or typing.",
-            "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "Optional text filter"}, "tab_id": {"type": "string"}}, "required": []}
+            "description": "Scan visible interactive elements in MIKO Browser (buttons, links, inputs, React calendar gridcells, dropdown options, tabs) and return numbered @ref IDs (e.g. @14) plus Visible Headers/Months. Always call this before browser_click / browser_type.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "Optional text filter (e.g. 'May 16', 'Round Trip', 'Search')"}, "tab_id": {"type": "string"}}, "required": []}
         }),
         json!({
             "name": "browser_click",
-            "description": "Click an element inside MIKO Browser by CSS selector or visible text without moving the user's physical mouse.",
-            "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": "CSS selector or visible button/link text"}, "tab_id": {"type": "string"}}, "required": ["target"]}
+            "description": "Click an element inside MIKO Browser by @ref ID (preferred, e.g. '@14'), CSS selector, aria-label, or visible text without moving the user's physical mouse. Returns updated Visible Calendar Months or Dropdown Options.",
+            "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": "@ref ID from browser_inspect (e.g. '@14'), CSS selector, or exact aria-label/text"}, "tab_id": {"type": "string"}}, "required": ["target"]}
         }),
         json!({
             "name": "browser_type",
-            "description": "Type text into an input/textarea inside MIKO Browser by CSS selector, label, or placeholder without moving the user's cursor.",
-            "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": "CSS selector, aria-label, placeholder, or field name"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "tab_id": {"type": "string"}}, "required": ["target", "text"]}
+            "description": "Type text into an input/textarea inside MIKO Browser by @ref ID (preferred, e.g. '@5'), CSS selector, or label without moving the user's cursor. Returns updated Dropdown Options.",
+            "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": "@ref ID (e.g. '@5'), CSS selector, aria-label, or placeholder"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "tab_id": {"type": "string"}}, "required": ["target", "text"]}
         }),
         json!({
             "name": "browser_wait",
@@ -2019,6 +2019,15 @@ async fn execute_tool_inner(
                     out
                 }
                 Err(err) => {
+                    let is_bare_digits = !txt.trim().is_empty()
+                        && txt.trim().len() <= 2
+                        && txt.trim().chars().all(|c| c.is_ascii_digit());
+                    if err.contains("Ambiguous numeric target") || is_bare_digits {
+                        return format!(
+                            "Error: Do NOT click bare number '{}' via screen OCR/vision (calendars and counters have duplicates). If using MIKO Built-In Browser, call browser_inspect + browser_click('@ref'); if using Chrome/Edge, call ui_inspect(dom_only=true) + ui_click.",
+                            txt.trim()
+                        );
+                    }
                     // Tier 3 automatic escalation: Calibrated 2-stage 1:1 zoom vision for unlabeled icons/buttons
                     if btn.eq_ignore_ascii_case("left") && occ <= 1 && !txt.trim().is_empty() {
                         if let Ok((cx, cy, _norm, label, stage_note)) =

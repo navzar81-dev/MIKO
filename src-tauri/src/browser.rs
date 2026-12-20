@@ -5,17 +5,14 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::oneshot;
 
 pub const BROWSER_WINDOW_LABEL: &str = "miko_browser";
 const MAX_TABS: usize = 8;
 
-static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_TAB_NUM: AtomicU64 = AtomicU64::new(2);
-static PENDING_EVALS: LazyLock<Mutex<HashMap<String, oneshot::Sender<String>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 static TAB_LOADING: LazyLock<Mutex<HashMap<String, bool>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static TAB_LIST: LazyLock<Mutex<Vec<String>>> =
@@ -119,7 +116,7 @@ fn build_browser_window(
         } else {
             format!("MIKO Browser ({})", label.trim_start_matches("miko_browser_"))
         })
-        .inner_size(1180.0, 780.0)
+        .inner_size(1240.0, 820.0)
         .min_inner_size(720.0, 480.0)
         .center()
         .visible(visible)
@@ -128,19 +125,6 @@ fn build_browser_window(
             let loading = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
             if let Ok(mut ld) = TAB_LOADING.lock() {
                 ld.insert(label_load.clone(), loading);
-            }
-        })
-        .on_document_title_changed(|_win, title| {
-            if let Some(rest) = title.strip_prefix("__MIKO_RES__:") {
-                if let Some((req_id, payload)) = rest.split_once(':') {
-                    let tx = PENDING_EVALS
-                        .lock()
-                        .ok()
-                        .and_then(|mut m| m.remove(req_id));
-                    if let Some(sender) = tx {
-                        let _ = sender.send(payload.to_string());
-                    }
-                }
             }
         })
         .build()
@@ -329,6 +313,7 @@ pub fn clear_profile(app: &AppHandle) -> Result<String, String> {
     Ok("Cleared MIKO Browser cookies, cache, and session data.".to_string())
 }
 
+/// Runs JS directly via WebView2's native `ICoreWebView2::ExecuteScript` (no 4 KB title cap).
 pub async fn eval_json(
     app: &AppHandle,
     tab_id: Option<&str>,
@@ -339,49 +324,81 @@ pub async fn eval_json(
     let Some(win) = app.get_webview_window(&lbl) else {
         return Err(format!("MIKO Browser tab '{}' is not open. Call browser_open first.", lbl));
     };
-    let req_id = format!("r{}", NEXT_REQ_ID.fetch_add(1, Ordering::SeqCst));
-    let (tx, rx) = oneshot::channel::<String>();
-    if let Ok(mut pending) = PENDING_EVALS.lock() {
-        pending.insert(req_id.clone(), tx);
-    }
 
     let wrapped_js = format!(
         r#"(function() {{
-  var __res;
   try {{
     var __val = (function() {{ {body} }})();
-    __res = JSON.stringify({{ ok: true, data: __val }});
+    return {{ ok: true, data: __val }};
   }} catch (e) {{
-    __res = JSON.stringify({{ ok: false, error: String(e && e.message ? e.message : e) }});
+    return {{ ok: false, error: String(e && e.message ? e.message : e) }};
   }}
-  var __prev = document.title;
-  document.title = "__MIKO_RES__:{req_id}:" + __res;
-  document.title = __prev;
-}})();"#,
-        body = js_body,
-        req_id = req_id
+}})()"#,
+        body = js_body
     );
 
-    if let Err(e) = win.eval(&wrapped_js) {
-        if let Ok(mut pending) = PENDING_EVALS.lock() {
-            pending.remove(&req_id);
-        }
-        return Err(format!("Failed to run script in MIKO Browser: {}", e));
-    }
+    #[cfg(windows)]
+    let raw = {
+        use webview2_com::ExecuteScriptCompletedHandler;
+        use windows_core::HSTRING;
 
-    let raw = match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), rx).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(_)) => return Err("Browser bridge channel closed.".to_string()),
-        Err(_) => {
-            if let Ok(mut pending) = PENDING_EVALS.lock() {
-                pending.remove(&req_id);
+        let (tx, rx) = oneshot::channel::<Result<String, String>>();
+        let tx_cell = Arc::new(Mutex::new(Some(tx)));
+        let script = HSTRING::from(wrapped_js);
+
+        win.with_webview(move |wv| {
+            let core_res = unsafe { wv.controller().CoreWebView2() };
+            match core_res {
+                Ok(core) => {
+                    let tx_cb = tx_cell.clone();
+                    let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, result| {
+                        if let Ok(mut guard) = tx_cb.lock() {
+                            if let Some(sender) = guard.take() {
+                                match hr {
+                                    Ok(()) => {
+                                        let _ = sender.send(Ok(result));
+                                    }
+                                    Err(e) => {
+                                        let _ = sender.send(Err(format!("WebView2 ExecuteScript failed: {}", e)));
+                                    }
+                                }
+                            }
+                        }
+                        Ok(())
+                    }));
+                    let call_res = unsafe { core.ExecuteScript(&script, &handler) };
+                    if let Err(e) = call_res {
+                        if let Ok(mut guard) = tx_cell.lock() {
+                            if let Some(sender) = guard.take() {
+                                let _ = sender.send(Err(format!("ExecuteScript dispatch failed: {}", e)));
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    if let Ok(mut guard) = tx_cell.lock() {
+                        if let Some(sender) = guard.take() {
+                            let _ = sender.send(Err(format!("CoreWebView2 unavailable: {}", e)));
+                        }
+                    }
+                }
             }
-            return Err("Timed out waiting for page script response.".to_string());
+        })
+        .map_err(|e| format!("Failed to access WebView2: {}", e))?;
+
+        match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), rx).await {
+            Ok(Ok(Ok(s))) => s,
+            Ok(Ok(Err(e))) => return Err(e),
+            Ok(Err(_)) => return Err("WebView2 ExecuteScript channel closed.".to_string()),
+            Err(_) => return Err("Timed out waiting for page script response.".to_string()),
         }
     };
 
+    #[cfg(not(windows))]
+    let raw: String = return Err("MIKO Built-In Browser ExecuteScript requires Windows WebView2.".to_string());
+
     let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("Invalid JSON from browser bridge: {}", e))?;
+        .map_err(|e| format!("Invalid JSON from ExecuteScript: {}", e))?;
     if parsed["ok"].as_bool() == Some(true) {
         Ok(parsed["data"].clone())
     } else {
@@ -425,7 +442,7 @@ const links = Array.from(document.querySelectorAll('a[href]'))
 const text = (document.body ? (document.body.innerText || '') : '')
   .replace(/\n{3,}/g, '\n\n')
   .trim()
-  .slice(0, 10000);
+  .slice(0, 12000);
 return { title, url, headings, tables, links, text };
 "#;
     let val = eval_json(app, tab_id, js, 8000).await?;
@@ -470,6 +487,7 @@ return { title, url, headings, tables, links, text };
     Ok(parts.join("\n\n"))
 }
 
+/// Builds an Antigravity-style indexed `@ref` DOM snapshot covering React calendars, pickers, and forms.
 pub async fn inspect_elements(
     app: &AppHandle,
     tab_id: Option<&str>,
@@ -480,67 +498,165 @@ pub async fn inspect_elements(
         r#"
 const q = {q_json};
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-const cssPath = (el) => {{
-  if (el.id) return '#' + CSS.escape(el.id);
-  const dt = el.getAttribute('data-testid');
-  if (dt) return '[data-testid="' + dt.replace(/"/g, '\\"') + '"]';
-  const name = el.getAttribute('name');
-  if (name) return el.tagName.toLowerCase() + '[name="' + name.replace(/"/g, '\\"') + '"]';
-  const aria = el.getAttribute('aria-label');
-  if (aria) return el.tagName.toLowerCase() + '[aria-label="' + aria.replace(/"/g, '\\"') + '"]';
-  const parts = [];
-  let cur = el;
-  while (cur && cur.nodeType === 1 && parts.length < 4) {{
-    let idx = 1;
-    let sib = cur.previousElementSibling;
-    while (sib) {{ if (sib.tagName === cur.tagName) idx++; sib = sib.previousElementSibling; }}
-    parts.unshift(cur.tagName.toLowerCase() + ':nth-of-type(' + idx + ')');
-    cur = cur.parentElement;
-  }}
-  return parts.join(' > ');
-}};
-const els = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"]'));
-const out = [];
-for (const el of els) {{
+const isVisible = (el) => {{
   const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) continue;
-  const label = norm(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '');
-  const tag = el.tagName.toLowerCase();
-  const type = el.getAttribute('type') || '';
-  if (q && !label.toLowerCase().includes(q) && !tag.includes(q)) continue;
-  out.push({{ tag, type, label: label.slice(0, 80), selector: cssPath(el) }});
-  if (out.length >= 50) break;
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  const st = window.getComputedStyle(el);
+  if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+  return true;
+}};
+
+// 1. Collect visible headings & calendar month captions so dates never get misread
+const monthRe = /(january|february|march|april|may|june|july|august|september|october|november|december)\s+20\d\d/i;
+const headers = [];
+const seenHdr = new Set();
+for (const h of document.querySelectorAll('h1,h2,h3,[role="heading"],[class*="Caption"],[class*="caption"],[class*="Month"],[class*="month"]')) {{
+  if (!isVisible(h)) continue;
+  const t = norm(h.innerText);
+  if (!t || t.length > 70 || seenHdr.has(t)) continue;
+  if (monthRe.test(t) || h.matches('h1,h2,h3,[role="heading"]')) {{
+    seenHdr.add(t);
+    headers.push(t);
+    if (headers.length >= 12) break;
+  }}
 }}
-return {{ url: location.href, title: document.title, count: out.length, elements: out }};
+
+// 2. Clear previous refs and assign fresh @1..@90 refs to visible interactive elements
+for (const old of document.querySelectorAll('[data-miko-ref]')) old.removeAttribute('data-miko-ref');
+const sel = [
+  'a', 'button', 'input', 'textarea', 'select',
+  '[role="button"]', '[role="link"]', '[role="textbox"]', '[role="combobox"]',
+  '[role="gridcell"]', '[role="option"]', '[role="tab"]', '[role="radio"]',
+  '[role="checkbox"]', '[role="menuitem"]', '[aria-label]', '[data-cy]'
+].join(',');
+const els = Array.from(document.querySelectorAll(sel));
+const out = [];
+let refNum = 1;
+const seenEls = new Set();
+for (const el of els) {{
+  if (seenEls.has(el) || !isVisible(el)) continue;
+  if (el.getAttribute('aria-disabled') === 'true' || el.disabled) continue;
+  const aria = norm(el.getAttribute('aria-label'));
+  const text = norm(el.innerText);
+  const ph = norm(el.getAttribute('placeholder'));
+  const dataCy = norm(el.getAttribute('data-cy'));
+  const role = norm(el.getAttribute('role')) || el.tagName.toLowerCase();
+  const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') ? norm(el.value) : '';
+  const primary = aria || text || ph || norm(el.getAttribute('title')) || dataCy;
+  if (!primary) continue;
+  if ((el.tagName === 'DIV' || el.tagName === 'SECTION') && !el.getAttribute('role') && primary.length > 90) continue;
+  const hay = (primary + ' ' + text + ' ' + role + ' ' + dataCy + ' ' + val).toLowerCase();
+  if (q && !hay.includes(q)) continue;
+  seenEls.add(el);
+  const ref = '@' + refNum++;
+  el.setAttribute('data-miko-ref', ref.slice(1));
+  out.push({{
+    ref,
+    role,
+    label: primary.slice(0, 80),
+    val: val.slice(0, 40),
+    extra: (aria && text && aria.toLowerCase() !== text.toLowerCase() && text.length <= 40) ? text : ''
+  }});
+  if (out.length >= 90) break;
+}}
+return {{ url: location.href, title: document.title, headers, count: out.length, elements: out }};
 "#,
         q_json = q_json
     );
     let val = eval_json(app, tab_id, &js, 8000).await?;
     let url = val["url"].as_str().unwrap_or("");
     let title = val["title"].as_str().unwrap_or("");
+    let headers: Vec<&str> = val["headers"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
     let lines = val["elements"]
         .as_array()
         .map(|arr| {
             arr.iter()
                 .map(|e| {
-                    format!(
-                        "- <{}{}> \"{}\" -> selector: `{}`",
-                        e["tag"].as_str().unwrap_or("el"),
-                        e["type"].as_str().filter(|s| !s.is_empty()).map(|t| format!(" type={}", t)).unwrap_or_default(),
-                        e["label"].as_str().unwrap_or(""),
-                        e["selector"].as_str().unwrap_or("")
-                    )
+                    let r = e["ref"].as_str().unwrap_or("");
+                    let role = e["role"].as_str().unwrap_or("el");
+                    let lbl = e["label"].as_str().unwrap_or("");
+                    let v = e["val"].as_str().unwrap_or("");
+                    let extra = e["extra"].as_str().unwrap_or("");
+                    let mut suffix = String::new();
+                    if !v.is_empty() {
+                        suffix.push_str(&format!(" (value=\"{}\")", v));
+                    }
+                    if !extra.is_empty() {
+                        suffix.push_str(&format!(" [text=\"{}\"]", extra));
+                    }
+                    format!("{} [{}] \"{}\"{}", r, role, lbl, suffix)
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
         })
         .unwrap_or_default();
+    let hdr_line = if headers.is_empty() {
+        String::new()
+    } else {
+        format!("\nVisible Headers/Months: {}", headers.join(" | "))
+    };
     Ok(format!(
-        "Page: {} ({})\nInteractive elements:\n{}",
+        "Page: {} ({}){}\nInteractive elements (pass \"@ref\" directly to browser_click / browser_type):\n{}",
         title,
         url,
+        hdr_line,
         if lines.is_empty() { "(none matched)".to_string() } else { lines }
     ))
+}
+
+async fn read_post_action_state(app: &AppHandle, tab_id: Option<&str>) -> String {
+    let js = r#"
+const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+const isVisible = (el) => {
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return false;
+  const st = window.getComputedStyle(el);
+  return st && st.display !== 'none' && st.visibility !== 'hidden';
+};
+const monthRe = /(january|february|march|april|may|june|july|august|september|october|november|december)\s+20\d\d/i;
+const months = [];
+const seenM = new Set();
+for (const h of document.querySelectorAll('[class*="Caption"],[class*="caption"],[class*="Month"],[class*="month"],h1,h2,h3,[role="heading"]')) {
+  if (!isVisible(h)) continue;
+  const t = norm(h.innerText);
+  if (t && t.length <= 45 && monthRe.test(t) && !seenM.has(t)) {
+    seenM.add(t);
+    months.push(t);
+  }
+}
+const options = [];
+for (const o of document.querySelectorAll('[role="option"],[role="listbox"] li')) {
+  if (!isVisible(o)) continue;
+  const t = norm(o.innerText);
+  if (t) options.push(t.slice(0, 60));
+  if (options.length >= 6) break;
+}
+return { url: location.href, months, options };
+"#;
+    let Ok(v) = eval_json(app, tab_id, js, 3000).await else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    if let Some(m) = v["months"].as_array() {
+        let ms: Vec<&str> = m.iter().filter_map(|x| x.as_str()).collect();
+        if !ms.is_empty() {
+            parts.push(format!("Visible Calendar Months: {}", ms.join(" | ")));
+        }
+    }
+    if let Some(o) = v["options"].as_array() {
+        let os: Vec<&str> = o.iter().filter_map(|x| x.as_str()).collect();
+        if !os.is_empty() {
+            parts.push(format!("Dropdown Options: {}", os.join("; ")));
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" | {}", parts.join(" | "))
+    }
 }
 
 pub async fn click_element(
@@ -552,27 +668,43 @@ pub async fn click_element(
     let js = format!(
         r#"
 const target = {t_json};
-if (!target) throw new Error('Target selector or text is required.');
+if (!target) throw new Error('Target @ref, CSS selector, or text is required.');
 let el = null;
-try {{ el = document.querySelector(target); }} catch (_) {{}}
+if (/^@\d+$/.test(target)) {{
+  el = document.querySelector('[data-miko-ref="' + target.slice(1) + '"]');
+  if (!el) throw new Error('Ref ' + target + ' no longer exists on page; call browser_inspect again.');
+}}
+if (!el) {{
+  try {{ el = document.querySelector(target); }} catch (_) {{}}
+}}
 if (!el) {{
   const low = target.toLowerCase();
-  const cands = Array.from(document.querySelectorAll('a,button,input[type="submit"],input[type="button"],[role="button"],[role="link"]'));
-  el = cands.find(c => (c.innerText || c.value || c.getAttribute('aria-label') || '').trim().toLowerCase() === low)
-    || cands.find(c => (c.innerText || c.value || c.getAttribute('aria-label') || '').trim().toLowerCase().includes(low));
+  const sel = 'a,button,input[type="submit"],input[type="button"],[role="button"],[role="link"],[role="gridcell"],[role="option"],[role="tab"],[role="radio"],[role="checkbox"],[aria-label],[data-cy]';
+  const cands = Array.from(document.querySelectorAll(sel)).filter(c => {{
+    const r = c.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && c.getAttribute('aria-disabled') !== 'true';
+  }});
+  const labelOf = (c) => (c.getAttribute('aria-label') || c.innerText || c.value || c.getAttribute('title') || c.getAttribute('data-cy') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  el = cands.find(c => labelOf(c) === low) || cands.find(c => labelOf(c).includes(low));
 }}
-if (!el) throw new Error('Element not found: ' + target);
+if (!el) throw new Error('Element not found: ' + target + '. Call browser_inspect to see current @ref targets.');
 el.scrollIntoView({{ block: 'center', behavior: 'instant' }});
+el.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, cancelable: true }}));
+el.dispatchEvent(new MouseEvent('mouseup', {{ bubbles: true, cancelable: true }}));
 el.click();
-return {{ clicked: (el.innerText || el.getAttribute('aria-label') || el.tagName).trim().slice(0, 80), url: location.href }};
+const clickedLabel = (el.getAttribute('aria-label') || el.innerText || el.value || el.tagName).replace(/\s+/g, ' ').trim().slice(0, 80);
+return {{ clicked: clickedLabel, url: location.href }};
 "#,
         t_json = t_json
     );
     let val = eval_json(app, tab_id, &js, 8000).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(320)).await;
+    let state_note = read_post_action_state(app, tab_id).await;
     Ok(format!(
-        "Clicked '{}' on {}",
+        "Clicked '{}' on {}{}",
         val["clicked"].as_str().unwrap_or(target),
-        val["url"].as_str().unwrap_or("")
+        val["url"].as_str().unwrap_or(""),
+        state_note
     ))
 }
 
@@ -590,19 +722,29 @@ pub async fn type_into_element(
 const target = {t_json};
 const val = {v_json};
 const submit = {submit};
-if (!target) throw new Error('Target selector or field label is required.');
+if (!target) throw new Error('Target @ref, selector, or field label is required.');
 let el = null;
-try {{ el = document.querySelector(target); }} catch (_) {{}}
+if (/^@\d+$/.test(target)) {{
+  el = document.querySelector('[data-miko-ref="' + target.slice(1) + '"]');
+  if (!el) throw new Error('Ref ' + target + ' no longer exists on page; call browser_inspect again.');
+}}
+if (!el) {{
+  try {{ el = document.querySelector(target); }} catch (_) {{}}
+}}
 if (!el) {{
   const low = target.toLowerCase();
-  const inputs = Array.from(document.querySelectorAll('input,textarea,[contenteditable="true"],[role="textbox"]'));
+  const inputs = Array.from(document.querySelectorAll('input,textarea,[contenteditable="true"],[role="textbox"],[role="combobox"]')).filter(i => {{
+    const r = i.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }});
   el = inputs.find(i => {{
-    const hay = [i.getAttribute('aria-label'), i.getAttribute('placeholder'), i.getAttribute('name'), i.id].filter(Boolean).join(' ').toLowerCase();
+    const hay = [i.getAttribute('aria-label'), i.getAttribute('placeholder'), i.getAttribute('name'), i.id, i.getAttribute('data-cy')].filter(Boolean).join(' ').toLowerCase();
     return hay.includes(low);
   }});
 }}
-if (!el) throw new Error('Input field not found: ' + target);
+if (!el) throw new Error('Input field not found: ' + target + '. Call browser_inspect to see current @ref targets.');
 el.scrollIntoView({{ block: 'center', behavior: 'instant' }});
+el.click();
 el.focus();
 if (el.isContentEditable) {{
   el.textContent = val;
@@ -625,11 +767,16 @@ return {{ field: (el.getAttribute('aria-label') || el.getAttribute('placeholder'
         submit = if submit { "true" } else { "false" }
     );
     let val = eval_json(app, tab_id, &js, 8000).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    let state_note = read_post_action_state(app, tab_id).await;
     Ok(format!(
-        "Typed into '{}'{}",
+        "Typed into '{}'{} {}",
         val["field"].as_str().unwrap_or(target),
-        if submit { " and submitted." } else { "." }
-    ))
+        if submit { " and submitted." } else { "." },
+        state_note.trim_start()
+    )
+    .trim()
+    .to_string())
 }
 
 pub async fn wait_for(
