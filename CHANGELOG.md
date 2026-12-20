@@ -5,6 +5,12 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.8] - 2026-12-20
+
+### Added
+- Visual Set-of-Mark (`[N]`) browser subagent (`browser_task`), `elementFromPoint` occlusion filtering, innermost-leaf clicking, bidi mark stripping, section context grouping, `browser_scroll`, and `LiveLoopGuard` in Gemini Live.
+- Smart skill discovery (`search_skills` + query-aware `catalog_for_query`), one-click GitHub Skill Store with safety scanning (`install_skill_from_github`), and Workspace Canvas Live HTML Preview (`publish_html_preview` via local `127.0.0.1` loopback server for interactive presentations, Three.js 3D, and Chart.js/D3 dashboards).
+
 ## [1.9.7] - 2026-12-20
 
 ### Added

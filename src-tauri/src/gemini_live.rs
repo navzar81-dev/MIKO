@@ -18,6 +18,80 @@ pub const LIVE_WS_HOST: &str = "generativelanguage.googleapis.com";
 pub const LIVE_WS_PATH: &str =
     "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
+/// Prevents Gemini Live from looping on repeated or oscillating tool calls within a single user turn.
+pub struct LiveLoopGuard {
+    turn_steps: usize,
+    recent_sigs: Vec<String>,
+    browser_clicks: usize,
+}
+
+impl LiveLoopGuard {
+    pub fn new() -> Self {
+        Self {
+            turn_steps: 0,
+            recent_sigs: Vec::new(),
+            browser_clicks: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.turn_steps = 0;
+        self.recent_sigs.clear();
+        self.browser_clicks = 0;
+    }
+
+    pub fn check_and_record(&mut self, name: &str, args: &Value) -> Option<String> {
+        self.turn_steps = self.turn_steps.saturating_add(1);
+        if self.turn_steps > 12 {
+            return Some(
+                "[LOOP_STOPPED] Reached maximum 12 tool steps for this turn. Stop calling tools and tell the user concisely where you are stuck."
+                    .to_string(),
+            );
+        }
+        if name == "browser_click" {
+            self.browser_clicks = self.browser_clicks.saturating_add(1);
+            if self.browser_clicks >= 6 {
+                return Some(
+                    "[LOOP_STOPPED] Too many manual browser_click calls in one turn. Stop clicking and delegate the goal to `browser_task(goal, url, visible)` or tell the user where you are stuck."
+                        .to_string(),
+                );
+            }
+        }
+        let sig = format!("{}|{}", name, args);
+        self.recent_sigs.push(sig);
+        let n = self.recent_sigs.len();
+        if n >= 3
+            && self.recent_sigs[n - 1] == self.recent_sigs[n - 2]
+            && self.recent_sigs[n - 2] == self.recent_sigs[n - 3]
+        {
+            return Some(format!(
+                "[LOOP_STOPPED] Repeated '{}' 3 times with identical arguments. Stop calling tools and inform the user.",
+                name
+            ));
+        }
+        if n >= 4
+            && self.recent_sigs[n - 1] == self.recent_sigs[n - 3]
+            && self.recent_sigs[n - 2] == self.recent_sigs[n - 4]
+        {
+            return Some(
+                "[LOOP_STOPPED] Detected a 2-step repeating tool loop. Stop calling tools and tell the user where you are stuck."
+                    .to_string(),
+            );
+        }
+        if n >= 6
+            && self.recent_sigs[n - 1] == self.recent_sigs[n - 4]
+            && self.recent_sigs[n - 2] == self.recent_sigs[n - 5]
+            && self.recent_sigs[n - 3] == self.recent_sigs[n - 6]
+        {
+            return Some(
+                "[LOOP_STOPPED] Detected a 3-step repeating tool loop. Stop calling tools and tell the user where you are stuck."
+                    .to_string(),
+            );
+        }
+        None
+    }
+}
+
 pub fn resolve_live_api_key(voice_cfg: &VoiceConfig, llm_cfg: &LLMConfig) -> Option<String> {
     let explicit = voice_cfg.gemini_live_api_key.trim();
     if !explicit.is_empty() {
@@ -1013,6 +1087,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
     };
     let mut speech_gate = LiveSpeechGate::new();
     let mut raw_vad_buf: Vec<i16> = Vec::with_capacity(2048);
+    let loop_guard = Arc::new(Mutex::new(LiveLoopGuard::new()));
 
     while params.voice.in_conversation.load(Ordering::SeqCst) {
         let mut did_work = false;
@@ -1158,6 +1233,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
                         &mut echo_gate,
                         &params,
                         &tool_tx,
+                        &loop_guard,
                         &mut cur_user_transcript,
                         &mut last_user_prompt,
                         &mut cur_ai_transcript,
@@ -1180,6 +1256,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
                             &mut echo_gate,
                             &params,
                             &tool_tx,
+                            &loop_guard,
                             &mut cur_user_transcript,
                             &mut last_user_prompt,
                             &mut cur_ai_transcript,
@@ -1282,6 +1359,7 @@ fn handle_server_event(
     echo_gate: &mut EchoGate,
     params: &LiveSessionParams,
     tool_tx: &mpsc::Sender<Vec<(String, String, String)>>,
+    loop_guard: &Arc<Mutex<LiveLoopGuard>>,
     cur_user_transcript: &mut String,
     last_user_prompt: &mut String,
     cur_ai_transcript: &mut String,
@@ -1361,6 +1439,9 @@ fn handle_server_event(
         if !u.is_empty() {
             *last_user_prompt = u.clone();
             cur_user_transcript.clear();
+            if let Ok(mut lg) = loop_guard.lock() {
+                lg.reset();
+            }
             (params.on_ui_event)(LiveUiEvent::UserTranscript(u));
         }
         *tool_in_flight = true;
@@ -1371,9 +1452,22 @@ fn handle_server_event(
         let exec = params.exec_tool.clone();
         let ui_cb = params.on_ui_event.clone();
         let tx = tool_tx.clone();
+        let lg_c = loop_guard.clone();
         params.rt_handle.spawn(async move {
             let mut results = Vec::with_capacity(calls.len());
             for call in calls {
+                if let Some(stop_msg) = lg_c
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.check_and_record(&call.name, &call.args))
+                {
+                    (ui_cb)(LiveUiEvent::Info {
+                        title: "Loop Guard Stopped Tool".to_string(),
+                        body: stop_msg.clone(),
+                    });
+                    results.push((call.id, call.name, stop_msg));
+                    continue;
+                }
                 (ui_cb)(LiveUiEvent::ToolCall {
                     name: call.name.clone(),
                     args: call.args.clone(),
@@ -1403,6 +1497,11 @@ fn handle_server_event(
                 user_prompt: last_user_prompt.clone(),
                 reply,
             });
+        }
+        if !*tool_in_flight {
+            if let Ok(mut lg) = loop_guard.lock() {
+                lg.reset();
+            }
         }
         *last_activity = now;
     }

@@ -92,6 +92,11 @@ pub fn tool_schemas() -> Vec<Value> {
             "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
         }),
         json!({
+            "name": "search_skills",
+            "description": "Search all indexed MIKO skills (bundled, custom, and local .agents/skills) by keyword or topic (e.g. 'presentation slides', 'threejs 3d', 'frontend design', 'charts', 'pptx') before loading one with load_skill.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "Keywords or goal to match"}, "limit": {"type": "integer", "description": "Max matches to return (default 8, max 20)"}}, "required": ["query"]}
+        }),
+        json!({
             "name": "save_memory",
             "description": "Save a long-term note or preference to persistent memory.",
             "parameters": {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}
@@ -269,6 +274,21 @@ pub fn tool_schemas() -> Vec<Value> {
             "name": "publish_to_canvas",
             "description": "Publish a formatted Markdown report, itinerary, comparison table, or plan directly into MIKO's Workspace Canvas for the user to review first. ALWAYS use this for itineraries, tables, plans, or when the user mentions 'canvas' or 'workspace'—unless the user explicitly asks for Microsoft Word.",
             "parameters": {"type": "object", "properties": {"title": {"type": "string", "description": "Short report/itinerary title"}, "markdown": {"type": "string", "description": "Full GitHub-flavored Markdown content (with headings, | tables |, bullets, and links)"}}, "required": ["title", "markdown"]}
+        }),
+        json!({
+            "name": "publish_html_preview",
+            "description": "Publish an interactive HTML/CSS/JS presentation, Three.js 3D scene, animated website, or Chart.js/D3 dashboard directly into MIKO Workspace Canvas Live Preview (and save a copy to Documents\\MIKO Previews).",
+            "parameters": {"type": "object", "properties": {"title": {"type": "string", "description": "Short title for the presentation or interactive page"}, "html": {"type": "string", "description": "Complete self-contained HTML5 document (<!DOCTYPE html>...)"}, "summary": {"type": "string", "description": "Optional brief Markdown notes or outline for the Notes tab"}}, "required": ["title", "html"]}
+        }),
+        json!({
+            "name": "browser_task",
+            "description": "PREFERRED for ANY multi-step website task, booking search (flights/hotels), form filling, or comparison inside MIKO's Built-In Browser. Delegates the entire goal to a dedicated visual Set-of-Mark Browser Agent (powered by your stronger reasoning/vision model) with occlusion-filtered @ref elements, section context, loop/stall breakers, and payment safety pauses. Automatically publishes rich tables to MIKO Workspace Canvas.",
+            "parameters": {"type": "object", "properties": {"goal": {"type": "string", "description": "Complete task goal with exact cities, dates, year, passenger breakdown, and output format"}, "url": {"type": "string", "description": "Optional starting http:// or https:// URL (or direct search URL)"}, "visible": {"type": "boolean", "description": "true to show MIKO Browser window so the user can watch, false for hidden background research"}}, "required": ["goal"]}
+        }),
+        json!({
+            "name": "browser_scroll",
+            "description": "Scroll the active MIKO Browser page (down, up, top, or bottom).",
+            "parameters": {"type": "object", "properties": {"direction": {"type": "string", "description": "down (default), up, top, or bottom"}, "tab_id": {"type": "string"}}, "required": []}
         }),
         json!({
             "name": "browser_open",
@@ -711,6 +731,30 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
                 details: format!("Title: {}", clip_detail(title, 120)),
             }
         }
+        "publish_html_preview" => {
+            let title = args["title"].as_str().unwrap_or("MIKO Live Preview");
+            ToolActionPromptInfo {
+                title: "Publish Live HTML Preview".to_string(),
+                risk: "safe".to_string(),
+                message: "MIKO wants to render an interactive HTML presentation or visual page in Workspace Canvas.".to_string(),
+                details: format!("Title: {}", clip_detail(title, 120)),
+            }
+        }
+        "browser_task" => {
+            let g = args["goal"].as_str().unwrap_or("");
+            ToolActionPromptInfo {
+                title: "Run Visual Browser Agent".to_string(),
+                risk: "safe".to_string(),
+                message: "MIKO wants to run a guided visual browser task in its isolated built-in browser.".to_string(),
+                details: format!("Goal: {}", clip_detail(g, 140)),
+            }
+        }
+        "browser_scroll" => ToolActionPromptInfo {
+            title: "Scroll MIKO Browser".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to scroll its built-in browser page.".to_string(),
+            details: format!("Direction: {}", args["direction"].as_str().unwrap_or("down")),
+        },
         "browser_open" | "browser_navigate" => {
             let u = args["url"].as_str().unwrap_or("default page");
             ToolActionPromptInfo {
@@ -826,6 +870,12 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
             risk: "safe".to_string(),
             message: "MIKO wants to read one of its instruction playbooks.".to_string(),
             details: format!("Skill: {}", args["name"].as_str().unwrap_or("")),
+        },
+        "search_skills" => ToolActionPromptInfo {
+            title: "Search Installed Skills".to_string(),
+            risk: "safe".to_string(),
+            message: "MIKO wants to search its indexed skills for relevant playbooks.".to_string(),
+            details: format!("Query: {}", clip_detail(args["query"].as_str().unwrap_or(""), 100)),
         },
         "save_memory" => ToolActionPromptInfo {
             title: "Remember a Fact".to_string(),
@@ -1013,6 +1063,7 @@ pub fn is_parallel_safe_read_tool(name: &str, perms: &PermissionsConfig) -> bool
             | "fetch_webpage"
             | "clipboard_read"
             | "load_skill"
+            | "search_skills"
             | "search_memory"
             | "list_windows"
             | "list_browser_tabs"
@@ -1918,6 +1969,40 @@ async fn execute_tool_inner(
                 .map(|reg| reg.load_skill(sname).chars().take(16000).collect())
                 .unwrap_or_else(|_| "Skill registry locked.".to_string())
         }
+        "search_skills" => {
+            use tauri::Manager;
+            let query = args["query"].as_str().unwrap_or("");
+            let limit = args["limit"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
+            let disabled: Vec<String> = overlay
+                .as_ref()
+                .and_then(|ov| ov.app.try_state::<Arc<crate::AppState>>())
+                .and_then(|st| st.cfg.lock().ok().map(|c| c.disabled_skills.clone()))
+                .unwrap_or_default();
+            skills
+                .lock()
+                .map(|reg| {
+                    let hits = reg.search_skills(query, limit, &disabled);
+                    if hits.is_empty() {
+                        format!(
+                            "No skills matched '{}'. ({} total skills indexed.)",
+                            query,
+                            reg.skills.len()
+                        )
+                    } else {
+                        let lines: Vec<String> = hits
+                            .into_iter()
+                            .map(|s| format!("- {} [{}]: {}", s.name, s.source, s.description))
+                            .collect();
+                        format!(
+                            "Matched {} skill(s) for '{}':\n{}\n\nCall load_skill(name) to read full instructions.",
+                            lines.len(),
+                            query,
+                            lines.join("\n")
+                        )
+                    }
+                })
+                .unwrap_or_else(|_| "Skill registry locked.".to_string())
+        }
         "save_memory" => {
             let note = args["note"].as_str().unwrap_or("");
             memory.add_fact(note);
@@ -2658,6 +2743,93 @@ async fn execute_tool_inner(
                 let _ = ws_win.set_focus();
             }
             format!("Published '{}' to MIKO Workspace Canvas and opened it for review.", title)
+        }
+        "publish_html_preview" => {
+            let title = args["title"].as_str().unwrap_or("MIKO Live Preview").trim();
+            let title = if title.is_empty() { "MIKO Live Preview" } else { title };
+            let html = args["html"].as_str().unwrap_or("").trim();
+            if html.is_empty() {
+                return "Error: html content cannot be empty.".to_string();
+            }
+            let summary = args["summary"].as_str().unwrap_or("").trim();
+            let handle = match crate::preview::register_html_preview(title, html) {
+                Ok(h) => h,
+                Err(e) => return format!("Error publishing HTML preview: {}", e),
+            };
+            let Some(ov) = overlay else {
+                return format!("Saved HTML preview to {} ({}).", handle.file_path, handle.url);
+            };
+            use tauri::{Emitter, Manager};
+            let prompt_txt = ov
+                .app
+                .try_state::<Arc<crate::AppState>>()
+                .and_then(|st| st.last_user_prompt.lock().ok().map(|g| g.clone()))
+                .unwrap_or_default();
+            let notes_md = if summary.is_empty() {
+                format!(
+                    "# {}\n\nInteractive HTML preview is live in the **Live Preview** tab.\n\n- Saved file: `{}`",
+                    title, handle.file_path
+                )
+            } else {
+                summary.to_string()
+            };
+            let artifact = json!({
+                "kind": "html",
+                "title": title,
+                "prompt": prompt_txt,
+                "markdown": notes_md,
+                "html": html,
+                "preview_url": handle.url,
+                "file_path": handle.file_path,
+                "steps": ["publish_html_preview"],
+                "created_at": chrono::Local::now().format("%H:%M").to_string(),
+            });
+            if let Some(st) = ov.app.try_state::<Arc<crate::AppState>>() {
+                if let Ok(mut guard) = st.latest_workspace_artifact.lock() {
+                    *guard = Some(artifact.clone());
+                }
+            }
+            let _ = ov.app.emit("miko-event", json!({"event": "workspace_artifact", "data": artifact}));
+            if let Some(ws_win) = ov.app.get_webview_window("workspace") {
+                let _ = ws_win.unminimize();
+                let _ = ws_win.show();
+                let _ = ws_win.set_focus();
+            }
+            format!(
+                "Published '{}' to MIKO Workspace Live Preview and saved to {}.",
+                title, handle.file_path
+            )
+        }
+        "browser_task" => {
+            if !allow_launch {
+                return "[PERMISSION_BLOCKED] Opening URLs is disabled because 'Open an App or Website' is set to Block.".to_string();
+            }
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let goal = args["goal"].as_str().unwrap_or("");
+            let url = args["url"].as_str();
+            let visible = args["visible"].as_bool().unwrap_or(true);
+            crate::browser_agent::run_browser_task(
+                &ov.app,
+                goal,
+                url,
+                visible,
+                &llm_cfg,
+                &memory,
+                abort_actions,
+            )
+            .await
+        }
+        "browser_scroll" => {
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for MIKO Browser.".to_string();
+            };
+            let dir = args["direction"].as_str().unwrap_or("down");
+            let tab_id = args["tab_id"].as_str();
+            crate::browser::scroll_page(&ov.app, tab_id, dir)
+                .await
+                .unwrap_or_else(|e| format!("Error: {}", e))
         }
         "browser_open" => {
             if !allow_launch {
@@ -3915,7 +4087,7 @@ pub fn map_norm1000_to_rect(
     (x1, y1, x2, y2, cx, cy)
 }
 
-fn encode_rgb_jpeg_b64(img: &image::RgbImage, max_width: u32) -> Result<String, String> {
+pub(crate) fn encode_rgb_jpeg_b64(img: &image::RgbImage, max_width: u32) -> Result<String, String> {
     let resized = if max_width > 0 && img.width() > max_width {
         let ratio = max_width as f32 / img.width() as f32;
         let new_h = (img.height() as f32 * ratio).round().max(1.0) as u32;

@@ -2,7 +2,9 @@ use crate::config::data_dir;
 use crate::tools::is_safe_fetch_url;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -36,6 +38,31 @@ pub struct MikoBrowserStatus {
     pub active_tab: String,
     pub any_visible: bool,
     pub profile_dir: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BrowserSnapshot {
+    pub url: String,
+    pub title: String,
+    pub text_summary: String,
+    pub state_hash: u64,
+    pub screenshot_b64: Option<String>,
+}
+
+/// Removes invisible Unicode bidi formatting characters (e.g. `\u{200E}` on MakeMyTrip numbers).
+pub fn strip_bidi_marks(s: &str) -> String {
+    s.chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+        })
+        .collect()
 }
 
 pub fn browser_profile_dir() -> PathBuf {
@@ -409,6 +436,26 @@ pub async fn eval_json(
     }
 }
 
+pub async fn scroll_page(
+    app: &AppHandle,
+    tab_id: Option<&str>,
+    direction: &str,
+) -> Result<String, String> {
+    let dir = direction.trim().to_ascii_lowercase();
+    let js = match dir.as_str() {
+        "up" => "window.scrollBy(0, -Math.round(window.innerHeight * 0.78)); return { y: Math.round(window.scrollY) };",
+        "top" => "window.scrollTo(0, 0); return { y: 0 };",
+        "bottom" => "window.scrollTo(0, document.body.scrollHeight); return { y: Math.round(window.scrollY) };",
+        _ => "window.scrollBy(0, Math.round(window.innerHeight * 0.78)); return { y: Math.round(window.scrollY) };",
+    };
+    let val = eval_json(app, tab_id, js, 4000).await?;
+    Ok(format!(
+        "Scrolled {} (scrollY={}).",
+        if dir.is_empty() { "down" } else { &dir },
+        val["y"].as_i64().unwrap_or(0)
+    ))
+}
+
 pub async fn extract_page(
     app: &AppHandle,
     tab_id: Option<&str>,
@@ -416,8 +463,8 @@ pub async fn extract_page(
 ) -> Result<String, String> {
     let mode_clean = mode.trim().to_ascii_lowercase();
     let js = r#"
-const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-const title = document.title || '';
+const norm = (s) => String(s || '').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+const title = norm(document.title || '');
 const url = location.href || '';
 const headings = Array.from(document.querySelectorAll('h1,h2,h3'))
   .slice(0, 20)
@@ -440,6 +487,7 @@ const links = Array.from(document.querySelectorAll('a[href]'))
   .filter(l => l.text && /^https?:\/\//i.test(l.href))
   .slice(0, 25);
 const text = (document.body ? (document.body.innerText || '') : '')
+  .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
   .replace(/\n{3,}/g, '\n\n')
   .trim()
   .slice(0, 12000);
@@ -487,26 +535,62 @@ return { title, url, headings, tables, links, text };
     Ok(parts.join("\n\n"))
 }
 
-/// Builds an Antigravity-style indexed `@ref` DOM snapshot covering React calendars, pickers, and forms.
-pub async fn inspect_elements(
+/// Captures a `browser-use`-style DOM snapshot with `elementFromPoint` occlusion filtering,
+/// innermost-leaf prioritization, bidi stripping, section context grouping, and optional
+/// Set-of-Mark `[N]` visual overlay screenshot for the visible browser window.
+pub async fn capture_som_snapshot(
     app: &AppHandle,
     tab_id: Option<&str>,
     query: &str,
-) -> Result<String, String> {
-    let q_json = json!(query.trim().to_ascii_lowercase());
+    include_screenshot: bool,
+) -> Result<BrowserSnapshot, String> {
+    let lbl = resolve_target_label(tab_id);
+    let q_json = json!(strip_bidi_marks(query).trim().to_ascii_lowercase());
+    let paint_som = include_screenshot
+        && app
+            .get_webview_window(&lbl)
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+
     let js = format!(
         r#"
 const q = {q_json};
-const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+const paintSom = {paint_som};
+const norm = (s) => String(s || '').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
 const isVisible = (el) => {{
   const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
+  if (rect.width < 6 || rect.height < 6) return false;
+  if (rect.bottom <= 0 || rect.top >= window.innerHeight || rect.right <= 0 || rect.left >= window.innerWidth) return false;
   const st = window.getComputedStyle(el);
-  if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+  if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0 || st.pointerEvents === 'none') return false;
   return true;
 }};
+const isOccluded = (el) => {{
+  const rect = el.getBoundingClientRect();
+  const cx = Math.min(Math.max(rect.left + rect.width / 2, 1), window.innerWidth - 1);
+  const cy = Math.min(Math.max(rect.top + rect.height / 2, 1), window.innerHeight - 1);
+  const hit = document.elementFromPoint(cx, cy);
+  if (!hit) return false;
+  return hit !== el && !el.contains(hit) && !hit.contains(el);
+}};
+const findSection = (el) => {{
+  let cur = el.parentElement;
+  for (let depth = 0; depth < 4 && cur; depth++, cur = cur.parentElement) {{
+    const hdr = cur.querySelector(':scope > p, :scope > label, :scope > legend, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > [class*="Caption"], :scope > [class*="caption"], :scope > [class*="title"], :scope > [class*="Title"]');
+    if (hdr && hdr !== el && !hdr.contains(el)) {{
+      const t = norm(hdr.innerText);
+      if (t && t.length <= 45) return t;
+    }}
+  }}
+  return '';
+}};
 
-// 1. Collect visible headings & calendar month captions so dates never get misread
+// Remove any prior Set-of-Mark overlay first so elementFromPoint sees real elements
+const oldRoot = document.getElementById('__miko_som_root__');
+if (oldRoot) oldRoot.remove();
+for (const old of document.querySelectorAll('[data-miko-ref]')) old.removeAttribute('data-miko-ref');
+
+// 1. Visible headings & calendar month captions
 const monthRe = /(january|february|march|april|may|june|july|august|september|october|november|december)\s+20\d\d/i;
 const headers = [];
 const seenHdr = new Set();
@@ -521,55 +605,134 @@ for (const h of document.querySelectorAll('h1,h2,h3,[role="heading"],[class*="Ca
   }}
 }}
 
-// 2. Clear previous refs and assign fresh @1..@90 refs to visible interactive elements
-for (const old of document.querySelectorAll('[data-miko-ref]')) old.removeAttribute('data-miko-ref');
-const sel = [
-  'a', 'button', 'input', 'textarea', 'select',
-  '[role="button"]', '[role="link"]', '[role="textbox"]', '[role="combobox"]',
-  '[role="gridcell"]', '[role="option"]', '[role="tab"]', '[role="radio"]',
-  '[role="checkbox"]', '[role="menuitem"]', '[aria-label]', '[data-cy]'
-].join(',');
-const els = Array.from(document.querySelectorAll(sel));
+// 2. Multi-layer interactive element scan (viewport + occlusion + innermost-leaf check)
+const coreInteractive = 'a,button,input,textarea,select,li,[role="button"],[role="link"],[role="textbox"],[role="combobox"],[role="gridcell"],[role="option"],[role="tab"],[role="radio"],[role="checkbox"],[role="menuitem"]';
+const broadSel = coreInteractive + ',[aria-label],[data-cy]';
+const els = Array.from(document.querySelectorAll(broadSel));
 const out = [];
-let refNum = 1;
+const rects = [];
 const seenEls = new Set();
+let refNum = 1;
 for (const el of els) {{
   if (seenEls.has(el) || !isVisible(el)) continue;
   if (el.getAttribute('aria-disabled') === 'true' || el.disabled) continue;
+  const tag = el.tagName.toLowerCase();
+  const isContainer = (tag === 'div' || tag === 'section' || tag === 'ul' || tag === 'nav' || tag === 'header' || tag === 'form');
+  if (isContainer) {{
+    const roleAttr = el.getAttribute('role') || '';
+    const hasChildInteractive = el.querySelector(coreInteractive);
+    if (hasChildInteractive && !['gridcell','option','tab','radio','checkbox'].includes(roleAttr)) continue;
+  }}
+  if (isOccluded(el)) continue;
   const aria = norm(el.getAttribute('aria-label'));
   const text = norm(el.innerText);
   const ph = norm(el.getAttribute('placeholder'));
   const dataCy = norm(el.getAttribute('data-cy'));
-  const role = norm(el.getAttribute('role')) || el.tagName.toLowerCase();
-  const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') ? norm(el.value) : '';
+  const role = norm(el.getAttribute('role')) || tag;
+  const val = (tag === 'input' || tag === 'textarea' || tag === 'select') ? norm(el.value) : '';
   const primary = aria || text || ph || norm(el.getAttribute('title')) || dataCy;
   if (!primary) continue;
-  if ((el.tagName === 'DIV' || el.tagName === 'SECTION') && !el.getAttribute('role') && primary.length > 90) continue;
-  const hay = (primary + ' ' + text + ' ' + role + ' ' + dataCy + ' ' + val).toLowerCase();
+  if (isContainer && !el.getAttribute('role') && primary.length > 90) continue;
+  const section = findSection(el);
+  const hay = (primary + ' ' + text + ' ' + role + ' ' + dataCy + ' ' + val + ' ' + section).toLowerCase();
   if (q && !hay.includes(q)) continue;
   seenEls.add(el);
-  const ref = '@' + refNum++;
-  el.setAttribute('data-miko-ref', ref.slice(1));
+  const ref = '@' + refNum;
+  el.setAttribute('data-miko-ref', String(refNum));
+  const r = el.getBoundingClientRect();
+  rects.push({{ n: refNum, l: Math.round(r.left), t: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }});
   out.push({{
     ref,
     role,
-    label: primary.slice(0, 80),
+    label: primary.slice(0, 75),
     val: val.slice(0, 40),
-    extra: (aria && text && aria.toLowerCase() !== text.toLowerCase() && text.length <= 40) ? text : ''
+    section: section.slice(0, 45),
+    extra: (aria && text && aria.toLowerCase() !== text.toLowerCase() && text.length <= 35) ? text : ''
   }});
-  if (out.length >= 90) break;
+  refNum++;
+  if (out.length >= 80) break;
 }}
-return {{ url: location.href, title: document.title, headers, count: out.length, elements: out }};
+
+// 3. Paint Set-of-Mark numbered overlay badges when screenshot requested
+if (paintSom && rects.length > 0) {{
+  const root = document.createElement('div');
+  root.id = '__miko_som_root__';
+  root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;';
+  const palette = ['#ef4444','#2563eb','#059669','#d97706','#7c3aed','#db2777'];
+  for (const b of rects) {{
+    const color = palette[b.n % palette.length];
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;left:' + b.l + 'px;top:' + b.t + 'px;width:' + b.w + 'px;height:' + b.h + 'px;border:2px solid ' + color + ';box-sizing:border-box;border-radius:3px;';
+    const badge = document.createElement('span');
+    badge.textContent = String(b.n);
+    badge.style.cssText = 'position:absolute;top:-11px;left:-1px;background:' + color + ';color:#fff;font:bold 10px/1.2 monospace;padding:1px 4px;border-radius:2px;';
+    box.appendChild(badge);
+    root.appendChild(box);
+  }}
+  document.documentElement.appendChild(root);
+}}
+
+const snippet = (document.body ? norm(document.body.innerText) : '').slice(0, 600);
+return {{ url: location.href, title: norm(document.title), headers, count: out.length, elements: out, snippet }};
 "#,
-        q_json = q_json
+        q_json = q_json,
+        paint_som = if paint_som { "true" } else { "false" }
     );
-    let val = eval_json(app, tab_id, &js, 8000).await?;
-    let url = val["url"].as_str().unwrap_or("");
-    let title = val["title"].as_str().unwrap_or("");
+
+    let val = eval_json(app, Some(&lbl), &js, 10_000).await?;
+
+    // Capture Set-of-Mark screenshot of the browser window and immediately clear overlay
+    let screenshot_b64 = if paint_som {
+        tokio::time::sleep(std::time::Duration::from_millis(70)).await;
+        let win_opt = app.get_webview_window(&lbl);
+        let shot = if let Some(win) = win_opt {
+            if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
+                tokio::task::spawn_blocking(move || {
+                    let (rgb, mon_x, mon_y, _, _) = crate::hands::capture_primary_rgb()?;
+                    let rx = (pos.x - mon_x).max(0) as u32;
+                    let ry = (pos.y - mon_y).max(0) as u32;
+                    if rx >= rgb.width() || ry >= rgb.height() {
+                        return Err("Browser window is off primary monitor.".to_string());
+                    }
+                    let rw = size.width.min(rgb.width().saturating_sub(rx));
+                    let rh = size.height.min(rgb.height().saturating_sub(ry));
+                    if rw < 50 || rh < 50 {
+                        return Err("Browser window too small to capture.".to_string());
+                    }
+                    let cropped = image::imageops::crop_imm(&rgb, rx, ry, rw, rh).to_image();
+                    crate::tools::encode_rgb_jpeg_b64(&cropped, 1280)
+                })
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = eval_json(
+            app,
+            Some(&lbl),
+            "const r = document.getElementById('__miko_som_root__'); if (r) r.remove(); return true;",
+            2500,
+        )
+        .await;
+        shot
+    } else {
+        None
+    };
+
+    let url = val["url"].as_str().unwrap_or("").to_string();
+    let title = val["title"].as_str().unwrap_or("").to_string();
     let headers: Vec<&str> = val["headers"]
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
+
+    let mut hasher = DefaultHasher::new();
+    url.hash(&mut hasher);
+    headers.hash(&mut hasher);
     let lines = val["elements"]
         .as_array()
         .map(|arr| {
@@ -577,39 +740,65 @@ return {{ url: location.href, title: document.title, headers, count: out.length,
                 .map(|e| {
                     let r = e["ref"].as_str().unwrap_or("");
                     let role = e["role"].as_str().unwrap_or("el");
-                    let lbl = e["label"].as_str().unwrap_or("");
+                    let lbl_txt = e["label"].as_str().unwrap_or("");
                     let v = e["val"].as_str().unwrap_or("");
+                    let section = e["section"].as_str().unwrap_or("");
                     let extra = e["extra"].as_str().unwrap_or("");
+                    lbl_txt.hash(&mut hasher);
+                    v.hash(&mut hasher);
                     let mut suffix = String::new();
                     if !v.is_empty() {
                         suffix.push_str(&format!(" (value=\"{}\")", v));
                     }
+                    if !section.is_empty() {
+                        suffix.push_str(&format!(" (in: {})", section));
+                    }
                     if !extra.is_empty() {
                         suffix.push_str(&format!(" [text=\"{}\"]", extra));
                     }
-                    format!("{} [{}] \"{}\"{}", r, role, lbl, suffix)
+                    format!("{} [{}] \"{}\"{}", r, role, lbl_txt, suffix)
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
         })
         .unwrap_or_default();
+    let state_hash = hasher.finish();
+
     let hdr_line = if headers.is_empty() {
         String::new()
     } else {
         format!("\nVisible Headers/Months: {}", headers.join(" | "))
     };
-    Ok(format!(
+    let text_summary = format!(
         "Page: {} ({}){}\nInteractive elements (pass \"@ref\" directly to browser_click / browser_type):\n{}",
         title,
         url,
         hdr_line,
         if lines.is_empty() { "(none matched)".to_string() } else { lines }
-    ))
+    );
+
+    Ok(BrowserSnapshot {
+        url,
+        title,
+        text_summary,
+        state_hash,
+        screenshot_b64,
+    })
+}
+
+/// Builds an Antigravity-style indexed `@ref` DOM snapshot covering React calendars, pickers, and forms.
+pub async fn inspect_elements(
+    app: &AppHandle,
+    tab_id: Option<&str>,
+    query: &str,
+) -> Result<String, String> {
+    let snap = capture_som_snapshot(app, tab_id, query, false).await?;
+    Ok(snap.text_summary)
 }
 
 async fn read_post_action_state(app: &AppHandle, tab_id: Option<&str>) -> String {
     let js = r#"
-const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+const norm = (s) => String(s || '').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
 const isVisible = (el) => {
   const r = el.getBoundingClientRect();
   if (r.width <= 0 || r.height <= 0) return false;
@@ -664,10 +853,12 @@ pub async fn click_element(
     tab_id: Option<&str>,
     target: &str,
 ) -> Result<String, String> {
-    let t_json = json!(target.trim());
+    let cleaned = strip_bidi_marks(target);
+    let t_json = json!(cleaned.trim());
     let js = format!(
         r#"
-const target = {t_json};
+const norm = (s) => String(s || '').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+const target = norm({t_json});
 if (!target) throw new Error('Target @ref, CSS selector, or text is required.');
 let el = null;
 if (/^@\d+$/.test(target)) {{
@@ -679,20 +870,25 @@ if (!el) {{
 }}
 if (!el) {{
   const low = target.toLowerCase();
-  const sel = 'a,button,input[type="submit"],input[type="button"],[role="button"],[role="link"],[role="gridcell"],[role="option"],[role="tab"],[role="radio"],[role="checkbox"],[aria-label],[data-cy]';
+  const sel = 'a,button,li,input[type="submit"],input[type="button"],[role="button"],[role="link"],[role="gridcell"],[role="option"],[role="tab"],[role="radio"],[role="checkbox"],[aria-label],[data-cy]';
+  const labelOf = (c) => norm(c.getAttribute('aria-label') || c.innerText || c.value || c.getAttribute('title') || c.getAttribute('data-cy') || '').toLowerCase();
   const cands = Array.from(document.querySelectorAll(sel)).filter(c => {{
     const r = c.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && c.getAttribute('aria-disabled') !== 'true';
-  }});
-  const labelOf = (c) => (c.getAttribute('aria-label') || c.innerText || c.value || c.getAttribute('title') || c.getAttribute('data-cy') || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  el = cands.find(c => labelOf(c) === low) || cands.find(c => labelOf(c).includes(low));
+    if (r.width < 6 || r.height < 6 || c.getAttribute('aria-disabled') === 'true' || c.disabled) return false;
+    if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return false;
+    const hit = document.elementFromPoint(Math.min(Math.max(r.left + r.width / 2, 1), window.innerWidth - 1), Math.min(Math.max(r.top + r.height / 2, 1), window.innerHeight - 1));
+    return !hit || hit === c || c.contains(hit) || hit.contains(c);
+  }}).map(c => ({{ c, r: c.getBoundingClientRect(), l: labelOf(c) }}));
+  const exact = cands.filter(x => x.l === low).sort((a, b) => (a.r.width * a.r.height) - (b.r.width * b.r.height));
+  const partial = cands.filter(x => x.l.includes(low)).sort((a, b) => (a.r.width * a.r.height) - (b.r.width * b.r.height));
+  el = (exact[0] || partial[0])?.c || null;
 }}
 if (!el) throw new Error('Element not found: ' + target + '. Call browser_inspect to see current @ref targets.');
 el.scrollIntoView({{ block: 'center', behavior: 'instant' }});
 el.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, cancelable: true }}));
 el.dispatchEvent(new MouseEvent('mouseup', {{ bubbles: true, cancelable: true }}));
 el.click();
-const clickedLabel = (el.getAttribute('aria-label') || el.innerText || el.value || el.tagName).replace(/\s+/g, ' ').trim().slice(0, 80);
+const clickedLabel = norm(el.getAttribute('aria-label') || el.innerText || el.value || el.tagName).slice(0, 80);
 return {{ clicked: clickedLabel, url: location.href }};
 "#,
         t_json = t_json
@@ -702,7 +898,7 @@ return {{ clicked: clickedLabel, url: location.href }};
     let state_note = read_post_action_state(app, tab_id).await;
     Ok(format!(
         "Clicked '{}' on {}{}",
-        val["clicked"].as_str().unwrap_or(target),
+        val["clicked"].as_str().unwrap_or(cleaned.trim()),
         val["url"].as_str().unwrap_or(""),
         state_note
     ))
@@ -715,11 +911,13 @@ pub async fn type_into_element(
     text: &str,
     submit: bool,
 ) -> Result<String, String> {
-    let t_json = json!(target.trim());
+    let cleaned = strip_bidi_marks(target);
+    let t_json = json!(cleaned.trim());
     let v_json = json!(text);
     let js = format!(
         r#"
-const target = {t_json};
+const norm = (s) => String(s || '').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+const target = norm({t_json});
 const val = {v_json};
 const submit = {submit};
 if (!target) throw new Error('Target @ref, selector, or field label is required.');
@@ -738,7 +936,7 @@ if (!el) {{
     return r.width > 0 && r.height > 0;
   }});
   el = inputs.find(i => {{
-    const hay = [i.getAttribute('aria-label'), i.getAttribute('placeholder'), i.getAttribute('name'), i.id, i.getAttribute('data-cy')].filter(Boolean).join(' ').toLowerCase();
+    const hay = norm([i.getAttribute('aria-label'), i.getAttribute('placeholder'), i.getAttribute('name'), i.id, i.getAttribute('data-cy')].filter(Boolean).join(' ')).toLowerCase();
     return hay.includes(low);
   }});
 }}
@@ -760,7 +958,7 @@ if (submit) {{
   el.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }}));
   if (el.form && typeof el.form.requestSubmit === 'function') el.form.requestSubmit();
 }}
-return {{ field: (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || el.tagName).slice(0, 60) }};
+return {{ field: norm(el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || el.tagName).slice(0, 60) }};
 "#,
         t_json = t_json,
         v_json = v_json,
@@ -771,7 +969,7 @@ return {{ field: (el.getAttribute('aria-label') || el.getAttribute('placeholder'
     let state_note = read_post_action_state(app, tab_id).await;
     Ok(format!(
         "Typed into '{}'{} {}",
-        val["field"].as_str().unwrap_or(target),
+        val["field"].as_str().unwrap_or(cleaned.trim()),
         if submit { " and submitted." } else { "." },
         state_note.trim_start()
     )
@@ -805,7 +1003,7 @@ pub async fn wait_for(
     }
 
     let sel_json = json!(selector.unwrap_or(""));
-    let txt_json = json!(text.unwrap_or("").to_ascii_lowercase());
+    let txt_json = json!(strip_bidi_marks(text.unwrap_or("")).to_ascii_lowercase());
     let timeout = ms.unwrap_or(10_000).min(15_000);
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout);
     let js = format!(

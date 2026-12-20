@@ -14,6 +14,8 @@ const BUILTIN_TOOLS = [
   { name: "fetch_webpage", label: "Read a Webpage", desc: "Fetch clean text from a public webpage without opening a browser (read-only)", risk: "safe" },
   { name: "clipboard_read", label: "Read Clipboard", desc: "See the text you currently copied (read-only)", risk: "safe" },
   { name: "load_skill", label: "Read a Skill Guide", desc: "Open MIKO's built-in instruction guides (read-only)", risk: "safe" },
+  { name: "search_skills", label: "Search Installed Skills", desc: "Find relevant presentation, 3D, design, or workflow skills (read-only)", risk: "safe" },
+  { name: "publish_html_preview", label: "Publish Live HTML Preview", desc: "Render interactive presentations, Three.js 3D, or charts inside Workspace Canvas", risk: "safe" },
   { name: "save_memory", label: "Remember a Fact", desc: "Save a note or preference in MIKO's memory", risk: "safe" },
   { name: "search_memory", label: "Recall Past Notes", desc: "Search saved facts and previous chats (read-only)", risk: "safe" },
   { name: "see_screen", label: "Look at Your Screen", desc: "Take a screenshot so MIKO can see what is open (read-only)", risk: "safe" },
@@ -291,7 +293,7 @@ const SIMPLE_PERM_GROUPS = [
       "read_file", "list_dir", "see_screen", "find_text_on_screen", "locate_on_screen",
       "search_web", "fetch_webpage", "get_system_info", "clipboard_read",
       "list_windows", "list_displays", "list_browser_tabs", "ui_inspect",
-      "wait_for_ui", "wait_ms", "search_memory", "save_memory", "load_skill", "list_schedules",
+      "wait_for_ui", "wait_ms", "search_memory", "save_memory", "load_skill", "search_skills", "publish_html_preview", "list_schedules",
       "draw_on_screen", "track_faces_on_screen", "clear_screen_overlay"
     ],
   },
@@ -987,6 +989,140 @@ document.getElementById("btn-add-fact").addEventListener("click", async () => {
 });
 
 // 5. Skills & Playbooks
+const CURATED_GITHUB_SKILLS = [
+  {
+    name: "frontend-slides",
+    title: "Frontend Slides",
+    tag: "Presentations",
+    desc: "Animated zero-dependency HTML presentations & slide decks.",
+    url: "https://raw.githubusercontent.com/zarazhangrui/frontend-slides/main/SKILL.md",
+  },
+  {
+    name: "frontend-design",
+    title: "Frontend Design",
+    tag: "Websites & UI",
+    desc: "High-craft web layouts, typography & custom visual systems.",
+    url: "https://raw.githubusercontent.com/anthropics/skills/main/skills/frontend-design/SKILL.md",
+  },
+  {
+    name: "threejs-scenes",
+    title: "Three.js Scenes",
+    tag: "3D WebGL",
+    desc: "Interactive 3D Three.js scenes, cameras & staging.",
+    url: "https://raw.githubusercontent.com/full-stack-skills/threejs-skills/main/skills/threejs-scenes/SKILL.md",
+  },
+  {
+    name: "threejs-animation",
+    title: "Three.js Animation",
+    tag: "3D Motion",
+    desc: "3D keyframes, procedural motion & interactive WebGL loops.",
+    url: "https://raw.githubusercontent.com/full-stack-skills/threejs-skills/main/skills/threejs-animation/SKILL.md",
+  },
+  {
+    name: "web-artifacts-builder",
+    title: "Web Artifacts Builder",
+    tag: "Charts & Apps",
+    desc: "Interactive HTML/JS widgets & Chart.js data dashboards.",
+    url: "https://raw.githubusercontent.com/anthropics/skills/main/skills/web-artifacts-builder/SKILL.md",
+  },
+  {
+    name: "canvas-design",
+    title: "Canvas Design",
+    tag: "Visuals",
+    desc: "Visual posters, infographics & editorial compositions.",
+    url: "https://raw.githubusercontent.com/anthropics/skills/main/skills/canvas-design/SKILL.md",
+  },
+  {
+    name: "algorithmic-art",
+    title: "Algorithmic Art",
+    tag: "Generative",
+    desc: "Generative art, shaders & interactive visual canvases.",
+    url: "https://raw.githubusercontent.com/anthropics/skills/main/skills/algorithmic-art/SKILL.md",
+  },
+  {
+    name: "pptx",
+    title: "PowerPoint (.pptx)",
+    tag: "Office",
+    desc: "Structured PowerPoint slide deck creation & layouts.",
+    url: "https://raw.githubusercontent.com/anthropics/skills/main/skills/pptx/SKILL.md",
+  },
+];
+
+function isCuratedInstalled(item) {
+  const target = item.name.toLowerCase();
+  return allSkills.some((s) => {
+    const sn = (s.name || "").toLowerCase();
+    return sn === target || (target === "pptx" && sn === "pptx-official");
+  });
+}
+
+function renderCuratedSkills() {
+  const grid = document.getElementById("curated-skills-grid");
+  if (!grid) return;
+  grid.innerHTML = CURATED_GITHUB_SKILLS.map((item) => {
+    const installed = isCuratedInstalled(item);
+    return `<div class="curated-card">
+      <div class="curated-head">
+        <strong>${escapeHtml(item.title)}</strong>
+        <span class="pill-badge pill-allow">${escapeHtml(item.tag)}</span>
+      </div>
+      <div class="curated-desc">${escapeHtml(item.desc)}</div>
+      <div class="curated-foot">
+        <span class="item-meta">${escapeHtml(item.name)}</span>
+        ${
+          installed
+            ? `<span class="pill-badge pill-allow">Installed &#10003;</span>`
+            : `<button class="curated-install-btn" data-url="${escapeHtml(item.url)}" data-name="${escapeHtml(item.name)}">Install</button>`
+        }
+      </div>
+    </div>`;
+  }).join("");
+
+  grid.querySelectorAll(".curated-install-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Installing...";
+      try {
+        const info = await invoke("install_skill_from_github", {
+          url: btn.dataset.url,
+          name: btn.dataset.name || null,
+        });
+        showToast(`Installed skill "${info.name}"`);
+        await loadSkills();
+      } catch (err) {
+        showToast(String(err), true);
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
+  });
+}
+
+document.getElementById("btn-install-github-skill")?.addEventListener("click", async () => {
+  const inputEl = document.getElementById("skill-github-url");
+  const btn = document.getElementById("btn-install-github-skill");
+  const url = (inputEl?.value || "").trim();
+  if (!url) {
+    showToast("Paste a GitHub repo or SKILL.md URL first", true);
+    return;
+  }
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Installing...";
+  try {
+    const info = await invoke("install_skill_from_github", { url, name: null });
+    if (inputEl) inputEl.value = "";
+    showToast(`Installed "${info.name}" from GitHub`);
+    await loadSkills();
+  } catch (err) {
+    showToast(String(err), true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+});
+
 document.getElementById("skill-file-input").addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
@@ -1010,6 +1146,7 @@ document.getElementById("btn-save-skill").addEventListener("click", async () => 
 async function loadSkills() {
   currentConfig = await invoke("get_config");
   allSkills = await invoke("get_skills");
+  renderCuratedSkills();
   await loadSkillDrafts();
   renderSkills(document.getElementById("skills-search").value || "");
 }

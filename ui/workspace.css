@@ -479,6 +479,21 @@ html, body {
   padding: 24px 28px;
 }
 
+.ws-canvas-body.preview-active {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ws-canvas-iframe {
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  border: none;
+  background: #0b0d14;
+}
+
 .ws-canvas-doc {
   max-width: 780px;
   margin: 0 auto;

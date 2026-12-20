@@ -58,9 +58,12 @@
           </div>
           <div class="ws-canvas-toolbar">
             <div class="ws-seg" role="group" aria-label="View mode">
+              <button id="btn-view-preview" type="button" class="ws-seg-btn hidden">Live Preview</button>
               <button id="btn-view-rendered" type="button" class="ws-seg-btn active">Rendered</button>
               <button id="btn-view-raw" type="button" class="ws-seg-btn">Raw</button>
             </div>
+            <button id="btn-open-preview-browser" type="button" class="ws-btn hidden" title="Open live preview in MIKO Browser">Fullscreen</button>
+            <button id="btn-save-html" type="button" class="ws-btn hidden" title="Save .html file to Documents\MIKO Previews">Save .html</button>
             <button id="btn-copy-rich" type="button" class="ws-btn" title="Copy formatted HTML &amp; plain text">Copy Formatted</button>
             <button id="btn-copy-md" type="button" class="ws-btn" title="Copy raw Markdown">Copy MD</button>
             <button id="btn-save-md" type="button" class="ws-btn" title="Save to Documents\MIKO Reports">Save .md</button>
@@ -85,8 +88,13 @@
                 <strong>Build a Structured Plan</strong>
                 <span>Export directly to .md or Microsoft Word</span>
               </button>
+              <button type="button" class="ws-starter" data-prompt="Search your presentation and design skills, then create an interactive, animated HTML slide deck on the future of renewable energy with live Chart.js charts and publish it to Workspace Live Preview.">
+                <strong>Interactive Visual Presentation</strong>
+                <span>Animated HTML slides + live charts right in Canvas</span>
+              </button>
             </div>
           </div>
+          <iframe id="ws-canvas-iframe" class="ws-canvas-iframe hidden" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" title="MIKO Live HTML Preview"></iframe>
           <article class="ws-canvas-doc hidden" id="ws-canvas-doc"></article>
           <pre class="ws-canvas-raw hidden" id="ws-canvas-raw"></pre>
         </div>

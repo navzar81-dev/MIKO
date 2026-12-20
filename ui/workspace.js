@@ -28,10 +28,15 @@ const dashBtn = document.getElementById("btn-ws-dashboard");
 const canvasTitleEl = document.getElementById("ws-canvas-title");
 const canvasMetaEl = document.getElementById("ws-canvas-meta");
 const canvasEmptyEl = document.getElementById("ws-canvas-empty");
+const canvasBodyEl = document.getElementById("ws-canvas-body");
+const canvasIframeEl = document.getElementById("ws-canvas-iframe");
 const canvasDocEl = document.getElementById("ws-canvas-doc");
 const canvasRawEl = document.getElementById("ws-canvas-raw");
+const viewPreviewBtn = document.getElementById("btn-view-preview");
 const viewRenderedBtn = document.getElementById("btn-view-rendered");
 const viewRawBtn = document.getElementById("btn-view-raw");
+const openPreviewBrowserBtn = document.getElementById("btn-open-preview-browser");
+const saveHtmlBtn = document.getElementById("btn-save-html");
 const copyRichBtn = document.getElementById("btn-copy-rich");
 const copyMdBtn = document.getElementById("btn-copy-md");
 const saveMdBtn = document.getElementById("btn-save-md");
@@ -83,11 +88,22 @@ function clearStreaming() {
 }
 
 function renderArtifact(artifact) {
-  if (!artifact || !artifact.markdown) {
+  const hasHtml = Boolean(artifact && artifact.html && artifact.preview_url);
+  const hasMd = Boolean(artifact && artifact.markdown && String(artifact.markdown).trim());
+  if (!artifact || (!hasHtml && !hasMd)) {
     activeArtifact = null;
     canvasEmptyEl?.classList.remove("hidden");
+    canvasIframeEl?.classList.add("hidden");
+    if (canvasIframeEl) canvasIframeEl.src = "about:blank";
+    canvasBodyEl?.classList.remove("preview-active");
     canvasDocEl?.classList.add("hidden");
     canvasRawEl?.classList.add("hidden");
+    viewPreviewBtn?.classList.add("hidden");
+    openPreviewBrowserBtn?.classList.add("hidden");
+    saveHtmlBtn?.classList.add("hidden");
+    viewRenderedBtn?.classList.remove("hidden");
+    if (viewRenderedBtn) viewRenderedBtn.textContent = "Rendered";
+    if (viewRawBtn) viewRawBtn.textContent = "Raw";
     if (canvasTitleEl) canvasTitleEl.textContent = "Research & Report Canvas";
     if (canvasMetaEl) canvasMetaEl.textContent = "Select any response or ask MIKO to research a topic";
     return;
@@ -100,12 +116,19 @@ function renderArtifact(artifact) {
     canvasToggleBtn?.classList.add("active");
   }
 
-  const title = artifact.title || "MIKO Report";
+  const title = artifact.title || (hasHtml ? "MIKO Live Preview" : "MIKO Report");
   const md = String(artifact.markdown || "");
-  const sources = window.MikoMarkdown ? window.MikoMarkdown.extractSources(md) : [];
-  const words = md.trim().split(/\s+/).filter(Boolean).length;
-  const metaParts = [`${words} words`];
-  if (sources.length) metaParts.push(`${sources.length} source${sources.length === 1 ? "" : "s"}`);
+  const html = String(artifact.html || "");
+  const sources = !hasHtml && window.MikoMarkdown ? window.MikoMarkdown.extractSources(md) : [];
+  const metaParts = [];
+  if (hasHtml) {
+    metaParts.push("Interactive HTML");
+    if (artifact.file_path) metaParts.push("Saved locally");
+  } else {
+    const words = md.trim().split(/\s+/).filter(Boolean).length;
+    metaParts.push(`${words} words`);
+    if (sources.length) metaParts.push(`${sources.length} source${sources.length === 1 ? "" : "s"}`);
+  }
   if (Array.isArray(artifact.steps) && artifact.steps.length) {
     metaParts.push(`${artifact.steps.length} tool step${artifact.steps.length === 1 ? "" : "s"}`);
   }
@@ -114,22 +137,59 @@ function renderArtifact(artifact) {
   if (canvasMetaEl) canvasMetaEl.textContent = metaParts.join(" · ");
 
   canvasEmptyEl?.classList.add("hidden");
-  if (canvasDocEl && window.MikoMarkdown) {
-    canvasDocEl.innerHTML = window.MikoMarkdown.render(md);
-    window.MikoMarkdown.bindInteractions(canvasDocEl, invoke);
-  }
-  if (canvasRawEl) {
-    canvasRawEl.textContent = md;
+  if (hasHtml) {
+    viewPreviewBtn?.classList.remove("hidden");
+    openPreviewBrowserBtn?.classList.remove("hidden");
+    saveHtmlBtn?.classList.remove("hidden");
+    viewRenderedBtn?.classList.toggle("hidden", !hasMd);
+    if (viewRenderedBtn) viewRenderedBtn.textContent = "Notes";
+    if (viewRawBtn) viewRawBtn.textContent = "HTML";
+    if (canvasIframeEl) canvasIframeEl.src = artifact.preview_url;
+    if (canvasDocEl && window.MikoMarkdown && hasMd) {
+      canvasDocEl.innerHTML = window.MikoMarkdown.render(md);
+      window.MikoMarkdown.bindInteractions(canvasDocEl, invoke);
+    }
+    if (canvasRawEl) {
+      canvasRawEl.textContent = html;
+    }
+    canvasViewMode = "preview";
+  } else {
+    viewPreviewBtn?.classList.add("hidden");
+    openPreviewBrowserBtn?.classList.add("hidden");
+    saveHtmlBtn?.classList.add("hidden");
+    if (canvasIframeEl) canvasIframeEl.src = "about:blank";
+    viewRenderedBtn?.classList.remove("hidden");
+    if (viewRenderedBtn) viewRenderedBtn.textContent = "Rendered";
+    if (viewRawBtn) viewRawBtn.textContent = "Raw";
+    if (canvasDocEl && window.MikoMarkdown) {
+      canvasDocEl.innerHTML = window.MikoMarkdown.render(md);
+      window.MikoMarkdown.bindInteractions(canvasDocEl, invoke);
+    }
+    if (canvasRawEl) {
+      canvasRawEl.textContent = md;
+    }
+    if (canvasViewMode === "preview") canvasViewMode = "rendered";
   }
   applyCanvasViewMode();
 }
 
 function applyCanvasViewMode() {
   if (!activeArtifact) return;
+  const hasHtml = Boolean(activeArtifact.html && activeArtifact.preview_url);
+  if (!hasHtml && canvasViewMode === "preview") {
+    canvasViewMode = "rendered";
+  }
+  const isPreview = hasHtml && canvasViewMode === "preview";
   const isRaw = canvasViewMode === "raw";
-  canvasDocEl?.classList.toggle("hidden", isRaw);
+  const isRendered = !isPreview && !isRaw;
+
+  canvasBodyEl?.classList.toggle("preview-active", isPreview);
+  canvasIframeEl?.classList.toggle("hidden", !isPreview);
+  canvasDocEl?.classList.toggle("hidden", !isRendered);
   canvasRawEl?.classList.toggle("hidden", !isRaw);
-  viewRenderedBtn?.classList.toggle("active", !isRaw);
+
+  viewPreviewBtn?.classList.toggle("active", isPreview);
+  viewRenderedBtn?.classList.toggle("active", isRendered);
   viewRawBtn?.classList.toggle("active", isRaw);
 }
 
@@ -246,7 +306,7 @@ async function hydrateWorkspace() {
       }
     }
 
-    if (st.artifact && st.artifact.markdown) {
+    if (st.artifact && (st.artifact.html || st.artifact.markdown)) {
       renderArtifact(st.artifact);
     }
   } catch (err) {
@@ -301,7 +361,7 @@ listen("miko-event", (e) => {
       steps: Array.isArray(data.steps) ? data.steps : [],
       rich: Boolean(data.rich),
     });
-  } else if (event === "workspace_artifact" && data?.markdown) {
+  } else if (event === "workspace_artifact" && data && (data.html || data.markdown)) {
     renderArtifact(data);
   } else if (event === "task_stopped") {
     syncBusy(false, "Stopped");
@@ -389,6 +449,11 @@ clearBtn?.addEventListener("click", async () => {
 
 dashBtn?.addEventListener("click", () => invoke("open_dashboard"));
 
+viewPreviewBtn?.addEventListener("click", () => {
+  canvasViewMode = "preview";
+  applyCanvasViewMode();
+});
+
 viewRenderedBtn?.addEventListener("click", () => {
   canvasViewMode = "rendered";
   applyCanvasViewMode();
@@ -397,6 +462,34 @@ viewRenderedBtn?.addEventListener("click", () => {
 viewRawBtn?.addEventListener("click", () => {
   canvasViewMode = "raw";
   applyCanvasViewMode();
+});
+
+openPreviewBrowserBtn?.addEventListener("click", async () => {
+  if (!activeArtifact?.preview_url) return;
+  try {
+    await invoke("open_preview_in_browser", {
+      url: activeArtifact.preview_url,
+      useMikoBrowser: true,
+    });
+  } catch (err) {
+    showToast(`Could not open fullscreen preview: ${err}`, true);
+  }
+});
+
+saveHtmlBtn?.addEventListener("click", async () => {
+  if (!activeArtifact?.html) {
+    showToast("No HTML preview open in Canvas yet", true);
+    return;
+  }
+  try {
+    const savedPath = await invoke("export_workspace_html", {
+      title: activeArtifact.title || "MIKO Live Preview",
+      html: activeArtifact.html,
+    });
+    showToast(`Saved HTML to ${savedPath}`);
+  } catch (err) {
+    showToast(`Save HTML failed: ${err}`, true);
+  }
 });
 
 copyMdBtn?.addEventListener("click", async () => {
@@ -491,7 +584,12 @@ window.addEventListener("focus", async () => {
     const st = await invoke("get_workspace_state");
     if (st.theme_mode) applyTheme(st.theme_mode);
     if (autoOpenChk) autoOpenChk.checked = st.auto_open_workspace !== false;
-    if (st.artifact?.markdown && st.artifact.markdown !== activeArtifact?.markdown) {
+    if (
+      st.artifact &&
+      (st.artifact.html || st.artifact.markdown) &&
+      (st.artifact.markdown !== activeArtifact?.markdown ||
+        st.artifact.preview_url !== activeArtifact?.preview_url)
+    ) {
       renderArtifact(st.artifact);
     }
   } catch (_) {}
