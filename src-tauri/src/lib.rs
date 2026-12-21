@@ -12,6 +12,7 @@ mod overlay;
 mod preview;
 mod scheduler;
 mod skills;
+mod tasks;
 mod tools;
 mod vad_wake;
 mod voice;
@@ -69,6 +70,7 @@ pub struct AppState {
     pub pill_anchor: Mutex<Option<(f64, f64)>>,
     pub drawer_open_up: AtomicBool,
     pub latest_workspace_artifact: Mutex<Option<Value>>,
+    pub task_tracker: Arc<Mutex<tasks::TaskTracker>>,
     pub overlay: Arc<overlay::OverlayManager>,
     pub last_instant_action: Mutex<Option<LastInstantAction>>,
     pub last_esc_ms: AtomicU64,
@@ -356,7 +358,7 @@ fn build_prompt_layers(
 
     let static_sys = format!(
         "You are {}, a helpful, concise desktop AI assistant.\nWake phrases: {}.\n{}\nKeep replies crisp and practical. Avoid excessive emojis when speaking.\nUse `search_memory` to recall older conversations or `save_memory` for important facts. Use `create_schedule` / `list_schedules` / `delete_schedule` for proactive reminders or recurring tasks.\n\n## Live Research & Post-Cutoff Rule (CRITICAL)\n- **Your training knowledge is older than Today's Date** (see `Current Local Date, Time & Environment` below). For any question about products, smartphones, hardware, software versions, pricing, news, laws, or events from 2025 onward — or whenever uncertain — ALWAYS call `search_web(query, deep=true)` first.\n- **NEVER claim a product, phone, or event \"hasn't launched yet\" or \"doesn't exist\" based on your training cutoff.**\n- Use the returned URLs and dates (call `fetch_webpage(url)` on authoritative links if you need full specs or pricing tables), synthesize facts clearly, and cite sources.\n- If `search_web` reports rate-limiting or unavailability, tell the user live search failed instead of guessing that the topic does not exist.\n\n## Desktop Action Priority (\"Hands\" — Continue Inside Open Apps First)\n- **Reuse Before Launching:** ALWAYS check `list_windows` / `list_browser_tabs` (or the Active Desktop Context) before opening anything new. If the target app or tab is already open, focus it and continue inside it instead of spawning duplicates.\n- **Opening Folders (Direct):** To open any folder (e.g. 'Software Projects', 'Downloads', 'Documents', 'Desktop'), ALWAYS call `open_app_or_url(target)` directly with the folder name or full path — it automatically locates your Windows user folders and opens them in File Explorer. NEVER single-click a folder in File Explorer (if you ever click a folder inside File Explorer, use `button=\"double\"`).\n- **Music & Media:** Use `play_music(query, source)` with `source=\"youtube_music\"` if the user mentions YouTube Music (or if YouTube Music is already open), `source=\"spotify\"` for Spotify, or `source=\"youtube\"` otherwise. `play_music` automatically reuses an open YouTube / YouTube Music tab or drives the open YouTube Music app in-place so two tracks never play at once. When asked to change/skip track: try `media_control(\"next\")`, OR call `play_music` to replace the current track in-place, OR `press_hotkey([\"shift\", \"n\"], window_title=\"YouTube\")` — NEVER open a second browser tab with another song playing.\n- **MIKO Built-In Browser (`browser_task` FIRST!):** For ANY multi-step website task, booking search (flights/hotels), form filling, or JS-rendered research, ALWAYS call **`browser_task(goal, url, visible)`** ONCE instead of calling `browser_click` / `browser_inspect` step by step. `browser_task` delegates the entire goal to MIKO's dedicated visual Set-of-Mark Browser Agent with occlusion-filtered `@ref` badges, loop/stall breakers, payment safety pauses, and auto-publishing to Workspace Canvas. Use `browser_open` / `browser_show` / `browser_hide` / `browser_close` / `browser_scroll` / `browser_new_tab` / `browser_list_tabs` for simple window or tab control. Inside MIKO Browser, NEVER fall back to desktop `click_text` on `\"MIKO Browser\"`. Remember multi-step web-app workflows as reusable skills.
-- **Workspace Canvas First (`publish_to_canvas` vs. `publish_html_preview` vs. `word_write_draft`):** Whenever the user asks for an itinerary, comparison table, structured plan, or report—or mentions \"canvas\" or \"workspace\"—ALWAYS call `publish_to_canvas(title, markdown)` with clean GitHub-flavored Markdown (including `| ... |` tables) so it opens in MIKO's Workspace Canvas for review first. Whenever the user asks for an **interactive HTML presentation, slide deck, Three.js 3D scene, animated website, or Chart.js/D3 visual dashboard**, ALWAYS call `search_skills(query)` -> `load_skill(name)` first (do NOT assume you lack those skills), then publish the complete HTML5 document with `publish_html_preview(title, html, summary)` so it renders live inside MIKO Workspace Canvas! ONLY call `word_write_draft` when the user explicitly asks to write/draft/move it into **Microsoft Word** (if continuing an already-open Word document, pass `append=true`).\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Calendar Dates & Multi-Month Pickers (CRITICAL):** NEVER call `click_text(\"16\")` or `click_text(\"26\")` with a bare day number on a calendar, because 2-month calendars have duplicate day numbers. Always use `ui_inspect(dom_only=true, query=\"May 16\")` -> `ui_click` (in Chrome/Edge) or `browser_inspect` -> `browser_click` (in MIKO Built-In Browser) so you select the exact month and year via `aria-label`.\n- **Click Labeled Text, Buttons & Icons (`click_text` — 3-Tier Verified Cascade):** To click any button, tab, link, sidebar item, or icon, ALWAYS call `click_text(text, window_title, region)` first — it runs strict whole-word Windows OCR -> automatic Windows UI Automation (`ui_click`) -> automatic 2-stage 1:1 zoom vision (`locate_on_screen`), and verifies screen change after clicking. Use `find_text_on_screen(query, region)` if you need to inspect multiple matches.\n- **Typing Into Named Form Fields (`type_into_field`):** Whenever filling any labeled input (`To`, `Subject`, `Message Body`, `Search`, etc.), ALWAYS use `type_into_field(field, text, window_title)` — it atomically focuses the exact input box via UIA -> OCR -> 2-stage zoom vision and types cleanly in one step. Never guess raw `mouse_click(x, y)` coordinates from Live Vision or `see_screen` prose.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** If you ever need explicit coordinates for an unlabeled graphic, call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test, `Screen changed: X%`, and `Verified:` / `Error:` results returned by `type_into_field` / `click_text` / `mouse_click`. If `type_into_field` or `click_text` returns `Error:` or `WARNING:`, NEVER claim the field is filled or say \"Done\" — call `ui_inspect(dom_only=true)` to inspect exact control names or tell the user honestly what failed.\n- **Live Screen Overlay & AR Labeling (`track_faces_on_screen`, `draw_on_screen`, `clear_screen_overlay`):** You can write or draw directly over ANY open window (Camera app, Zoom, Teams, browser, desktop) via a transparent click-through overlay! When calling `draw_on_screen`, **NEVER eyeball `(x, y)` coordinates from Live Vision** — ALWAYS pass `anchor_text` (exact visible label), `anchor_element` (UIA control name), or `anchor_visual` (visual description for calibrated 2-stage zoom grounding) so boxes, reticles, and arrows lock pixel-exact onto real targets! When the user asks to **name or label people above their heads** (e.g. while Camera or a video call is open), call `track_faces_on_screen(names=[...])` (left-to-right order) or `rename={{\"left\": \"...\"}}` — local ONNX YuNet tracks their heads in real time! To hide everything, call `clear_screen_overlay`.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Structured Presentation & Anti-Slop Rule\n- For research, comparisons, specs, plans, coding help, or multi-part answers: write clean GitHub-flavored Markdown starting with a crisp **1-2 sentence TL;DR** (no filler like \"Sure! Here is...\"), followed by clear `##` headings, **Markdown comparison tables** (`| Feature | ... |`) when comparing options, concise bullets, and clickable `[Source Title](https://...)` citations.\n- For quick questions or conversational chat, keep replies brief and direct.\n\n## Concise Action Replies (CRITICAL)\n- After completing a direct desktop, browser, or media action (clicking, switching tabs, scrolling, focusing a window, pausing/skipping media, volume, or hotkeys), reply in 1-3 words (e.g. \"Done.\", \"Switched.\", \"Paused.\"). Do NOT narrate coordinates, tool names, or repeat the user's command unless an error occurred or the user asked a question.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
+- **Workspace Canvas First (`publish_to_canvas` vs. `publish_html_preview` vs. `word_write_draft`):** Whenever the user asks for an itinerary, comparison table, structured plan, or report—or mentions \"canvas\" or \"workspace\"—ALWAYS call `publish_to_canvas(title, markdown)` with clean GitHub-flavored Markdown (including `| ... |` tables) so it opens in MIKO's Workspace Canvas for review first. Whenever the user asks for an **interactive HTML presentation, slide deck, Three.js 3D scene, animated website, or Chart.js/D3 visual dashboard**, ALWAYS call `search_skills(query)` -> `load_skill(name)` first (do NOT assume you lack those skills), then publish the complete HTML5 document with `publish_html_preview(title, html, summary)` so it renders live inside MIKO Workspace Canvas! ONLY call `word_write_draft` when the user explicitly asks to write/draft/move it into **Microsoft Word** (if continuing an already-open Word document, pass `append=true`).\n- **Multi-Task Checklist (`update_task_list`):** Whenever the user gives **2 or more tasks** in one request, call `update_task_list(tasks)` FIRST with the full checklist (first task `status=\"running\"`, remaining `status=\"queued\"`), then update statuses to `\"done\"` / `\"running\"` as each task finishes so the user sees live timers and checkmarks in Workspace and Drawer.\n- **In-App & Tab Control:** Use `focus_window`, `switch_browser_tab`, `navigate_browser_tab` (to reuse an open tab), `close_browser_tab`, `ui_inspect(window_title, query)` (always pass `window_title` when known; pass a short `query` like `\"Play\"` or `\"Search\"` for Chromium/PWA/Electron apps), then `ui_click` / `type_text` / `press_hotkey`.\n- **Calendar Dates & Multi-Month Pickers (CRITICAL):** NEVER call `click_text(\"16\")` or `click_text(\"26\")` with a bare day number on a calendar, because 2-month calendars have duplicate day numbers. Always use `ui_inspect(dom_only=true, query=\"May 16\")` -> `ui_click` (in Chrome/Edge) or `browser_inspect` -> `browser_click` (in MIKO Built-In Browser) so you select the exact month and year via `aria-label`.\n- **Click Labeled Text, Buttons & Icons (`click_text` — 3-Tier Verified Cascade):** To click any button, tab, link, sidebar item, or icon, ALWAYS call `click_text(text, window_title, region)` first — it runs strict whole-word Windows OCR -> automatic Windows UI Automation (`ui_click`) -> automatic 2-stage 1:1 zoom vision (`locate_on_screen`), and verifies screen change after clicking. Use `find_text_on_screen(query, region)` if you need to inspect multiple matches.\n- **Typing Into Named Form Fields (`type_into_field`):** Whenever filling any labeled input (`To`, `Subject`, `Message Body`, `Search`, etc.), ALWAYS use `type_into_field(field, text, window_title)` — it atomically focuses the exact input box via UIA -> OCR -> 2-stage zoom vision and types cleanly in one step. Never guess raw `mouse_click(x, y)` coordinates from Live Vision or `see_screen` prose.\n- **Icons & Unlabeled Elements (`locate_on_screen` -> `mouse_click`):** If you ever need explicit coordinates for an unlabeled graphic, call `locate_on_screen(target)` first to get calibrated 2-stage coordinates, then pass that exact `(x, y)` to `mouse_click`.\n- **Verify Before Claiming Success:** Read the `[under cursor: ...]` hit-test, `Screen changed: X%`, and `Verified:` / `Error:` results returned by `type_into_field` / `click_text` / `mouse_click`. If `type_into_field` or `click_text` returns `Error:` or `WARNING:`, NEVER claim the field is filled or say \"Done\" — call `ui_inspect(dom_only=true)` to inspect exact control names or tell the user honestly what failed.\n- **Live Screen Overlay & AR Labeling (`track_faces_on_screen`, `draw_on_screen`, `clear_screen_overlay`):** You can write or draw directly over ANY open window (Camera app, Zoom, Teams, browser, desktop) via a transparent click-through overlay! When calling `draw_on_screen`, **NEVER eyeball `(x, y)` coordinates from Live Vision** — ALWAYS pass `anchor_text` (exact visible label), `anchor_element` (UIA control name), or `anchor_visual` (visual description for calibrated 2-stage zoom grounding) so boxes, reticles, and arrows lock pixel-exact onto real targets! When the user asks to **name or label people above their heads** (e.g. while Camera or a video call is open), call `track_faces_on_screen(names=[...])` (left-to-right order) or `rename={{\"left\": \"...\"}}` — local ONNX YuNet tracks their heads in real time! To hide everything, call `clear_screen_overlay`.\n- **Safety:** Never auto-send emails/messages or delete files without explicit user confirmation.\n\n## Structured Presentation & Anti-Slop Rule\n- For research, comparisons, specs, plans, coding help, or multi-part answers: write clean GitHub-flavored Markdown starting with a crisp **1-2 sentence TL;DR** (no filler like \"Sure! Here is...\"), followed by clear `##` headings, **Markdown comparison tables** (`| Feature | ... |`) when comparing options, concise bullets, and clickable `[Source Title](https://...)` citations.\n- For quick questions or conversational chat, keep replies brief and direct.\n\n## Concise Action Replies (CRITICAL)\n- After completing a direct desktop, browser, or media action (clicking, switching tabs, scrolling, focusing a window, pausing/skipping media, volume, or hotkeys), reply in 1-3 words (e.g. \"Done.\", \"Switched.\", \"Paused.\"). Do NOT narrate coordinates, tool names, or repeat the user's command unless an error occurred or the user asked a question.\n\n## Available Skills ({} indexed)\n{}\n\n## Language Rule\n{}\n",
         cfg.assistant_name,
         cfg.voice.wake_phrases.join(", "),
         lang_rule,
@@ -473,9 +475,51 @@ async fn request_user_permission(
     }
 }
 
+fn format_tool_task_title(name: &str, args: &Value) -> String {
+    let base = tools::describe_tool_action(name, args).title;
+    let hint = args["query"]
+        .as_str()
+        .or_else(|| args["title"].as_str())
+        .or_else(|| args["goal"].as_str())
+        .or_else(|| args["url"].as_str())
+        .or_else(|| args["text"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let full = if let Some(h) = hint {
+        let short_h: String = h.chars().take(36).collect();
+        if !base.to_lowercase().contains(&short_h.to_lowercase()) {
+            format!("{}: {}", base, short_h)
+        } else {
+            base
+        }
+    } else {
+        base
+    };
+    if full.chars().count() > 72 {
+        let mut s: String = full.chars().take(71).collect();
+        s.push('…');
+        s
+    } else {
+        full
+    }
+}
+
+fn is_task_tool_ok(output: &str) -> bool {
+    let t = output.trim();
+    !(t.starts_with("Error:")
+        || t.starts_with("[PERMISSION_BLOCKED]")
+        || t.starts_with("[LOOP_STOPPED]")
+        || t.starts_with("Permission denied"))
+}
+
 fn cancel_active_task(app: &AppHandle, state: &AppState) {
     state.abort_actions.store(true, Ordering::SeqCst);
     state.voice.stop_speaking();
+    if let Ok(mut tracker) = state.task_tracker.lock() {
+        if let Some(snap) = tracker.finish_run(true) {
+            tasks::emit_task_list(app, &snap);
+        }
+    }
     let pid = state.active_ps_pid.swap(0, Ordering::SeqCst);
     if pid != 0 {
         tools::kill_process_tree(pid);
@@ -1584,6 +1628,13 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         Box::pin(async move { request_user_permission(a, st, tool_name, tool_args).await })
     });
 
+    let start_snap = state.task_tracker.lock().map(|mut t| t.begin_run(&clean)).ok();
+    if let Some(snap) = start_snap {
+        tasks::emit_task_list(&app, &snap);
+    }
+
+    let app_for_task_cb = app.clone();
+    let tracker_for_tool = state.task_tracker.clone();
     let exec_cb: llm::ToolExec = Arc::new(move |name, args| {
         let m = mem_clone.clone();
         let s = skills_clone.clone();
@@ -1598,8 +1649,26 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
         let ask = ask_cb.clone();
         let sess = session_clone.clone();
         let ov = ov_for_tool.clone();
+        let tr = tracker_for_tool.clone();
+        let a_ev = app_for_task_cb.clone();
         Box::pin(async move {
-            tools::execute_tool(&name, args, l, p, priv_cfg, sc, m, s, mc, ab, psp, Some(ask), Some(sess), Some(ov)).await
+            let title = format_tool_task_title(&name, &args);
+            let started_id = tr.lock().ok().and_then(|mut t| {
+                t.record_tool_start(&name, &title).map(|(id, snap)| {
+                    tasks::emit_task_list(&a_ev, &snap);
+                    id
+                })
+            });
+            let out = tools::execute_tool(&name, args, l, p, priv_cfg, sc, m, s, mc, ab.clone(), psp, Some(ask), Some(sess), Some(ov)).await;
+            if let Some(tid) = started_id {
+                let ok = is_task_tool_ok(&out);
+                let stopped = ab.load(Ordering::SeqCst);
+                if let Ok(mut t) = tr.lock() {
+                    let snap = t.record_tool_finish(&tid, ok, stopped);
+                    tasks::emit_task_list(&a_ev, &snap);
+                }
+            }
+            out
         })
     });
 
@@ -1664,8 +1733,18 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
     {
         Ok(turn) => {
             if state.abort_actions.load(Ordering::SeqCst) {
+                if let Ok(mut t) = state.task_tracker.lock() {
+                    if let Some(snap) = t.finish_run(true) {
+                        tasks::emit_task_list(&app, &snap);
+                    }
+                }
                 let _ = app.emit("miko-event", json!({"event": "state", "data": {"state": "idle"}}));
                 return;
+            }
+            if let Ok(mut t) = state.task_tracker.lock() {
+                if let Some(snap) = t.finish_run(false) {
+                    tasks::emit_task_list(&app, &snap);
+                }
             }
             let p_tok = turn.prompt_tokens.unwrap_or(0);
             let o_tok = turn.output_tokens.unwrap_or(0);
@@ -1854,6 +1933,11 @@ async fn process_prompt(app: AppHandle, state: Arc<AppState>, text: String, spea
             }
         }
         Err(err) => {
+            if let Ok(mut t) = state.task_tracker.lock() {
+                if let Some(snap) = t.finish_run(true) {
+                    tasks::emit_task_list(&app, &snap);
+                }
+            }
             push_thinking_entry(&app, &state, "guardrail", "LLM Error", &err);
             let _ = app.emit("miko-event", json!({"event": "error", "data": {"message": err}}));
         }
@@ -2027,9 +2111,30 @@ fn stop_speaking(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
 }
 
 #[tauri::command]
-fn clear_history(state: tauri::State<'_, Arc<AppState>>) {
+fn clear_history(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
     state.history.lock().unwrap().clear();
     state.memory.clear_messages();
+    if let Ok(mut t) = state.task_tracker.lock() {
+        let snap = t.clear();
+        tasks::emit_task_list(&app, &snap);
+    }
+}
+
+#[tauri::command]
+fn get_task_list(state: tauri::State<'_, Arc<AppState>>) -> tasks::TaskListSnapshot {
+    state
+        .task_tracker
+        .lock()
+        .map(|t| t.snapshot())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn clear_task_list(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
+    if let Ok(mut t) = state.task_tracker.lock() {
+        let snap = t.clear();
+        tasks::emit_task_list(&app, &snap);
+    }
 }
 
 #[tauri::command]
@@ -2553,6 +2658,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                      - You are speaking directly to the user in real-time voice. Keep spoken replies natural, warm, and concise (1-3 short sentences unless asked for detail).\n\
                      - **Multilingual Voice**: Automatically reply in the same language the user speaks, and switch languages immediately if the user asks.\n\
                      - **Workspace Canvas First**: When asked for an itinerary, table, comparison, or anything for \"canvas\" or \"workspace\", ALWAYS call `publish_to_canvas(title, markdown)` with full Markdown tables so it appears in MIKO Workspace Canvas first. When asked for an interactive HTML presentation, Three.js 3D scene, animated website, or Chart.js/D3 dashboard, call `search_skills(query)` -> `load_skill(name)` first and publish with `publish_html_preview(title, html, summary)` so it renders live inside Workspace Canvas. Never call `word_write_draft` unless the user explicitly asks for Microsoft Word.\n\
+                     - **Multi-Task Checklist (`update_task_list`)**: When given 2 or more tasks in one turn, call `update_task_list(tasks)` at the start (first item `running`, others `queued`) and update each item to `done` as it finishes so the user sees live timers and checkmarks.\n\
                      - **Delegate Web Tasks to `browser_task` (NEVER Loop Manually)**: For ANY multi-step website browsing, booking search (MakeMyTrip, Google Flights, Booking), or form filling in MIKO's Built-In Browser, call `browser_task(goal, url, visible)` ONCE with full details (cities, exact dates + year, adult/child count, visible=true if user wants to watch). Do NOT micromanage individual `browser_click` calls.\n\
                      - **Live Vision is Passive Context Only**: Incoming screen frames give you visual context so you can answer if the user asks about their screen. NEVER proactively open apps, switch browser tabs, draw on screen, click, or run tools just because something is visible on screen — ONLY run tools when the user explicitly asks in their current spoken turn.\n\
                      - **Strict Coordinate Grounding (NEVER Eyeball Coordinates)**: Never estimate raw `(x, y)` coordinates from Live Vision video frames for `mouse_click` or `draw_on_screen`. Always use `type_into_field(field, text, window_title)` for filling named inputs (`To`, `Subject`, `Message Body`, `Search`), `click_text(text, window_title)` (3-tier OCR -> UIA -> 2-stage zoom vision) for clicking buttons/tabs/icons, and `anchor_text` / `anchor_element` / `anchor_visual` inside `draw_on_screen` so every guidance box or arrow locks pixel-exact onto its target. If `type_into_field` or `click_text` returns `Error:` or `WARNING:`, NEVER claim the field is filled or say 'Done' — call `ui_inspect(dom_only=true)` to check exact control names or tell the user honestly what failed.\n\
@@ -2584,6 +2690,8 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     manager: state.overlay.clone(),
                     app: app.clone(),
                 };
+                let tr_live = state.task_tracker.clone();
+                let app_live_ev = app.clone();
                 let exec_cb: llm::ToolExec = Arc::new(move |name, args| {
                     let m = mem_c.clone();
                     let s = skills_c.clone();
@@ -2598,8 +2706,26 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     let ask = ask_cb.clone();
                     let sess = sess_c.clone();
                     let ov = ov_c.clone();
+                    let tr = tr_live.clone();
+                    let a_ev = app_live_ev.clone();
                     Box::pin(async move {
-                        tools::execute_tool(&name, args, l, p, priv_cfg, sc, m, s, mc, ab, psp, Some(ask), Some(sess), Some(ov)).await
+                        let title = format_tool_task_title(&name, &args);
+                        let started_id = tr.lock().ok().and_then(|mut t| {
+                            t.record_tool_start(&name, &title).map(|(id, snap)| {
+                                tasks::emit_task_list(&a_ev, &snap);
+                                id
+                            })
+                        });
+                        let out = tools::execute_tool(&name, args, l, p, priv_cfg, sc, m, s, mc, ab.clone(), psp, Some(ask), Some(sess), Some(ov)).await;
+                        if let Some(tid) = started_id {
+                            let ok = is_task_tool_ok(&out);
+                            let stopped = ab.load(Ordering::SeqCst);
+                            if let Ok(mut t) = tr.lock() {
+                                let snap = t.record_tool_finish(&tid, ok, stopped);
+                                tasks::emit_task_list(&a_ev, &snap);
+                            }
+                        }
+                        out
                     })
                 });
 
@@ -2611,6 +2737,10 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                             let _ = app_ui.emit("miko-event", json!({"event": "state", "data": {"state": s}}));
                         }
                         gemini_live::LiveUiEvent::UserTranscript(txt) => {
+                            if let Ok(mut t) = st_ui.task_tracker.lock() {
+                                let snap = t.begin_run(&txt);
+                                tasks::emit_task_list(&app_ui, &snap);
+                            }
                             st_ui.memory.add_message("user", &txt);
                             if let Ok(mut h) = st_ui.history.lock() {
                                 h.push(("user".to_string(), txt.clone()));
@@ -2621,6 +2751,11 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                             let _ = app_ui.emit("miko-event", json!({"event": "reply_chunk", "data": {"text": chunk}}));
                         }
                         gemini_live::LiveUiEvent::ReplyFinal { user_prompt, reply } => {
+                            if let Ok(mut t) = st_ui.task_tracker.lock() {
+                                if let Some(snap) = t.finish_run(false) {
+                                    tasks::emit_task_list(&app_ui, &snap);
+                                }
+                            }
                             st_ui.memory.add_message("assistant", &reply);
                             if let Ok(mut h) = st_ui.history.lock() {
                                 h.push(("assistant".to_string(), reply.clone()));
@@ -3064,8 +3199,14 @@ fn get_workspace_state(state: tauri::State<'_, Arc<AppState>>) -> Value {
     let mut history = state.memory.list_messages("", 40);
     history.reverse();
     let cfg = state.cfg.lock().unwrap().clone();
+    let task_list = state
+        .task_tracker
+        .lock()
+        .map(|t| t.snapshot())
+        .unwrap_or_default();
     json!({
         "artifact": artifact,
+        "task_list": task_list,
         "history": history,
         "theme_mode": cfg.ui.theme_mode,
         "auto_open_workspace": cfg.ui.auto_open_workspace,
@@ -4089,6 +4230,7 @@ pub fn run() {
         pill_anchor: Mutex::new(None),
         drawer_open_up: AtomicBool::new(false),
         latest_workspace_artifact: Mutex::new(None),
+        task_tracker: Arc::new(Mutex::new(tasks::TaskTracker::new())),
         overlay: overlay_mgr,
         privacy_live: Arc::new(Mutex::new(initial_privacy)),
         last_instant_action: Mutex::new(None),
@@ -4467,6 +4609,8 @@ pub fn run() {
             stop_speaking,
             clear_history,
             get_history,
+            get_task_list,
+            clear_task_list,
             get_memory,
             add_memory,
             delete_memory,
@@ -6910,5 +7054,69 @@ mod tests {
                 r.download_url
             );
         }
+    }
+
+    #[test]
+    fn task_tracker_tracks_planned_auto_and_cancel_states() {
+        let mut tr = tasks::TaskTracker::new();
+        let start = tr.begin_run("Search flights and draft itinerary");
+        assert_eq!(start.mode, "auto");
+        assert!(start.tasks.is_empty());
+
+        // Auto mode records tool steps and locks duration
+        assert!(tr.record_tool_start("update_task_list", "ignored").is_none());
+        let (auto_id, snap1) = tr.record_tool_start("search_web", "Search flights").unwrap();
+        assert_eq!(snap1.tasks.len(), 1);
+        assert_eq!(snap1.tasks[0].status, "running");
+        assert!(snap1.tasks[0].started_at_ms.is_some());
+
+        let snap2 = tr.record_tool_finish(&auto_id, true, false);
+        assert_eq!(snap2.tasks[0].status, "done");
+        assert!(snap2.tasks[0].duration_ms.is_some());
+
+        // Planned mode merges by id/title, preserves start times & locked durations
+        let p1 = tr.set_planned_tasks(vec![
+            ("t1".to_string(), "Find flights".to_string(), "running".to_string()),
+            ("t2".to_string(), "Build table".to_string(), "queued".to_string()),
+            ("t3".to_string(), "Draft itinerary".to_string(), "queued".to_string()),
+        ]);
+        assert_eq!(p1.mode, "planned");
+        assert_eq!(p1.tasks.len(), 3);
+        let t1_start = p1.tasks[0].started_at_ms;
+        assert!(t1_start.is_some());
+
+        // Active tool updates detail on currently running planned task
+        let (det_id, p_det) = tr.record_tool_start("browser_task", "Checking MakeMyTrip").unwrap();
+        assert_eq!(det_id, "t1");
+        assert_eq!(p_det.tasks[0].detail, "Checking MakeMyTrip");
+
+        // Running t1 again keeps original started_at_ms
+        let p2 = tr.set_planned_tasks(vec![
+            ("t1".to_string(), "Find flights".to_string(), "running".to_string()),
+            ("t2".to_string(), "Build table".to_string(), "queued".to_string()),
+            ("t3".to_string(), "Draft itinerary".to_string(), "queued".to_string()),
+        ]);
+        assert_eq!(p2.tasks[0].started_at_ms, t1_start);
+
+        // Complete t1, start t2
+        let p3 = tr.set_planned_tasks(vec![
+            ("t1".to_string(), "Find flights".to_string(), "done".to_string()),
+            ("t2".to_string(), "Build table".to_string(), "running".to_string()),
+            ("t3".to_string(), "Draft itinerary".to_string(), "queued".to_string()),
+        ]);
+        assert_eq!(p3.tasks[0].status, "done");
+        assert!(p3.tasks[0].duration_ms.is_some());
+        let t1_dur = p3.tasks[0].duration_ms;
+
+        // Cancel stops running & queued while keeping done locked
+        let cancelled = tr.finish_run(true).unwrap();
+        assert_eq!(cancelled.tasks[0].status, "done");
+        assert_eq!(cancelled.tasks[0].duration_ms, t1_dur);
+        assert_eq!(cancelled.tasks[1].status, "stopped");
+        assert_eq!(cancelled.tasks[2].status, "stopped");
+        assert!(cancelled.finished_at_ms.is_some());
+
+        let cleared = tr.clear();
+        assert!(cleared.tasks.is_empty());
     }
 }

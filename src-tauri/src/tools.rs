@@ -281,6 +281,28 @@ pub fn tool_schemas() -> Vec<Value> {
             "parameters": {"type": "object", "properties": {"title": {"type": "string", "description": "Short title for the presentation or interactive page"}, "html": {"type": "string", "description": "Complete self-contained HTML5 document (<!DOCTYPE html>...)"}, "summary": {"type": "string", "description": "Optional brief Markdown notes or outline for the Notes tab"}}, "required": ["title", "html"]}
         }),
         json!({
+            "name": "update_task_list",
+            "description": "Create or update the live visual Task Checklist shown in MIKO Workspace and Bento Drawer whenever the user gives 2 or more tasks in one request. Set the active item status='running', finished items 'done', and upcoming items 'queued'.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {"type": "string"},
+                                "title": {"type": "string"},
+                                "status": {"type": "string", "enum": ["queued", "running", "done", "failed", "stopped"]}
+                            },
+                            "required": ["title", "status"]
+                        }
+                    }
+                },
+                "required": ["tasks"]
+            }
+        }),
+        json!({
             "name": "browser_task",
             "description": "PREFERRED for ANY multi-step website task, booking search (flights/hotels), form filling, or comparison inside MIKO's Built-In Browser. Delegates the entire goal to a dedicated visual Set-of-Mark Browser Agent (powered by your stronger reasoning/vision model) with occlusion-filtered @ref elements, section context, loop/stall breakers, and payment safety pauses. Automatically publishes rich tables to MIKO Workspace Canvas.",
             "parameters": {"type": "object", "properties": {"goal": {"type": "string", "description": "Complete task goal with exact cities, dates, year, passenger breakdown, and output format"}, "url": {"type": "string", "description": "Optional starting http:// or https:// URL (or direct search URL)"}, "visible": {"type": "boolean", "description": "true to show MIKO Browser window so the user can watch, false for hidden background research"}}, "required": ["goal"]}
@@ -738,6 +760,15 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
                 risk: "safe".to_string(),
                 message: "MIKO wants to render an interactive HTML presentation or visual page in Workspace Canvas.".to_string(),
                 details: format!("Title: {}", clip_detail(title, 120)),
+            }
+        }
+        "update_task_list" => {
+            let cnt = args["tasks"].as_array().map(|a| a.len()).unwrap_or(0);
+            ToolActionPromptInfo {
+                title: "Update Task Checklist".to_string(),
+                risk: "safe".to_string(),
+                message: "MIKO wants to update the live task list with timers and checkmarks.".to_string(),
+                details: format!("{} task(s)", cnt),
             }
         }
         "browser_task" => {
@@ -2743,6 +2774,38 @@ async fn execute_tool_inner(
                 let _ = ws_win.set_focus();
             }
             format!("Published '{}' to MIKO Workspace Canvas and opened it for review.", title)
+        }
+        "update_task_list" => {
+            let items = args["tasks"].as_array().cloned().unwrap_or_default();
+            let incoming: Vec<(String, String, String)> = items
+                .into_iter()
+                .filter_map(|v| {
+                    let title = v["title"].as_str()?.trim().to_string();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let id = v["id"].as_str().unwrap_or("").to_string();
+                    let status = v["status"].as_str().unwrap_or("queued").to_string();
+                    Some((id, title, status))
+                })
+                .collect();
+            if incoming.is_empty() {
+                return "Error: update_task_list requires at least one task.".to_string();
+            }
+            let Some(ov) = overlay else {
+                return "Error: App handle unavailable for task checklist.".to_string();
+            };
+            use tauri::Manager;
+            if let Some(st) = ov.app.try_state::<Arc<crate::AppState>>() {
+                if let Ok(mut tracker) = st.task_tracker.lock() {
+                    let snap = tracker.set_planned_tasks(incoming);
+                    let done = snap.tasks.iter().filter(|t| t.status == "done").count();
+                    let total = snap.tasks.len();
+                    crate::tasks::emit_task_list(&ov.app, &snap);
+                    return format!("Updated Task Checklist ({}/{} done).", done, total);
+                }
+            }
+            "Error: Task tracker unavailable.".to_string()
         }
         "publish_html_preview" => {
             let title = args["title"].as_str().unwrap_or("MIKO Live Preview").trim();

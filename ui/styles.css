@@ -1425,3 +1425,250 @@ button.danger {
   color: #1c1033;
   box-shadow: 0 2px 8px rgba(167, 139, 250, 0.35);
 }
+
+/* Live Task Command Center Panel (Compact Drawer Variant) */
+@keyframes mikoPulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.25; transform: scale(0.84); }
+}
+
+@keyframes mikoFlicker {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.35; }
+}
+
+.miko-task-panel.compact {
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.miko-task-panel.compact.tp-running {
+  border-color: var(--accent-border);
+}
+
+.miko-task-panel.compact .tp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 11.5px;
+  background: var(--bg-input);
+}
+
+.miko-task-panel.compact .tp-head-left,
+.miko-task-panel.compact .tp-head-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.miko-task-panel.compact .tp-chev {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.miko-task-panel.compact .tp-head-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.miko-task-panel.compact .tp-total-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.miko-task-panel.compact .tp-total-wrap.live {
+  color: #f59e0b;
+}
+
+.miko-task-panel.compact .tp-action {
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  cursor: pointer;
+}
+
+.miko-task-panel.compact .tp-action.stop {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.miko-task-panel.compact .tp-action.dismiss {
+  padding: 0 5px;
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.miko-task-panel.compact .tp-bar {
+  height: 2px;
+  background: var(--border-soft);
+  width: 100%;
+}
+
+.miko-task-panel.compact .tp-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.miko-task-panel.compact .tp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.miko-task-panel.compact .tp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-input);
+  font-size: 11px;
+}
+
+.miko-task-panel.compact .tp-row.running {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.miko-task-panel.compact .tp-row-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.miko-task-panel.compact .tp-text-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.miko-task-panel.compact .tp-title {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.miko-task-panel.compact .tp-row.done .tp-title,
+.miko-task-panel.compact .tp-row.queued .tp-title {
+  color: var(--text-muted);
+}
+
+.miko-task-panel.compact .tp-detail {
+  font-size: 10px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.miko-task-panel.compact .tp-ico-check {
+  width: 13px;
+  height: 13px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.miko-task-panel.compact .tp-ico-fail {
+  width: 13px;
+  height: 13px;
+  color: var(--danger-text);
+  flex-shrink: 0;
+}
+
+.miko-task-panel.compact .tp-ring {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1px solid rgba(245, 158, 11, 0.7);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.miko-task-panel.compact .tp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+
+.miko-task-panel.compact .tp-dot.pulse {
+  animation: mikoPulseDot 1.1s ease-in-out infinite;
+}
+
+.miko-task-panel.compact .tp-hollow {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid var(--text-muted);
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+
+.miko-task-panel.compact .tp-flicker {
+  animation: mikoFlicker 1s steps(1, end) infinite;
+}
+
+.miko-task-panel.compact .tp-timer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #f59e0b;
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.miko-task-panel.compact .tp-time {
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.miko-task-panel.compact .tp-time.done {
+  color: var(--accent);
+}
+
+.miko-task-panel.compact .tp-time.fail {
+  color: var(--danger-text);
+}
+
+.miko-task-panel.compact .tp-time.queued {
+  font-family: inherit;
+  color: var(--text-muted);
+}

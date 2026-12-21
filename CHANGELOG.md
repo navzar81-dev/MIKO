@@ -5,6 +5,11 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] - 2026-12-21
+
+### Added
+- **MIKO Task Command Center (`tasks.rs`, `tools.rs`, `config.rs`, `lib.rs`, `ui/task-panel.js`, `ui/workspace.*`, `ui/index.html`, `ui/app.js`, `ui/styles.css`)**: Added a live collapsible multi-task checklist across both **MIKO Workspace** and **Bento Drawer** supporting explicit multi-task plans (`update_task_list`) and automatic tool-step tracking, with pulsing/flickering live elapsed timers (`MM:SS`) for running tasks, green checkmarks with locked durations for completed tasks, queued indicators, progress bar, and Stop/Dismiss controls.
+
 ## [1.9.9] - 2026-12-21
 
 ### Added

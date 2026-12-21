@@ -8,6 +8,15 @@ const { listen } = window.__TAURI__.event;
 
 const wsMain = document.getElementById("ws-main");
 const messagesEl = document.getElementById("ws-messages");
+const wsTaskPanelEl = document.getElementById("ws-task-panel");
+const taskPanel = window.MikoTaskPanel
+  ? window.MikoTaskPanel.create({
+      container: wsTaskPanelEl,
+      variant: "workspace",
+      onStop: () => invoke("stop_task"),
+      onClear: () => invoke("clear_task_list"),
+    })
+  : null;
 const toolBarEl = document.getElementById("ws-tool-bar");
 const toolTextEl = document.getElementById("ws-tool-text");
 const inputEl = document.getElementById("ws-input");
@@ -309,6 +318,9 @@ async function hydrateWorkspace() {
     if (st.artifact && (st.artifact.html || st.artifact.markdown)) {
       renderArtifact(st.artifact);
     }
+    if (st.task_list && taskPanel) {
+      taskPanel.update(st.task_list);
+    }
   } catch (err) {
     console.error("Workspace hydrate error:", err);
   }
@@ -363,6 +375,8 @@ listen("miko-event", (e) => {
     });
   } else if (event === "workspace_artifact" && data && (data.html || data.markdown)) {
     renderArtifact(data);
+  } else if (event === "task_list_updated") {
+    taskPanel?.update(data);
   } else if (event === "task_stopped") {
     syncBusy(false, "Stopped");
     toolBarEl?.classList.add("hidden");
@@ -443,6 +457,7 @@ autoOpenChk?.addEventListener("change", async () => {
 clearBtn?.addEventListener("click", async () => {
   if (messagesEl) messagesEl.innerHTML = "";
   renderArtifact(null);
+  taskPanel?.clear();
   await invoke("clear_history");
   showToast("Conversation cleared");
 });
@@ -591,6 +606,9 @@ window.addEventListener("focus", async () => {
         st.artifact.preview_url !== activeArtifact?.preview_url)
     ) {
       renderArtifact(st.artifact);
+    }
+    if (st.task_list && taskPanel) {
+      taskPanel.update(st.task_list);
     }
   } catch (_) {}
 });

@@ -5,6 +5,15 @@ const root = document.getElementById("root");
 const notchPill = document.getElementById("notch-pill");
 const drawer = document.getElementById("drawer");
 const messagesEl = document.getElementById("messages");
+const drawerTaskPanelEl = document.getElementById("drawer-task-panel");
+const drawerTaskPanel = window.MikoTaskPanel
+  ? window.MikoTaskPanel.create({
+      container: drawerTaskPanelEl,
+      variant: "drawer",
+      onStop: () => invoke("stop_task"),
+      onClear: () => invoke("clear_task_list"),
+    })
+  : null;
 const toolStatusEl = document.getElementById("tool-status");
 const toolStatusTextEl = document.getElementById("tool-status-text");
 const promptInput = document.getElementById("prompt-input");
@@ -406,6 +415,10 @@ async function init() {
       finishBootReady(boot?.wake_enabled !== false);
     }
   } catch (_) {}
+  try {
+    const taskSnap = await invoke("get_task_list");
+    drawerTaskPanel?.update(taskSnap);
+  } catch (_) {}
   if (!currentConfig.setup_completed) {
     openSetupWizard();
   }
@@ -464,6 +477,8 @@ listen("miko-event", (e) => {
     clearStreamingBubble();
     toolStatusTextEl.textContent = `${friendlyActionText(data.name)}...`;
     toolStatusEl.classList.remove("hidden");
+  } else if (event === "task_list_updated") {
+    drawerTaskPanel?.update(data);
   } else if (event === "llm_status" && data?.body) {
     if (String(data.title || "").includes("Retrying")) {
       toolStatusTextEl.textContent = String(data.body);
@@ -648,6 +663,7 @@ document.querySelectorAll(".quick-chip").forEach((chip) => {
 micBtn.addEventListener("click", () => invoke("toggle_conversation"));
 document.getElementById("btn-clear").addEventListener("click", async () => {
   messagesEl.innerHTML = "";
+  drawerTaskPanel?.clear();
   await invoke("clear_history");
 });
 document.getElementById("btn-dashboard").addEventListener("click", () => invoke("open_dashboard"));
