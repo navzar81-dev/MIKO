@@ -107,6 +107,10 @@ async function init() {
   await loadOverview();
 }
 
+document.getElementById("dash-version")?.addEventListener("click", () => {
+  activateTab("versions");
+});
+
 document.getElementById("btn-check-update")?.addEventListener("click", async () => {
   const btn = document.getElementById("btn-check-update");
   btn.disabled = true;
@@ -201,6 +205,7 @@ async function activateTab(tab) {
   if (tab === "learning") await loadLearningTab();
   if (tab === "settings") await loadSettingsTab();
   if (tab === "appearance") await loadAppearanceTab();
+  if (tab === "versions") await loadVersionControlTab();
 }
 
 document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -2620,3 +2625,152 @@ if (settingsTabRoot) {
     }
   });
 }
+
+// 10. Version Control & Release History
+let versionHistoryData = null;
+
+function formatReleaseNoteHtml(text) {
+  const escaped = escapeHtml(String(text || ""));
+  return escaped
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
+function renderReleaseItemHtml(item) {
+  const lines = String(item || "").split("\n");
+  const main = formatReleaseNoteHtml(lines[0] || "");
+  if (lines.length === 1) return `<li>${main}</li>`;
+  const subs = lines
+    .slice(1)
+    .map((l) => l.replace(/^\s*-\s*/, "").trim())
+    .filter(Boolean)
+    .map((l) => `<div class="vc-sub-item">• ${formatReleaseNoteHtml(l)}</div>`)
+    .join("");
+  return `<li>${main}${subs}</li>`;
+}
+
+function renderVersionHistory(filter) {
+  const timeline = document.getElementById("vc-timeline");
+  if (!timeline || !versionHistoryData) return;
+  const q = String(filter || "").trim().toLowerCase();
+  const current = versionHistoryData.current_version;
+  const releases = (versionHistoryData.releases || []).filter((r) => {
+    if (!q) return true;
+    if (`v${r.version}`.toLowerCase().includes(q) || (r.date || "").toLowerCase().includes(q)) {
+      return true;
+    }
+    return (r.sections || []).some(
+      (s) =>
+        (s.heading || "").toLowerCase().includes(q) ||
+        (s.items || []).some((it) => String(it).toLowerCase().includes(q))
+    );
+  });
+
+  if (!releases.length) {
+    timeline.innerHTML = `<div class="card">No versions matched "${escapeHtml(filter)}".</div>`;
+    return;
+  }
+
+  timeline.innerHTML = releases
+    .map((r) => {
+      const isCurrent = r.version === current;
+      const changeCount = (r.sections || []).reduce((acc, s) => acc + (s.items?.length || 0), 0);
+      const openAttr = isCurrent || Boolean(q) ? " open" : "";
+      const dlLabel = isCurrent ? "Download Installer" : `Rollback to v${escapeHtml(r.version)}`;
+      const sectionsHtml = (r.sections || [])
+        .map(
+          (s) => `<div class="vc-section">
+            <div class="vc-section-title">${escapeHtml(s.heading)}</div>
+            <ul class="vc-notes-list">${(s.items || []).map(renderReleaseItemHtml).join("")}</ul>
+          </div>`
+        )
+        .join("");
+
+      return `<details class="vc-card${isCurrent ? " current" : ""}"${openAttr}>
+        <summary class="vc-card-head">
+          <div class="vc-head-left">
+            <span class="version-pill${isCurrent ? " vc-pill-current" : ""}">v${escapeHtml(r.version)}</span>
+            ${isCurrent ? `<span class="pill-badge pill-allow">Current</span>` : ""}
+            <span class="vc-date">${escapeHtml(r.date || "—")}</span>
+            <span class="item-meta">${changeCount} ${changeCount === 1 ? "entry" : "entries"}</span>
+          </div>
+          <button type="button" class="vc-dl-btn" data-url="${escapeHtml(r.download_url)}">${dlLabel}</button>
+        </summary>
+        <div class="vc-card-body">${sectionsHtml}</div>
+      </details>`;
+    })
+    .join("");
+
+  timeline.querySelectorAll(".vc-dl-btn").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const url = btn.dataset.url;
+      if (!url) return;
+      try {
+        await invoke("open_external_url", { url });
+        showToast("Opening installer download in browser...");
+      } catch (err) {
+        showToast(`Download failed: ${err}`, true);
+      }
+    });
+  });
+}
+
+async function loadVersionControlTab() {
+  try {
+    versionHistoryData = await invoke("get_version_history");
+    const releases = versionHistoryData.releases || [];
+    const curEl = document.getElementById("vc-current-ver");
+    const totEl = document.getElementById("vc-total-count");
+    const rangeEl = document.getElementById("vc-range");
+    if (curEl) curEl.textContent = `v${versionHistoryData.current_version}`;
+    if (totEl) totEl.textContent = String(versionHistoryData.total_releases ?? releases.length);
+    if (rangeEl) {
+      if (releases.length > 1) {
+        rangeEl.textContent = `v${releases[releases.length - 1].version} → v${releases[0].version}`;
+      } else if (releases.length === 1) {
+        rangeEl.textContent = `v${releases[0].version}`;
+      } else {
+        rangeEl.textContent = "—";
+      }
+    }
+    renderVersionHistory(document.getElementById("versions-search")?.value || "");
+  } catch (err) {
+    showToast(`Failed to load version history: ${err}`, true);
+  }
+}
+
+document.getElementById("versions-search")?.addEventListener("input", (e) => {
+  renderVersionHistory(e.target.value);
+});
+
+document.getElementById("btn-vc-check-update")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-vc-check-update");
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = "Checking...";
+  try {
+    const res = await invoke("check_for_update");
+    if (res.available) {
+      showUpdateBanner(res);
+      showToast(`Update v${res.version} available!`);
+    } else {
+      showToast(`MIKO v${res.current_version} is up to date.`);
+    }
+  } catch (err) {
+    showToast(String(err), true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+});
+
+document.getElementById("btn-vc-github")?.addEventListener("click", async () => {
+  const url = versionHistoryData?.releases_url || "https://github.com/navzar81-dev/MIKO/tags";
+  try {
+    await invoke("open_external_url", { url });
+  } catch (err) {
+    showToast(`Could not open GitHub tags: ${err}`, true);
+  }
+});

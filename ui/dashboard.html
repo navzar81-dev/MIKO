@@ -42,6 +42,10 @@
       <circle cx="10.5" cy="7.5" r="1" fill="currentColor"/>
       <circle cx="14.5" cy="7.5" r="1" fill="currentColor"/>
     </symbol>
+    <symbol id="ico-versions" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/>
+      <path d="M6 8.5v7"/><path d="M8.5 6h3a4 4 0 0 1 4 3.5"/>
+    </symbol>
   </svg>
   <div class="layout">
     <aside class="sidebar">
@@ -67,10 +71,11 @@
         <div class="nav-group">System</div>
         <button class="nav-item" data-tab="settings"><span class="nav-left"><svg class="nav-ico"><use href="#ico-settings"/></svg>Brain, Voice &amp; AI</span></button>
         <button class="nav-item" data-tab="appearance"><span class="nav-left"><svg class="nav-ico"><use href="#ico-palette"/></svg>Appearance</span></button>
+        <button class="nav-item" data-tab="versions"><span class="nav-left"><svg class="nav-ico"><use href="#ico-versions"/></svg>Version Control</span></button>
       </nav>
       <div class="sb-footer">
         <div class="sb-version-row">
-          <span id="dash-version" class="version-pill">v1.9.4</span>
+          <span id="dash-version" class="version-pill" title="Open Version Control &amp; History">v1.9.9</span>
           <button id="btn-check-update" class="update-check-btn">Check Updates</button>
         </div>
         <button id="dash-theme-btn" class="theme-btn">🌙 Dark Mode</button>
@@ -883,6 +888,37 @@
             </div>
           </div>
         </div>
+      </section>
+
+      <!-- Version Control -->
+      <section id="tab-versions" class="tab-panel hidden">
+        <div class="panel-head">
+          <h1>Version Control</h1>
+          <input id="versions-search" type="text" placeholder="Search versions, dates, or features..." />
+        </div>
+
+        <div id="vc-summary-card" class="card" style="margin-bottom:16px;">
+          <div class="vc-summary-grid">
+            <div>
+              <div class="card-label">Installed Version</div>
+              <div id="vc-current-ver" class="card-value">v—</div>
+            </div>
+            <div>
+              <div class="card-label">Total Releases</div>
+              <div id="vc-total-count" class="card-value">—</div>
+            </div>
+            <div>
+              <div class="card-label">History Range</div>
+              <div id="vc-range" class="card-value" style="font-size:15px;">—</div>
+            </div>
+            <div class="vc-summary-actions">
+              <button id="btn-vc-check-update" type="button" class="primary">Check for Updates</button>
+              <button id="btn-vc-github" type="button">GitHub Tags</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="vc-timeline" class="vc-timeline"></div>
       </section>
     </main>
   </div>

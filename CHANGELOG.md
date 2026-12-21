@@ -5,6 +5,12 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.9] - 2026-12-21
+
+### Added
+- **Dashboard Version Control & Full Release History (`lib.rs`, `ui/dashboard.html`, `ui/dashboard.js`, `ui/dashboard.css`)**: Added a dedicated **System → Version Control** tab (also opened by clicking the footer version pill) displaying all releases from `v1.0.0` onward with live search, expandable key summaries, Check for Updates, GitHub Tags link, and one-click Download / Rollback installer buttons.
+- **Scheduled Jobs Workspace Canvas Support (`lib.rs`)**: Passed the live `AppHandle`/`OverlayContext` into `execute_scheduled_job_internal` so scheduled reports can publish directly to Workspace Canvas (`publish_to_canvas`, `publish_html_preview`) and access MIKO Browser cleanly.
+
 ## [1.9.8] - 2026-12-20
 
 ### Added

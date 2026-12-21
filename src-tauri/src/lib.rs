@@ -3586,9 +3586,135 @@ struct UpdateCheckResult {
     notes: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct VersionSection {
+    heading: String,
+    items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct VersionRelease {
+    version: String,
+    date: String,
+    sections: Vec<VersionSection>,
+    download_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct VersionHistoryPayload {
+    current_version: String,
+    total_releases: usize,
+    releases: Vec<VersionRelease>,
+    releases_url: String,
+}
+
+fn parse_version_history(changelog: &str) -> Vec<VersionRelease> {
+    let mut releases: Vec<VersionRelease> = Vec::new();
+    let mut cur_release: Option<VersionRelease> = None;
+
+    for raw_line in changelog.lines() {
+        let trimmed = raw_line.trim();
+        if let Some(rest) = raw_line.strip_prefix("## [") {
+            if let Some(close) = rest.find(']') {
+                if let Some(prev) = cur_release.take() {
+                    releases.push(prev);
+                }
+                let version = rest[..close].trim().to_string();
+                let date = rest[close + 1..]
+                    .trim()
+                    .trim_start_matches(|c: char| c == '-' || c == '–' || c == '—' || c.is_whitespace())
+                    .trim()
+                    .to_string();
+                let download_url = format!(
+                    "https://miko-assistant.pages.dev/downloads/MIKO_{}_x64-setup.exe",
+                    version
+                );
+                cur_release = Some(VersionRelease {
+                    version,
+                    date,
+                    sections: Vec::new(),
+                    download_url,
+                });
+                continue;
+            }
+        }
+
+        let Some(rel) = cur_release.as_mut() else {
+            continue;
+        };
+
+        if let Some(heading) = raw_line.strip_prefix("### ") {
+            let h = heading.trim();
+            if !h.is_empty() {
+                rel.sections.push(VersionSection {
+                    heading: h.to_string(),
+                    items: Vec::new(),
+                });
+            }
+            continue;
+        }
+
+        if let Some(sub) = raw_line
+            .strip_prefix("  - ")
+            .or_else(|| raw_line.strip_prefix("\t- "))
+        {
+            let sub_text = sub.trim();
+            if !sub_text.is_empty() {
+                if rel.sections.is_empty() {
+                    rel.sections.push(VersionSection {
+                        heading: "Changes".to_string(),
+                        items: Vec::new(),
+                    });
+                }
+                if let Some(sec) = rel.sections.last_mut() {
+                    if let Some(last_item) = sec.items.last_mut() {
+                        last_item.push_str("\n  - ");
+                        last_item.push_str(sub_text);
+                    } else {
+                        sec.items.push(sub_text.to_string());
+                    }
+                }
+            }
+            continue;
+        }
+
+        if let Some(item) = trimmed.strip_prefix("- ") {
+            let item_text = item.trim();
+            if !item_text.is_empty() {
+                if rel.sections.is_empty() {
+                    rel.sections.push(VersionSection {
+                        heading: "Changes".to_string(),
+                        items: Vec::new(),
+                    });
+                }
+                if let Some(sec) = rel.sections.last_mut() {
+                    sec.items.push(item_text.to_string());
+                }
+            }
+        }
+    }
+
+    if let Some(prev) = cur_release.take() {
+        releases.push(prev);
+    }
+    releases
+}
+
 #[tauri::command]
 fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn get_version_history() -> VersionHistoryPayload {
+    let releases = parse_version_history(include_str!("../../CHANGELOG.md"));
+    let total_releases = releases.len();
+    VersionHistoryPayload {
+        current_version: env!("CARGO_PKG_VERSION").to_string(),
+        total_releases,
+        releases,
+        releases_url: "https://github.com/navzar81-dev/MIKO/tags".to_string(),
+    }
 }
 
 #[tauri::command]
@@ -3765,6 +3891,10 @@ async fn execute_scheduled_job_internal(
     let perms_for_tool = cfg_perms.clone();
     let privacy_for_tool = state.cfg.lock().unwrap().privacy.clone();
     let search_for_tool = cfg_search.clone();
+    let ov_for_tool = overlay::OverlayContext {
+        manager: state.overlay.clone(),
+        app: app.clone(),
+    };
 
     let exec_cb: llm::ToolExec = Arc::new(move |name, args| {
         let m = mem_clone.clone();
@@ -3777,9 +3907,10 @@ async fn execute_scheduled_job_internal(
         let priv_cfg = privacy_for_tool.clone();
         let sc = search_for_tool.clone();
         let sess = session_clone.clone();
+        let ov = ov_for_tool.clone();
         Box::pin(async move {
             // Unattended background runs never prompt interactively; 'ask' tools require interactive approval.
-            tools::execute_tool(&name, args, l, p, priv_cfg, sc, m, s, mc, ab, psp, None, Some(sess), None).await
+            tools::execute_tool(&name, args, l, p, priv_cfg, sc, m, s, mc, ab, psp, None, Some(sess), Some(ov)).await
         })
     });
     let status_cb: llm::StatusCb<'_> = Box::new(|_, _| Box::pin(async {}));
@@ -4326,6 +4457,7 @@ pub fn run() {
             get_status,
             get_boot_status,
             get_app_version,
+            get_version_history,
             check_for_update,
             install_update,
             get_config,
@@ -6760,5 +6892,23 @@ mod tests {
         let base = url.split("/p/").next().unwrap();
         let missing = client.get(format!("{}/p/does-not-exist", base)).send().await.unwrap();
         assert_eq!(missing.status().as_u16(), 404);
+    }
+
+    #[test]
+    fn version_history_parses_all_releases_from_changelog() {
+        let releases = parse_version_history(include_str!("../../CHANGELOG.md"));
+        assert!(releases.len() >= 28, "expected >= 28 releases, got {}", releases.len());
+        assert_eq!(releases[0].version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(releases.last().unwrap().version, "1.0.0");
+        for r in &releases {
+            assert!(!r.date.is_empty(), "missing date for v{}", r.version);
+            assert!(!r.sections.is_empty(), "missing sections for v{}", r.version);
+            assert!(
+                r.download_url.ends_with(&format!("MIKO_{}_x64-setup.exe", r.version)),
+                "unexpected download_url for v{}: {}",
+                r.version,
+                r.download_url
+            );
+        }
     }
 }
