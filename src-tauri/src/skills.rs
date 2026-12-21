@@ -140,8 +140,8 @@ impl SkillRegistry {
                         tokens.insert(ext.to_string());
                     }
                 }
-                "chart" | "charts" | "graph" | "plot" | "viz" | "dashboard" => {
-                    for ext in ["d3", "chart", "plotly", "matplotlib"] {
+                "chart" | "charts" | "graph" | "graphs" | "plot" | "viz" | "dashboard" | "bar" | "visual" | "infographic" | "rounded" => {
+                    for ext in ["visual-studio", "d3", "chart", "matplotlib"] {
                         tokens.insert(ext.to_string());
                     }
                 }
@@ -188,8 +188,8 @@ impl SkillRegistry {
 
             if score > 0 {
                 match skill.source.as_str() {
-                    "custom" => score += 3,
-                    "bundled" => score += 2,
+                    "bundled" => score += 6,
+                    "custom" => score += 4,
                     _ => {}
                 }
                 scored.push((score, skill));

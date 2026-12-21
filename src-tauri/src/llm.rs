@@ -665,6 +665,132 @@ pub async fn complete_json_prompt_with_usage(
     }
 }
 
+pub async fn complete_visual_html_with_usage(
+    cfg: &LLMConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<(String, LlmUsage), String> {
+    let base = resolve_base_url(cfg);
+    let key = resolve_key(cfg);
+    let client = http_client();
+    let timeout = std::time::Duration::from_secs(45);
+
+    match cfg.provider.as_str() {
+        "gemini" => {
+            if key.is_empty() {
+                return Err("Gemini API key is not configured.".to_string());
+            }
+            let url = format!("{}/models/{}:generateContent?key={}", base, cfg.model, key);
+            let payload = json!({
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": {"temperature": 0.35, "maxOutputTokens": 8192}
+            });
+            let resp = client
+                .post(&url)
+                .timeout(timeout)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                let code = resp.status().as_u16();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(format_provider_error("Gemini", code, &body));
+            }
+            let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let usage = LlmUsage {
+                prompt_tokens: data.pointer("/usageMetadata/promptTokenCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                output_tokens: data.pointer("/usageMetadata/candidatesTokenCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                thoughts_tokens: data.pointer("/usageMetadata/thoughtsTokenCount").and_then(|v| v.as_u64()).unwrap_or(0),
+            };
+            let parts = data["candidates"][0]["content"]["parts"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let text: Vec<String> = parts
+                .iter()
+                .filter(|p| !p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false))
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()))
+                .collect();
+            Ok((text.join("\n").trim().to_string(), usage))
+        }
+        "anthropic" => {
+            if key.is_empty() {
+                return Err("Anthropic API key is not configured.".to_string());
+            }
+            let payload = json!({
+                "model": cfg.model,
+                "max_tokens": 8192,
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": user_prompt}],
+                "temperature": 0.35
+            });
+            let resp = client
+                .post(format!("{}/messages", base))
+                .timeout(timeout)
+                .header("x-api-key", &key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("Anthropic HTTP {}", resp.status()));
+            }
+            let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let usage = LlmUsage {
+                prompt_tokens: data.pointer("/usage/input_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                output_tokens: data.pointer("/usage/output_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                thoughts_tokens: 0,
+            };
+            let blocks = data["content"].as_array().cloned().unwrap_or_default();
+            let text: Vec<String> = blocks
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str().map(|s| s.to_string()))
+                .collect();
+            Ok((text.join("\n").trim().to_string(), usage))
+        }
+        _ => {
+            let payload = json!({
+                "model": cfg.model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                "temperature": 0.35,
+                "max_tokens": 8192
+            });
+            let mut req = client
+                .post(format!("{}/chat/completions", base))
+                .timeout(timeout)
+                .json(&payload);
+            if !key.is_empty() {
+                req = req.bearer_auth(&key);
+            }
+            if cfg.provider == "openrouter" {
+                req = req
+                    .header("HTTP-Referer", "https://miko-assistant.pages.dev")
+                    .header("X-Title", "MIKO");
+            }
+            let resp = req.send().await.map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            let data: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let usage = LlmUsage {
+                prompt_tokens: data.pointer("/usage/prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                output_tokens: data.pointer("/usage/completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                thoughts_tokens: data.pointer("/usage/completion_tokens_details/reasoning_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+            };
+            let raw = data["choices"][0]["message"]["content"].as_str().unwrap_or("");
+            let (_, clean) = split_think_tags(raw);
+            Ok((clean, usage))
+        }
+    }
+}
+
 async fn emit_reply_chunk(
     on_status: &mut StatusCb<'_>,
     raw_visible_acc: &str,

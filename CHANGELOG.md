@@ -5,6 +5,11 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.1] - 2026-12-21
+
+### Added
+- **MIKO Visual Studio & Specialist Preview Generator (`bundled_skills/visual-studio/SKILL.md`, `tools.rs`, `llm.rs`, `preview.rs`, `skills.rs`, `config.rs`, `lib.rs`, `ui/dashboard.js`)**: Added the bundled **Visual Studio** dark-glass design skill and dedicated `create_visual_preview` tool (8,192-token `complete_visual_html_with_usage` + `extract_html_document`) that offloads chart, KPI dashboard, and interactive presentation generation from Gemini Live to your main Brain model with true rounded gradient bars (CSS/SVG or Chart.js `borderRadius: 12`, replacing Plotly for dashboards) and boosted `visual-studio` ranking in `search_skills`.
+
 ## [1.10.0] - 2026-12-21
 
 ### Added

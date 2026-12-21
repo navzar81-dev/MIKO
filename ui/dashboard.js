@@ -16,6 +16,7 @@ const BUILTIN_TOOLS = [
   { name: "load_skill", label: "Read a Skill Guide", desc: "Open MIKO's built-in instruction guides (read-only)", risk: "safe" },
   { name: "search_skills", label: "Search Installed Skills", desc: "Find relevant presentation, 3D, design, or workflow skills (read-only)", risk: "safe" },
   { name: "publish_html_preview", label: "Publish Live HTML Preview", desc: "Render interactive presentations, Three.js 3D, or charts inside Workspace Canvas", risk: "safe" },
+  { name: "create_visual_preview", label: "Design Visual Preview", desc: "Generate studio-grade rounded charts, dashboards, and slide decks in Workspace Canvas", risk: "safe" },
   { name: "update_task_list", label: "Update Task Checklist", desc: "Show live multi-task progress with timers and checkmarks in Workspace and Drawer", risk: "safe" },
   { name: "save_memory", label: "Remember a Fact", desc: "Save a note or preference in MIKO's memory", risk: "safe" },
   { name: "search_memory", label: "Recall Past Notes", desc: "Search saved facts and previous chats (read-only)", risk: "safe" },
@@ -299,7 +300,7 @@ const SIMPLE_PERM_GROUPS = [
       "read_file", "list_dir", "see_screen", "find_text_on_screen", "locate_on_screen",
       "search_web", "fetch_webpage", "get_system_info", "clipboard_read",
       "list_windows", "list_displays", "list_browser_tabs", "ui_inspect",
-      "wait_for_ui", "wait_ms", "search_memory", "save_memory", "load_skill", "search_skills", "publish_html_preview", "update_task_list", "list_schedules",
+      "wait_for_ui", "wait_ms", "search_memory", "save_memory", "load_skill", "search_skills", "publish_html_preview", "create_visual_preview", "update_task_list", "list_schedules",
       "draw_on_screen", "track_faces_on_screen", "clear_screen_overlay"
     ],
   },

@@ -189,3 +189,41 @@ pub fn register_html_preview(title: &str, html: &str) -> Result<PreviewHandle, S
     let url = register_html_memory_only(html)?;
     Ok(PreviewHandle { url, file_path })
 }
+
+pub fn extract_html_document(raw: &str) -> Result<String, String> {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix("```html").or_else(|| s.strip_prefix("```HTML")) {
+        s = rest.trim();
+        if let Some(end) = s.rfind("```") {
+            s = s[..end].trim();
+        }
+    } else if let Some(rest) = s.strip_prefix("```") {
+        s = rest.trim();
+        if let Some(end) = s.rfind("```") {
+            s = s[..end].trim();
+        }
+    }
+    if s.is_empty() {
+        return Err("Visual generator returned empty HTML output.".to_string());
+    }
+
+    let lower = s.to_ascii_lowercase();
+    let start_opt = lower.find("<!doctype html").or_else(|| lower.find("<html"));
+    if let Some(start) = start_opt {
+        let sliced = &s[start..];
+        let sliced_lower = sliced.to_ascii_lowercase();
+        let end = sliced_lower
+            .rfind("</html>")
+            .map(|i| i + "</html>".len())
+            .unwrap_or(sliced.len());
+        return Ok(sliced[..end].trim().to_string());
+    }
+
+    if lower.contains("<body") || lower.contains("<div") || lower.contains("<svg") || lower.contains("<canvas") {
+        return Ok(format!(
+            "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"></head><body>{}</body></html>",
+            s
+        ));
+    }
+    Err("Visual generator did not return valid HTML markup.".to_string())
+}

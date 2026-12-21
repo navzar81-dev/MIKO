@@ -168,6 +168,7 @@ pub fn default_tool_policies() -> BTreeMap<String, String> {
         "clear_screen_overlay",
         "publish_to_canvas",
         "publish_html_preview",
+        "create_visual_preview",
         "update_task_list",
         "browser_open",
         "browser_task",

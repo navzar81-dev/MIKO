@@ -281,6 +281,20 @@ pub fn tool_schemas() -> Vec<Value> {
             "parameters": {"type": "object", "properties": {"title": {"type": "string", "description": "Short title for the presentation or interactive page"}, "html": {"type": "string", "description": "Complete self-contained HTML5 document (<!DOCTYPE html>...)"}, "summary": {"type": "string", "description": "Optional brief Markdown notes or outline for the Notes tab"}}, "required": ["title", "html"]}
         }),
         json!({
+            "name": "create_visual_preview",
+            "description": "PREFERRED for any graph, rounded gradient bar chart, KPI dashboard, infographic, or interactive multi-slide presentation. Delegates visual design to MIKO Visual Studio (using your main Brain model + Nordic Slate glass design system) and renders it live inside MIKO Workspace Canvas.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Short title for the visual or deck"},
+                    "request": {"type": "string", "description": "Visual style, layout, rounding, colors, and slide/chart instructions"},
+                    "data": {"type": "string", "description": "Exact labels, numbers, metrics, or markdown table to visualize"},
+                    "kind": {"type": "string", "enum": ["chart", "dashboard", "presentation", "infographic", "3d"]}
+                },
+                "required": ["title", "request"]
+            }
+        }),
+        json!({
             "name": "update_task_list",
             "description": "Create or update the live visual Task Checklist shown in MIKO Workspace and Bento Drawer whenever the user gives 2 or more tasks in one request. Set the active item status='running', finished items 'done', and upcoming items 'queued'.",
             "parameters": {
@@ -759,6 +773,15 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
                 title: "Publish Live HTML Preview".to_string(),
                 risk: "safe".to_string(),
                 message: "MIKO wants to render an interactive HTML presentation or visual page in Workspace Canvas.".to_string(),
+                details: format!("Title: {}", clip_detail(title, 120)),
+            }
+        }
+        "create_visual_preview" => {
+            let title = args["title"].as_str().unwrap_or("MIKO Visual Studio");
+            ToolActionPromptInfo {
+                title: "Design Visual Preview".to_string(),
+                risk: "safe".to_string(),
+                message: "MIKO Visual Studio wants to design and render an interactive chart, dashboard, or presentation in Workspace Canvas.".to_string(),
                 details: format!("Title: {}", clip_detail(title, 120)),
             }
         }
@@ -2860,6 +2883,84 @@ async fn execute_tool_inner(
             }
             format!(
                 "Published '{}' to MIKO Workspace Live Preview and saved to {}.",
+                title, handle.file_path
+            )
+        }
+        "create_visual_preview" => {
+            let title = args["title"].as_str().unwrap_or("MIKO Visual Studio").trim();
+            let title = if title.is_empty() { "MIKO Visual Studio" } else { title };
+            let request = args["request"].as_str().unwrap_or("").trim();
+            if request.is_empty() {
+                return "Error: create_visual_preview request cannot be empty.".to_string();
+            }
+            let data = args["data"].as_str().unwrap_or("").trim();
+            let kind = args["kind"].as_str().unwrap_or("dashboard").trim();
+            let visual_sys = include_str!("../../bundled_skills/visual-studio/SKILL.md");
+            let brief = format!(
+                "Title: {}\nKind: {}\nDesign Request: {}\n\nData / Metrics to Visualize:\n{}\n\nReturn ONLY the complete self-contained <!DOCTYPE html>...</html> document.",
+                title,
+                kind,
+                request,
+                if data.is_empty() { "(infer clean structured figures from the request)" } else { data }
+            );
+            let (raw, usage) = match crate::llm::complete_visual_html_with_usage(&llm_cfg, visual_sys, &brief).await {
+                Ok(pair) => pair,
+                Err(e) => return format!("Error generating visual preview: {}", e),
+            };
+            memory.log_token_usage(
+                &llm_cfg.provider,
+                &llm_cfg.model,
+                "visual_studio",
+                usage.prompt_tokens,
+                usage.output_tokens,
+                usage.thoughts_tokens,
+                1,
+            );
+            let html = match crate::preview::extract_html_document(&raw) {
+                Ok(h) => h,
+                Err(e) => return format!("Error parsing generated visual HTML: {}", e),
+            };
+            let handle = match crate::preview::register_html_preview(title, &html) {
+                Ok(h) => h,
+                Err(e) => return format!("Error saving visual preview: {}", e),
+            };
+            let Some(ov) = overlay else {
+                return format!("Saved visual preview to {} ({}).", handle.file_path, handle.url);
+            };
+            use tauri::{Emitter, Manager};
+            let prompt_txt = ov
+                .app
+                .try_state::<Arc<crate::AppState>>()
+                .and_then(|st| st.last_user_prompt.lock().ok().map(|g| g.clone()))
+                .unwrap_or_default();
+            let notes_md = format!(
+                "# {}\n\nGenerated via **MIKO Visual Studio** (`{}`) and rendered in **Live Preview**.\n\n- Saved file: `{}`",
+                title, kind, handle.file_path
+            );
+            let artifact = json!({
+                "kind": "html",
+                "title": title,
+                "prompt": prompt_txt,
+                "markdown": notes_md,
+                "html": html,
+                "preview_url": handle.url,
+                "file_path": handle.file_path,
+                "steps": ["create_visual_preview"],
+                "created_at": chrono::Local::now().format("%H:%M").to_string(),
+            });
+            if let Some(st) = ov.app.try_state::<Arc<crate::AppState>>() {
+                if let Ok(mut guard) = st.latest_workspace_artifact.lock() {
+                    *guard = Some(artifact.clone());
+                }
+            }
+            let _ = ov.app.emit("miko-event", json!({"event": "workspace_artifact", "data": artifact}));
+            if let Some(ws_win) = ov.app.get_webview_window("workspace") {
+                let _ = ws_win.unminimize();
+                let _ = ws_win.show();
+                let _ = ws_win.set_focus();
+            }
+            format!(
+                "Created '{}' via MIKO Visual Studio, opened in Workspace Live Preview, and saved to {}.",
                 title, handle.file_path
             )
         }
