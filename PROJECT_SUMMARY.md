@@ -1,17 +1,17 @@
 # MIKO Project Summary & Architecture Guide
 
-**Version:** `1.9.4` (Pure Rust + Tauri v2 Edition)  
+**Version:** `1.10.0` (Pure Rust + Tauri v2 Edition)  
 **Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
 **Website Companion Directory:** `C:\Users\User\Software Projects\miko-assistant\website`  
-**Status:** `v1.9.4` production-built (`3.86 MiB` / `4,051,536` bytes signed NSIS installer), tested (`94 passed; 0 failed`), tagged (`v1.9.4`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
+**Status:** `v1.10.0` production-built (`3.95 MiB` / `4,142,970` bytes signed NSIS installer), tested (`105 passed; 0 failed`), tagged (`v1.10.0`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
 
 ---
 
 ## 1. Project Overview & Live Links
 
-**MIKO** is an ultra-lightweight (`3.86 MiB` / `4,051,536` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
+**MIKO** is an ultra-lightweight (`3.95 MiB` / `4,142,970` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
 
-- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.9.4`; rollback baseline branch `restore/v1.2.0-baseline` preserved at `460a4a3`)
+- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.10.0`; restore points preserved on `restore/v1.9.9`, `restore/v1.9.8`, `restore/v1.9.7`, and `restore/v1.2.0-baseline`)
 - **Live Website & Auto-Updater (Cloudflare Pages):** https://miko-assistant.pages.dev (`https://miko-assistant.pages.dev/updates/latest.json`)
   - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, latest deploy ID `e942d565-5b40-4b88-a4b1-ec458ddd8e86`)
   - **Cloudflare Account ID:** `16ce5291fa2973025e9e59f160030258` (`navzar81@gmail.com`)
@@ -23,8 +23,12 @@
 ## 2. Repository & Directory Layout
 
 ### A. Primary Desktop App (`miko-rust/`)
-- **`src-tauri/src/` (16 Rust Backend Modules)**
+- **`src-tauri/src/` (19 Rust Backend Modules)**
   - `main.rs` — Application entrypoint
+  - `browser.rs` — Isolated WebView2 browser (`~/.miko-rust/browser_profile`), native `ICoreWebView2::ExecuteScript` bridge, `elementFromPoint` occlusion filtering, innermost-leaf clicking, bidi stripping, `(in: ...)` section context, and Set-of-Mark `[N]` visual overlay capture
+  - `browser_agent.rs` — Dedicated visual Set-of-Mark `browser_task` subagent (14-step cap, stall/oscillation breakers, payment safety pauses, auto-Canvas publish)
+  - `preview.rs` — Local `127.0.0.1` loopback HTTP server + `Documents\MIKO Previews` export for Workspace Live HTML Preview
+  - `tasks.rs` — `TaskTracker` state machine for explicit multi-task checklists (`update_task_list`) and auto-tracked tool steps with locked durations
   - `overlay.rs` — Live AR Screen Overlay manager (`draw_on_screen`, `clear_screen_overlay`) + local ONNX **YuNet** face detector (`face_detection_yunet_2023mar.onnx`, ~227 KB auto-downloaded via `ort`) and real-time ~12 FPS IoU/centroid + EMA moving head tracker (`track_faces_on_screen`)
   - `gemini_live.rs` — Native Rust Gemini Live `BidiGenerateContent` real-time bidirectional 16kHz/24kHz audio WebSocket engine (`tungstenite` + `rustls` + `webpki-roots`), dynamic Live model discovery, 8 voices, native MIKO tool calling + Permissions Gate, laptop speaker echo guard, and 25s idle auto-disconnect
   - `lib.rs` — Tauri v2 setup, tray icon, global shortcuts (`Ctrl+Space` drawer, `Ctrl+Shift+T` thinking panel), drop-safe `TaskRunningGuard`, isolated voice stop-watcher, IPC commands, resizable drawer persistence (`get_window_bounds`, `resize_drawer`), and `sync_thinking_position`
@@ -39,26 +43,27 @@
   - `memory.rs` — Persistent SQLite + FTS5 database (`messages`/`messages_fts`, `facts`/`facts_fts`, `session_summaries`, `token_usage`, `audit_log`, `lessons`, `scheduled_jobs`, `skill_drafts`)
   - `mcp.rs` — Model Context Protocol (MCP) Hub supporting `stdio`/HTTP servers, Streamable HTTP/SSE parsing, custom headers, `Mcp-Session-Id`, and `mcp_config.json` import
   - `skills.rs` — Bundled & custom Markdown skills loader (`%USERPROFILE%\.miko-rust\custom_skills/`)
-- **`ui/` (25 Vanilla HTML/CSS/JS Frontend Files)**
+- **`ui/` (26 Vanilla HTML/CSS/JS Frontend Files)**
+  - `task-panel.js` — Shared live Task Command Center component rendered in both Workspace and Bento Drawer with pulsing/flickering timers, green checkmarks, progress bar, and Stop/Dismiss controls
   - `hud.html`, `hud.css`, `hud.js` — Dedicated tight-fitting frameless floating `"hud"` window for the Live AR Status Dock: defaults to Bottom-Center above the taskbar, pointer-capture draggable anywhere on screen with persisted `(hud_x, hud_y)` coordinates, auto-resized to hug pill content, double-click reset to Bottom-Center, 12-colorway theme sync, and one-click `×` dismiss button
   - `overlay.html`, `overlay.css`, `overlay.js` — Transparent, frameless, always-on-top, 100% click-through full-screen AR overlay (`setIgnoreCursorEvents(true)`) with 60 FPS `requestAnimationFrame` interpolation for floating head-tracked name pills, Flying Mini-MIKO Bezier flights, static badges/text/boxes/circles/arrows/cards/steps/ink, Working Aura & privacy shields, and auto-expiry
   - `index.html`, `styles.css`, `app.js` — Floating pill (`124×64`), startup countdown `#boot-badge`, quadrant-aware drag-resizable Bento Companion Drawer (8 edge/corner handles incl. top handles when opened upward + double-click reset), rich Markdown chat + collapsible Work Steps + Copy/Open Report + `#btn-workspace` pop-out, live `.msg.assistant.streaming` bubble, 3-step Setup Wizard, Stop button, 👍/👎 feedback, quick settings
   - `workspace.html`, `workspace.css`, `workspace.js` — Detachable `1060×720` split-pane MIKO Workspace window (left live-synced chat + composer; right editorial Research & Report Canvas with Rendered/Raw, Copy Formatted, Copy MD, Save `.md`, Open in Word, Pin on Top, Auto-Open Reports)
   - `markdown.js`, `markdown.css` — Shared zero-dependency HTML-escaped Markdown renderer (headings, lists, blockquotes, scrollable tables, fenced code blocks w/ Copy, clickable links & source chips)
-  - `dashboard.html`, `dashboard.css`, `dashboard.js` — 10-tab, 4-group Nordic Slate & Sage Control Center (`Overview`, `Memory & History`, `Usage & Cost`, `Connectors & MCP`, `Skills & Playbooks`, `Schedules`, `Permissions & Safety`, `Learning & Guardrails`, `Brain, Voice & UI`, `Appearance` with 12 glossy 3D capsule colorways & live state previews), signed auto-updater controls, `#dash-toast` feedback
+  - `dashboard.html`, `dashboard.css`, `dashboard.js` — 11-tab, 4-group Nordic Slate & Sage Control Center (`Overview`, `Memory & History`, `Usage & Cost`, `Connectors & MCP`, `Skills & Playbooks` w/ GitHub Skill Store, `Schedules`, `Permissions & Safety`, `Learning & Guardrails`, `Brain, Voice & AI`, `Appearance` w/ 12 glossy 3D capsule colorways, `Version Control` w/ full `v1.0.0`–`v1.10.0` history), signed auto-updater controls, `#dash-toast` feedback
   - `connectors-catalog.js`, `connector-icons.js` — 111 curated MCP connectors (99 Hermes + 11 Local/Desktop + Gmail) with 76 offline SVG brand logos
   - `permission.html`, `permission.css`, `permission.js` — Custom frameless Ask-Permission popup with plain-English layman labels and risk color coding
   - `thinking.html`, `thinking.css`, `thinking.js` — Magnetically docked, height-synced right/left Live Thinking Trace panel (`Ctrl+Shift+T`)
-- **`scripts/`** — `bump-version.ps1`, `publish-update-manifest.ps1`
+- **`scripts/`** — `bump-version.ps1`, `publish-update-manifest.ps1`, `test-markdown.mjs`
 - **`bundled_skills/`** — `daily-assistant/`, `pc-helper/`, `screen-vision/`, `web-browser/` (`SKILL.md` playbooks)
-- **`docs/screenshots/` (9 Verified `v1.4.4` Screenshots)** — `website-hero.png`, `drawer-and-thinking.png`, `dashboard-overview.png`, `dashboard-usage.png`, `dashboard-permissions.png`, `dashboard-connectors.png`, `dashboard-skills.png`, `dashboard-schedules.png`, `permission-dialog.png`
+- **`docs/screenshots/` (14 Verified `v1.10.0` Screenshots)** — `website-hero.png`, `drawer-and-thinking.png`, `workspace-task-canvas.png`, `workspace-html-preview.png`, `dashboard-overview.png`, `dashboard-usage.png`, `dashboard-permissions.png`, `dashboard-connectors.png`, `dashboard-skills.png`, `dashboard-schedules.png`, `dashboard-brain-voice.png`, `dashboard-appearance.png`, `dashboard-version-control.png`, `permission-dialog.png`
 - **Root Docs & Legal:** `README.md`, `CHANGELOG.md`, `PROJECT_SUMMARY.md`, `BRANDING.md`, `LICENSE`, `TERMS.md`, `EULA.txt`
 
 ### B. Companion Website (`miko-assistant/website/`)
 - `index.html`, `styles.css`, `app.js`, `terms.html`
-- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.9.4`)
+- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.10.0`)
 - `assets/` — Theme-synced `1080×1080` H.264 looping launch videos & posters (Dark & Light)
-- `downloads/MIKO_1.9.4_x64-setup.exe` (`3.86 MiB` / `4,051,536` bytes; prior `1.0.0`–`1.9.3` installers archived in `downloads/`)
+- `downloads/MIKO_1.10.0_x64-setup.exe` (`3.95 MiB` / `4,142,970` bytes; prior `1.0.0`–`1.9.9` installers archived in `downloads/`)
 
 ### C. Runtime User Data & Local Install (Outside Repo)
 - **User Data (`%USERPROFILE%\.miko-rust\`):** `config.json`, `miko_memory.db`, `custom_skills/`, `voice_debug.log`, `last_click_debug.jpg`
@@ -81,7 +86,13 @@
 
 | Version | Commit | Highlights |
 | :--- | :--- | :--- |
-| **`v1.9.4`** | `HEAD` | Floating, draggable Live AR Status Dock (`hud` window w/ persisted position & colorway sync), Gemini Live half-duplex `EchoGate` + `AudioJitterBuffer` voice stability fix, 1280px Live Vision (`q=76`), pixel-exact grounded `draw_on_screen` (`anchor_text` / `anchor_element` / `anchor_visual` + auto-normalized pixel coords), 3-tier verified `click_text` cascade (OCR → UIA → 2-stage zoom vision), atomic `type_into_field`, and strict whole-word OCR + browser tab filtering |
+| **`v1.10.0`** | `8f2a545` | **MIKO Task Command Center** (`tasks.rs`, `tools.rs`, `ui/task-panel.js`): live collapsible multi-task checklist across Workspace and Bento Drawer supporting explicit `update_task_list` plans + auto tool-step tracking with pulsing/flickering live elapsed timers, green checkmarks with locked durations, progress bar, and Stop/Dismiss |
+| **`v1.9.9`** | `5a586d9` | **Dashboard Version Control** (`System → Version Control` with searchable 30-release history `v1.0.0`–`v1.10.0` & one-click Rollback installers) + **Scheduled Jobs Workspace Canvas fix** (passes live `AppHandle` into `execute_scheduled_job_internal`) |
+| **`v1.9.8`** | `8fb2778` | Visual Set-of-Mark (`[N]`) `browser_task` subagent (`elementFromPoint` occlusion, innermost-leaf clicks, bidi stripping, `LiveLoopGuard`), Smart Skill Discovery (`search_skills`) + One-Click GitHub Skill Store with safety scanning, and Workspace Live HTML Preview (`publish_html_preview` via `127.0.0.1` loopback server) |
+| **`v1.9.7`** | `dbcac26` | Native WebView2 `ICoreWebView2::ExecuteScript` bridge (`webview2-com`), `@ref` DOM snapshots for React widgets, post-action calendar/dropdown readback, and bare day-number vision fallback guard |
+| **`v1.9.6`** | `893cc34` | Isolated **MIKO Built-In Browser** (`browser.rs`, multi-tab + hidden/visible modes, `<untrusted_external_data>` wrapping), Canvas-first `publish_to_canvas` tool, and window-scoped OCR + `unminimize()` |
+| **`v1.9.5`** | `93f037b` | Security & stability audit (`rundll32.exe` URL launch, redirect-hop SSRF validation, serialized `save_config`, 64 KB `read_file` cap, parallel `McpManager::reload`, `ui/markdown.js` XSS tests, 0 compiler warnings) |
+| **`v1.9.4`** | `2822f46` | Floating, draggable Live AR Status Dock (`hud` window w/ persisted position & colorway sync), Gemini Live half-duplex `EchoGate` + `AudioJitterBuffer` voice stability fix, 1280px Live Vision (`q=76`), pixel-exact grounded `draw_on_screen` (`anchor_text` / `anchor_element` / `anchor_visual` + auto-normalized pixel coords), 3-tier verified `click_text` cascade (OCR → UIA → 2-stage zoom vision), atomic `type_into_field`, and strict whole-word OCR + browser tab filtering |
 | **`v1.9.3`** | `104d2f6` | Redesigned **Brain, Voice & AI** Dashboard screen (Option A Clean Sub-Tabs): 4 focused sub-tabs (`1. AI Brain`, `2. Voice & Audio`, `3. Wake & Mic`, `4. Search & Display`), live status ribbon with 350ms debounced auto-save, dynamic 2-card Gemini Live vs Standard Voice switcher, clean single-line slider headers, quiet `✓ Local Models Ready` badge, and collapsed Advanced drawers |
 | **`v1.9.2`** | `a4200f3` | Hotfix: keeps continuous voice listening active across desktop actions — decouples `abort_actions` from exiting Gemini Live, scopes physical mouse takeover strictly to active 2.5s pointer bursts (`mouse_click`, `mouse_drag`, `click_text` — never typing/hotkeys), and resets AI cursor tracking on each new spoken turn |
 | **`v1.9.1`** | `74382aa` | Hotfix: fixes Dashboard interactivity (duplicate `lvEl` JS identifier in `ui/dashboard.js`), switches Gemini Live Vision frames to `realtimeInput.video` (preventing `gemini-3.1-flash-live-preview` WebSocket close `1007` mid-reply), adds WebSocket close diagnostics, and auto-hides the AR overlay when idle |

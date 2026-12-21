@@ -2,12 +2,12 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.9.4%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Installer](https://img.shields.io/badge/Installer-v1.10.0%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
 **Website & Windows Installer:** https://miko-assistant.pages.dev
 
-**MIKO** is an ultra-lightweight (**3.86 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot (**12 customizable glossy capsule colorways** via **Dashboard → Appearance** and Quick Settings), orbiting state borders, **Animated AR Working Window v2** (Flying Mini-MIKO Bezier arc + comet trail + click ripple, animated corner-bracket reticles, curved SVG arrows, pen/highlighter ink, numbered step badges, MIKO-branded frosted glass cards, UIA element anchoring, Working Aura & Guide Spotlight, and **Live Moving Head-Tagging** via OpenCV Zoo's local ONNX **YuNet**), **4 Execution Modes** (`Drive`, `Background` pointerless UIA, `Dry-Run` visual preview, `Guide` explain & draw only), **Fail-Closed Privacy Shield** (Auto-Mask Password Fields + Single-App Private Mode), **Change-Gated ~1 FPS Live Screen Vision inside Gemini Live**, **Per-App Notes**, **Semantic Risk Floor** (`Send`/`Delete`/`Pay` & messaging newline guard), **Always-On Auto-Listening**, **Smart Folder Opening**, **Ultra-Simple Permissions & Safety**, a **quadrant-aware drag-resizable Bento Companion Drawer**, a **Detachable MIKO Workspace Window (`1060×720`)** with a split-pane **Research & Report Canvas**, **spoken executive summaries**, **Native Windows Hands v2**, **local offline Silero VAD + openWakeWord ONNX**, **18-language neural voices**, **SQLite FTS5 memory**, **Token Usage & Cost Analytics**, a **Proactive Local Scheduler**, a **111-Connector MCP Hub with 76 offline SVG brand logos**, and **Approval-Gated Auto-Skill Drafting** — all inside a calm **Nordic Slate & Sage** interface.
+**MIKO** is an ultra-lightweight (**3.95 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot (**12 customizable glossy capsule colorways** via **Dashboard → Appearance** and Quick Settings), orbiting state borders, **Animated AR Working Window v2** (Flying Mini-MIKO Bezier arc + comet trail + click ripple, animated corner-bracket reticles, curved SVG arrows, pen/highlighter ink, numbered step badges, MIKO-branded frosted glass cards, UIA element anchoring, Working Aura & Guide Spotlight, and **Live Moving Head-Tagging** via OpenCV Zoo's local ONNX **YuNet**), **4 Execution Modes** (`Drive`, `Background` pointerless UIA, `Dry-Run` visual preview, `Guide` explain & draw only), **Fail-Closed Privacy Shield** (Auto-Mask Password Fields + Single-App Private Mode), **Change-Gated ~1 FPS Live Screen Vision inside Gemini Live**, **MIKO Built-In Browser (`browser_task` Visual Set-of-Mark Agent + `LiveLoopGuard`)**, **MIKO Task Command Center** (live multi-task checklists with pulsing/flickering timers & checkmarks), **Workspace Live HTML Preview** (interactive presentations, Three.js 3D, Chart.js/D3), **Smart Skill Discovery + One-Click GitHub Skill Store**, **11-Tab Control Center with Version Control (`v1.0.0`–`v1.10.0`)**, **Native Windows Hands v2**, **local offline Silero VAD + openWakeWord ONNX**, **18-language neural voices**, **SQLite FTS5 memory**, **Token Usage & Cost Analytics**, a **Proactive Local Scheduler**, and a **111-Connector MCP Hub with 76 offline SVG brand logos** — all inside a calm **Nordic Slate & Sage** interface.
 
 <p align="center">
   <img src="docs/screenshots/website-hero.png" alt="MIKO Floating Pill Companion Showcase" width="820" />
@@ -17,9 +17,9 @@
 
 ## Why Rust + Tauri v2?
 
-| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.9.4`) |
+| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.10.0`) |
 |---|---|---|
-| **Installer Size** | ~353 MB | **3.86 MB** (~92× smaller) |
+| **Installer Size** | ~353 MB | **3.95 MB** (~89× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
 | **Startup & RAM** | Heavy multi-process | Instant launch, minimal memory |
 | **Security & Control** | Direct tool execution | 5-Layer Cross-Tool Guardrails + 3-Tier Permissions Gate + SQLite Audit Log |
@@ -42,7 +42,18 @@ MIKO lives right below your camera notch (with configurable Y-offset) and commun
 * **Live Thinking Trace Panel (`Ctrl+Shift+T`)**: Magnetically docked alongside the drawer (and automatically height-synced), showing live `Turn Started`, applied self-learned lessons, model reasoning blocks, API retry status, tool executions, guardrails, and per-turn token metrics with zero latency overhead when closed.
 
 <p align="center">
-  <img src="docs/screenshots/drawer-and-thinking.png" alt="MIKO Resizable Bento Drawer & Live Thinking Trace" width="820" />
+  <img src="docs/screenshots/drawer-and-thinking.png" alt="MIKO Resizable Bento Drawer, Task Command Center & Live Thinking Trace" width="820" />
+</p>
+
+* **MIKO Task Command Center (`tasks.rs`, `ui/task-panel.js`, `v1.10.0`)**: Tracks both explicit multi-task checklists (`update_task_list`) and live tool steps across **MIKO Workspace** and the **Bento Drawer** — showing **pulsing/flickering live elapsed timers (`MM:SS`)** for running tasks, **green checkmarks with locked durations** for completed tasks, queued indicators, progress bar, and **Stop / Dismiss** controls.
+* **Workspace Live HTML Preview (`preview.rs`, `publish_html_preview`, `v1.9.8`)**: Renders interactive HTML5 slide decks, Three.js 3D scenes, and Chart.js/D3 dashboards inside Workspace Canvas via a sandboxed `127.0.0.1` loopback server with **Live Preview / Notes / HTML** tabs, **Fullscreen** (MIKO Browser), and **Save `.html`**.
+
+<p align="center">
+  <img src="docs/screenshots/workspace-task-canvas.png" alt="MIKO Workspace with Task Command Center and Report Canvas" width="820" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/workspace-html-preview.png" alt="MIKO Workspace Live HTML Presentation Preview" width="820" />
 </p>
 
 ### 2. Gemini Live Real-Time Voice, Local Offline Wake & 18-Language Neural TTS
@@ -54,7 +65,7 @@ MIKO lives right below your camera notch (with configurable Y-offset) and commun
 * **Live Model Discovery (`list_provider_models`)**: Dynamically queries **Gemini**, **OpenAI**, **Anthropic**, **OpenRouter**, **Ollama (local)**, or **Custom** endpoints with your API key, filters out incompatible TTS/image/embedding/live models, ranks fast working models first (defaulting Gemini to `gemini-3.5-flash-lite` and marking deprecated `2.5` entries `legacy`), and lets you verify latency via a 15-second bounded **Test Connection**.
 * **Smart Retry & Hang Prevention**: Exponential backoff retries (`1.2s` / `2.5s`) on transient `429`/`5xx` overloads and stream timeouts, fail-fast concise errors on permanent `400`/`404` responses, automatic consecutive same-role turn merging (`merge_consecutive_turns`), bounded Gemini 3.x thinking budgets, and a drop-safe `TaskRunningGuard` so MIKO never locks in a permanent thinking state.
 
-### 4. 10-Tab, 4-Group Nordic Slate & Sage Control Center (`960×640`)
+### 4. 11-Tab, 4-Group Nordic Slate & Sage Control Center (`960×640`)
 
 Organized cleanly into **Home**, **Automation & Tools**, **Trust & Control**, and **System**:
 
@@ -82,8 +93,9 @@ Extend MIKO with **111 curated MCP connectors** (99 Hermes integrations + 11 Loc
   <img src="docs/screenshots/dashboard-connectors.png" alt="MIKO Dashboard - 111-Connector MCP Hub" width="820" />
 </p>
 
-#### Skills & Playbooks + Approval-Gated Auto-Skill Drafting (`Automation & Tools -> Skills & Playbooks`)
-* Browse and toggle skills from `bundled_skills/`, `~/.agents/skills`, and `%USERPROFILE%\.miko-rust\custom_skills\`, or upload/author `.md` skills directly.
+#### Skills & Playbooks + GitHub Skill Store (`Automation & Tools -> Skills & Playbooks`)
+* **Smart Skill Discovery (`search_skills`)**: Automatically surfaces query-relevant skills into context and searches across `bundled_skills/`, `~/.agents/skills`, and `%USERPROFILE%\.miko-rust\custom_skills\`.
+* **One-Click GitHub Skill Store (`v1.9.8`)**: Paste any GitHub repo or `SKILL.md` URL — or install from 8 curated design/presentation/Three.js/chart skills (`frontend-slides`, `frontend-design`, `threejs-scenes`, `threejs-animation`, `web-artifacts-builder`, `canvas-design`, `algorithmic-art`, `pptx`) — with automatic prompt-injection, shell-exfiltration, and secret scanning before activation.
 * **Auto-Skill Drafting**: Clean multi-step workflows (`>= 4` steps with no errors or denials) are automatically synthesized into `SKILL.md` drafts queued for your explicit **Approve & Save Skill** or **Dismiss** review.
 
 <p align="center">
@@ -110,12 +122,28 @@ Control every built-in and MCP tool with plain-English action labels and risk co
   <img src="docs/screenshots/permission-dialog.png" alt="MIKO Custom Ask Permission Popup" width="520" />
 </p>
 
-#### Learning & Guardrails, Brain/Voice/UI & Appearance (`System`)
+#### Learning & Guardrails, Brain/Voice/AI, Appearance & Version Control (`System`)
 * **Self-Learning & 4-Layer Conversational Guardrails**: Toggle `Balanced`, `Strict`, or `Minimal` profiles, add custom rules, inspect auto-reflected behavioral lessons, and teach MIKO via 👍/👎 drawer feedback.
-* **Brain, Voice & UI (`System -> Brain, Voice & UI`)**: Configure AI provider presets + live model picker, **Tavily / Brave / Serper** optional search key, **18-language Neural Voice + Speed/Pitch**, **Local Offline Silero VAD + openWakeWord ONNX** + `"Hey MIKO"` voice enrollment, **Gemini Live Real-Time Voice** (Voice Mode, Live Model discovery, 8 voices, Echo Guard, and **Test Live Connection**), and signed in-app auto-updates.
+* **Brain, Voice & AI (`System -> Brain, Voice & UI`, `v1.9.3`)**: Clean 4-subtab settings (**1. AI Brain**, **2. Voice & Audio**, **3. Wake & Mic**, **4. Search & Display**) with a live status ribbon, auto-save, **Gemini Live vs. Standard Voice** mode cards, **Tavily / Brave / Serper** search keys, **18-language Neural Voice + Speed/Pitch**, and **Local Offline Silero VAD + openWakeWord ONNX** + `"Hey MIKO"` enrollment.
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-brain-voice.png" alt="MIKO Dashboard - Brain, Voice & AI Sub-Tabs" width="820" />
+</p>
+
 * **Appearance (`System -> Appearance`, `v1.5.1`)**: Choose from **12 glossy 3D capsule colorways** (`Obsidian Slate`, `Midnight Sapphire`, `Emerald Forest`, `Arctic Pearl`, `Champagne Titanium`, `Cosmic Amethyst`, `Sunset Coral`, `Copper Ember`, `Ocean Teal`, `Sakura Quartz`, `Cyber Indigo`, `Sage Ceramic`) with interactive 5-state live previews, high-contrast active eyes on light shells, instant one-click apply (synced with Quick Settings), Dark/Light theme, Notch Y-Offset, and Reset Drawer Size.
 
-### 5. MIKO Hands v2 (Native Rust Desktop Automation & Cutoff-Proof Web Research)
+<p align="center">
+  <img src="docs/screenshots/dashboard-appearance.png" alt="MIKO Dashboard - 12 Glossy 3D Capsule Colorways" width="820" />
+</p>
+
+* **Version Control (`System -> Version Control`, `v1.9.9`)**: Complete searchable release history from **`v1.0.0` through `v1.10.0`** parsed directly from [CHANGELOG.md](CHANGELOG.md), with expandable summaries, **Check for Updates**, **GitHub Tags**, and one-click **Download / Rollback** installer buttons.
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-version-control.png" alt="MIKO Dashboard - Version Control & Release History" width="820" />
+</p>
+
+### 5. MIKO Hands v2 & Visual Set-of-Mark Built-In Browser
+* **MIKO Built-In Browser & Visual Set-of-Mark Subagent (`browser.rs`, `browser_agent.rs`, `v1.9.6`–`v1.9.8`)**: Isolated WebView2 browser (`~/.miko-rust/browser_profile`) with native `ICoreWebView2::ExecuteScript`, `elementFromPoint` occlusion filtering, innermost-leaf clicking, bidi mark stripping, `(in: ...)` section context, Set-of-Mark `[N]` numbered visual overlays, dedicated `browser_task` subagent, `LiveLoopGuard` in Gemini Live, and payment safety pauses.
 * **Zero-LLM Real-Time Fast-Path & Native Windows Hands v2 (`hands.rs`, `v1.4.5` – `v1.5.2`)**: Executes media/volume, vertical & **horizontal scroll**, zero-focus UIA browser tab switch/close, **window snapping/tiling/maximize/minimize/center** (`manage_window`), **multi-monitor layout** (`list_displays`), smooth **drag-and-drop** (`mouse_drag`), **DOM-only browser inspection** (`ui_inspect` with `dom_only=true` targeting `RootWebArea`), and **event-driven UI polling** (`wait_for_ui`) — protected by a **Physical User-Mouse Takeover Guard** that immediately releases held buttons and yields control if you move your mouse.
 * **Cutoff-Proof Multi-Engine Web Research (`search_web`, `fetch_webpage`)**: Cascades DuckDuckGo HTML `GET`, dated Google News RSS, Wikipedia Search API, and optional Tavily/Brave/Serper API keys (`deep: true` fetches top direct pages in parallel) so MIKO always checks live sources for 2025+ products, news, and specs.
 * **Offline Windows WinRT OCR & 2-Stage Vision Grounding (`click_text`, `find_text_on_screen`, `locate_on_screen`)**: Click visible labeled UI items accurately via Windows OCR or refine unlabeled icons via 1:1 crop vision grounding, verified with UIA `FromPoint` hit-testing and post-click frame diffs.
@@ -128,33 +156,42 @@ Control every built-in and MCP tool with plain-English action labels and risk co
 ```text
 miko-rust/
 ├── bundled_skills/          # Starter SKILL.md playbooks bundled with the installer
-├── docs/screenshots/        # 9 verified v1.4.4 UI & dashboard screenshots
+├── docs/screenshots/        # 14 verified v1.10.0 UI, Workspace & Dashboard screenshots
 ├── scripts/
 │   ├── bump-version.ps1            # SemVer bumper across package.json, Cargo.toml, tauri.conf.json, CHANGELOG.md
-│   └── publish-update-manifest.ps1 # Installer copy + Minisign updates/latest.json generator
+│   ├── publish-update-manifest.ps1 # Installer copy + Minisign updates/latest.json generator
+│   └── test-markdown.mjs           # Unit tests for ui/markdown.js XSS & link sanitization
 ├── src-tauri/
 │   └── src/
 │       ├── main.rs          # Application entrypoint
-│       ├── lib.rs           # Tauri v2 setup, tray, global shortcuts, IPC commands, task guard & window sizing
+│       ├── browser.rs       # Isolated WebView2 browser, native ExecuteScript & Set-of-Mark DOM snapshots
+│       ├── browser_agent.rs # Dedicated visual Set-of-Mark browser_task subagent w/ stall & loop guards
 │       ├── config.rs        # Backward-compatible config (LLM, Voice/Live, UI/pill_theme, Permissions, MCP, Search)
-│       ├── gemini_live.rs   # Native Rust Gemini Live BidiGenerateContent 16kHz/24kHz audio + tool calling engine
+│       ├── gemini_live.rs   # Native Rust Gemini Live BidiGenerateContent 16kHz/24kHz audio + LiveLoopGuard
 │       ├── guardrails.rs    # 4-layer safety rules, secret redaction, injection wrapping & truthfulness checks
 │       ├── hands.rs         # Native Windows Hands v2 (Warm UIA/DOM, WinRT OCR, drag, snap, displays, takeover guard)
 │       ├── learning.rs      # Self-learning reflection engine & approval-gated auto-skill drafting
+│       ├── lib.rs           # Tauri v2 setup, tray, global shortcuts, IPC commands, task guard & version history
 │       ├── llm.rs           # Multi-provider SSE LLM client, live model picker, 503/429 retry backoff & schema sanitizer
 │       ├── mcp.rs           # Native Rust MCP Hub client (stdio + Streamable HTTP/SSE JSON-RPC 2.0)
 │       ├── memory.rs        # SQLite FTS5 store (messages, facts, session_summaries, lessons, token_usage, jobs, audit_log)
+│       ├── overlay.rs       # Transparent 60 FPS AR Screen Overlay + local ONNX YuNet face tracking
+│       ├── preview.rs       # Loopback 127.0.0.1 HTTP server for Workspace Live HTML Preview
 │       ├── scheduler.rs     # Proactive local cron/interval/daily scheduler & wake catch-up evaluator
-│       ├── skills.rs        # Skill discovery, custom_skills/ CRUD & disable filtering
+│       ├── skills.rs        # Smart skill search, GitHub SKILL.md installer w/ safety scan, custom_skills/ CRUD
+│       ├── tasks.rs         # Multi-task checklist & live step timer tracker (Task Command Center)
 │       ├── tools.rs         # Built-in PC tools, cutoff-proof search cascade, 2-stage vision grounding & permissions
 │       ├── vad_wake.rs      # Local offline Silero VAD + openWakeWord ONNX via ort (load-dynamic, api-17)
 │       └── voice.rs         # Persistent zero-gap WASAPI mic capture, 18-language TTS, barge-in & phonetic wake
 └── ui/
-    ├── index.html / app.js / styles.css             # Floating 12-shade pill, quadrant-aware drawer, Setup Wizard & quick settings
-    ├── workspace.html / workspace.js / workspace.css # Detachable split-pane MIKO Workspace & Research/Report Canvas
+    ├── index.html / app.js / styles.css             # Floating 12-shade pill, quadrant-aware drawer, Task Command Center & Setup Wizard
+    ├── workspace.html / workspace.js / workspace.css # Detachable split-pane MIKO Workspace, Task Command Center & Live HTML Preview
+    ├── task-panel.js                                # Shared live Task Command Center component (Workspace & Drawer)
     ├── markdown.js / markdown.css                   # Shared zero-dependency HTML-escaped Markdown & source chip renderer
-    ├── dashboard.html / dashboard.js / dashboard.css # 10-tab Nordic Slate & Sage Control Center (incl. Appearance)
+    ├── dashboard.html / dashboard.js / dashboard.css # 11-tab Nordic Slate & Sage Control Center (incl. GitHub Skill Store & Version Control)
     ├── connectors-catalog.js / connector-icons.js   # 111 MCP connector definitions + 76 offline SVG brand logos
+    ├── hud.html / hud.js / hud.css                  # Draggable Live AR Status Dock
+    ├── overlay.html / overlay.js / overlay.css      # 60 FPS click-through AR screen overlay
     ├── permission.html / permission.js / permission.css # Custom Ask Permission OK/Cancel popup
     └── thinking.html / thinking.js / thinking.css   # Magnetically docked Live Thinking Trace panel
 ```
@@ -185,15 +222,15 @@ npm install
 # 2. Run in development mode
 npm run dev
 
-# 3. Run Rust unit tests (84 passed; 0 failed)
-cargo test --manifest-path src-tauri\Cargo.toml --offline --release
+# 3. Run Rust unit tests (105 passed; 0 failed)
+cargo test --manifest-path src-tauri\Cargo.toml --offline
 
 # 4. Build standalone signed Windows NSIS installer
-npx tauri build -- --offline
+npm run build
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.9.4_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.10.0_x64-setup.exe`
 
 ---
 
@@ -215,9 +252,15 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.9.4`)
+## Versioning & Signed Auto-Updates (`v1.10.0`)
 
-- **Latest (`v1.9.4`)**: **Floating, Draggable Live AR Status Dock + Gemini Live Half-Duplex Echo Guard + Pixel-Exact Grounded Live Vision & 3-Tier Drive Mode** (`ui/hud.html/css/js`, `overlay.rs`, `gemini_live.rs`, `hands.rs`, `tools.rs`, `voice.rs`, `lib.rs`, `config.rs`): Moves the Live AR Status Dock into a dedicated frameless floating `"hud"` window defaulting to **Bottom-Center** (draggable anywhere with persisted coordinates, double-click reset, 12-colorway sync, one-click `×` dismiss); eliminates Gemini Live voice breakup via half-duplex `EchoGate` + 750ms echo-tail flush + 120ms `AudioJitterBuffer` + passive Live Vision + wake/standby noise filters; upgrades Live Vision to **1280px / q=76** and `draw_on_screen` with pixel auto-normalization + `anchor_text`/`anchor_element`/`anchor_visual` grounding; and upgrades Drive Mode with whole-word OCR + automatic **3-tier verified click cascade** (OCR → UIA → 2-stage zoom vision), atomic **`type_into_field`**, top-strip browser tab filtering, and `AttachThreadInput` window focus.
+- **Latest (`v1.10.0`)**: **MIKO Task Command Center (`tasks.rs`, `tools.rs`, `ui/task-panel.js`, `ui/workspace.*`, `ui/index.html/app.js/styles.css`)**: Adds a live collapsible multi-task checklist across both **MIKO Workspace** and the **Bento Drawer**, supporting explicit multi-task plans (`update_task_list`) and automatic tool-step tracking with pulsing/flickering live elapsed timers (`MM:SS`), green checkmarks with locked durations, progress bar, and Stop/Dismiss controls.
+- **`v1.9.9`**: **Dashboard Version Control & Scheduled-Job Canvas Fix (`lib.rs`, `ui/dashboard.*`)**: Adds **System → Version Control** (searchable 30-release history from `v1.0.0` with one-click Download / Rollback installers) and passes the live `AppHandle` into scheduled jobs so reports publish directly to Workspace Canvas.
+- **`v1.9.8`**: **Visual Set-of-Mark Browser Agent, GitHub Skill Store & Workspace Live HTML Preview (`browser.rs`, `browser_agent.rs`, `gemini_live.rs`, `skills.rs`, `preview.rs`, `ui/dashboard.*`, `ui/workspace.*`)**: Adds `browser_task` Set-of-Mark `[N]` visual overlay agent with `elementFromPoint` occlusion filtering, innermost-leaf clicking, bidi stripping, and `LiveLoopGuard`; `search_skills` + one-click GitHub Skill Store with safety scanning; and `publish_html_preview` via a `127.0.0.1` loopback server for interactive HTML presentations, Three.js 3D, and Chart.js/D3 dashboards.
+- **`v1.9.7`**: **Native WebView2 `ExecuteScript` Bridge & `@ref` DOM Snapshots (`browser.rs`, `tools.rs`)**: Replaces the 4 KB `document.title` bridge with `ICoreWebView2::ExecuteScript` (`webview2-com`), adds `@1..@90` React widget `@ref`s with `Visible Headers/Months`, and guards bare day-number vision clicks.
+- **`v1.9.6`**: **MIKO Built-In Browser & Canvas-First Workflow (`browser.rs`, `tools.rs`, `hands.rs`)**: Adds the isolated WebView2 browser (`~/.miko-rust/browser_profile`), `publish_to_canvas`, window-scoped OCR, and `unminimize()` window restoration.
+- **`v1.9.5`**: **Security, Concurrency & Audit Hardening (`lib.rs`, `tools.rs`, `mcp.rs`, `config.rs`, `scripts/test-markdown.mjs`)**: Hardens `open_external_url` via `rundll32.exe`, adds redirect-hop SSRF validation, serializes `save_config`, caps `read_file` at 64 KB, parallelizes `McpManager::reload`, and achieves 0 compiler warnings.
+- **`v1.9.4`**: **Floating, Draggable Live AR Status Dock + Gemini Live Half-Duplex Echo Guard + Pixel-Exact Grounded Live Vision & 3-Tier Drive Mode** (`ui/hud.html/css/js`, `overlay.rs`, `gemini_live.rs`, `hands.rs`, `tools.rs`, `voice.rs`, `lib.rs`, `config.rs`): Moves the Live AR Status Dock into a dedicated frameless floating `"hud"` window defaulting to **Bottom-Center** (draggable anywhere with persisted coordinates, double-click reset, 12-colorway sync, one-click `×` dismiss); eliminates Gemini Live voice breakup via half-duplex `EchoGate` + 750ms echo-tail flush + 120ms `AudioJitterBuffer` + passive Live Vision + wake/standby noise filters; upgrades Live Vision to **1280px / q=76** and `draw_on_screen` with pixel auto-normalization + `anchor_text`/`anchor_element`/`anchor_visual` grounding; and upgrades Drive Mode with whole-word OCR + automatic **3-tier verified click cascade** (OCR → UIA → 2-stage zoom vision), atomic **`type_into_field`**, top-strip browser tab filtering, and `AttachThreadInput` window focus.
 - **`v1.9.3`**: **Redesigned Brain, Voice & AI Dashboard Screen (Clean Sub-Tabs)** (`ui/dashboard.html`, `ui/dashboard.css`, `ui/dashboard.js`): Organizes settings into **4 focused sub-tabs** (`1. AI Brain`, `2. Voice & Audio`, `3. Wake & Mic`, `4. Search & Display`) with a live status ribbon + instant auto-save, dynamic 2-card Gemini Live vs Standard Voice switcher, clean single-line slider headers, quiet `✓ Local Models Ready` badge, and collapsed Advanced drawers.
 - **`v1.9.2`**: **Continuous Voice Listening Stability Hotfix** (`gemini_live.rs`, `hands.rs`, `tools.rs`): Decouples `abort_actions` from exiting Gemini Live so interrupting speech or yielding a click never turns off continuous listening; scopes physical mouse takeover strictly to active 2.5s pointer bursts (`mouse_click`, `mouse_drag`, `click_text` — never `type_text` or `press_hotkey`); and resets AI cursor tracking on each new spoken turn.
 - **`v1.9.1`**: **Hotfix for Dashboard Interactivity & Gemini Live Vision Schema** (`ui/dashboard.js`, `gemini_live.rs`, `overlay.rs`): Fixes duplicate `lvEl` JS declaration in `dashboard.js`, switches Gemini Live Vision frames to `realtimeInput.video` (preventing `gemini-3.1-flash-live-preview` close code `1007` mid-reply), adds WebSocket close diagnostics, and auto-hides the AR overlay when inactive.
