@@ -2,12 +2,12 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-10b981.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-38bdf8.svg)]()
-[![Installer](https://img.shields.io/badge/Installer-v1.10.0%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
+[![Installer](https://img.shields.io/badge/Installer-v1.10.2%20NSIS-34d399.svg)](https://miko-assistant.pages.dev)
 [![Website](https://img.shields.io/badge/Website-miko--assistant.pages.dev-10b981.svg)](https://miko-assistant.pages.dev)
 
 **Website & Windows Installer:** https://miko-assistant.pages.dev
 
-**MIKO** is an ultra-lightweight (**3.95 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot (**12 customizable glossy capsule colorways** via **Dashboard → Appearance** and Quick Settings), orbiting state borders, **Animated AR Working Window v2** (Flying Mini-MIKO Bezier arc + comet trail + click ripple, animated corner-bracket reticles, curved SVG arrows, pen/highlighter ink, numbered step badges, MIKO-branded frosted glass cards, UIA element anchoring, Working Aura & Guide Spotlight, and **Live Moving Head-Tagging** via OpenCV Zoo's local ONNX **YuNet**), **4 Execution Modes** (`Drive`, `Background` pointerless UIA, `Dry-Run` visual preview, `Guide` explain & draw only), **Fail-Closed Privacy Shield** (Auto-Mask Password Fields + Single-App Private Mode), **Change-Gated ~1 FPS Live Screen Vision inside Gemini Live**, **MIKO Built-In Browser (`browser_task` Visual Set-of-Mark Agent + `LiveLoopGuard`)**, **MIKO Task Command Center** (live multi-task checklists with pulsing/flickering timers & checkmarks), **Workspace Live HTML Preview** (interactive presentations, Three.js 3D, Chart.js/D3), **Smart Skill Discovery + One-Click GitHub Skill Store**, **11-Tab Control Center with Version Control (`v1.0.0`–`v1.10.0`)**, **Native Windows Hands v2**, **local offline Silero VAD + openWakeWord ONNX**, **18-language neural voices**, **SQLite FTS5 memory**, **Token Usage & Cost Analytics**, a **Proactive Local Scheduler**, and a **111-Connector MCP Hub with 76 offline SVG brand logos** — all inside a calm **Nordic Slate & Sage** interface.
+**MIKO** is an ultra-lightweight (**3.98 MB** signed Windows installer), open-source desktop AI companion built natively in **Rust + Tauri v2**. It sits cleanly below your laptop camera notch (or anywhere you drag it on screen) with a glossy 3D Two-Eyes mascot (**12 customizable glossy capsule colorways** via **Dashboard → Appearance** and Quick Settings), orbiting state borders, **Animated AR Working Window v2** (Flying Mini-MIKO Bezier arc + comet trail + click ripple, animated corner-bracket reticles, curved SVG arrows, pen/highlighter ink, numbered step badges, MIKO-branded frosted glass cards, UIA element anchoring, Working Aura & Guide Spotlight, and **Live Moving Head-Tagging** via OpenCV Zoo's local ONNX **YuNet**), **4 Execution Modes** (`Drive`, `Background` pointerless UIA, `Dry-Run` visual preview, `Guide` explain & draw only), **Fail-Closed Privacy Shield** (Auto-Mask Password Fields + Single-App Private Mode), **Change-Gated ~1 FPS Live Screen Vision inside Gemini Live**, **MIKO Built-In Browser (`browser_task` Visual Set-of-Mark Agent + `LiveLoopGuard`)**, **MIKO Task Command Center** (live multi-task checklists with pulsing/flickering timers & checkmarks), **Workspace Live HTML Preview** (interactive presentations, Three.js 3D, Chart.js/D3), **Smart Skill Discovery + One-Click GitHub Skill Store**, **11-Tab Control Center with Version Control (`v1.0.0`–`v1.10.2`)**, **Native Windows Hands v2**, **local offline Silero VAD + openWakeWord ONNX**, **18-language neural voices**, **SQLite FTS5 memory**, **Token Usage & Cost Analytics**, a **Proactive Local Scheduler**, and a **111-Connector MCP Hub with 76 offline SVG brand logos & One-Click OAuth 2.1 Sign-In (Windows DPAPI local per-user token encryption)** — all inside a calm **Nordic Slate & Sage** interface.
 
 <p align="center">
   <img src="docs/screenshots/website-hero.png" alt="MIKO Floating Pill Companion Showcase" width="820" />
@@ -17,9 +17,9 @@
 
 ## Why Rust + Tauri v2?
 
-| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.10.0`) |
+| Metric | Legacy Electron Build | Native Rust + Tauri v2 (`v1.10.2`) |
 |---|---|---|
-| **Installer Size** | ~353 MB | **3.95 MB** (~89× smaller) |
+| **Installer Size** | ~353 MB | **3.98 MB** (~88× smaller) |
 | **Runtime** | Bundled Chromium + Python | Native Windows WebView2 + Rust |
 | **Startup & RAM** | Heavy multi-process | Instant launch, minimal memory |
 | **Security & Control** | Direct tool execution | 5-Layer Cross-Tool Guardrails + 3-Tier Permissions Gate + SQLite Audit Log |
@@ -222,7 +222,7 @@ npm install
 # 2. Run in development mode
 npm run dev
 
-# 3. Run Rust unit tests (105 passed; 0 failed)
+# 3. Run Rust unit tests (111 passed; 0 failed)
 cargo test --manifest-path src-tauri\Cargo.toml --offline
 
 # 4. Build standalone signed Windows NSIS installer
@@ -230,7 +230,7 @@ npm run build
 ```
 
 The installer is generated at:
-`src-tauri\target\release\bundle\nsis\MIKO_1.10.0_x64-setup.exe`
+`src-tauri\target\release\bundle\nsis\MIKO_1.10.2_x64-setup.exe`
 
 ---
 
@@ -252,9 +252,11 @@ The installer is generated at:
 
 ---
 
-## Versioning & Signed Auto-Updates (`v1.10.0`)
+## Versioning & Signed Auto-Updates (`v1.10.2`)
 
-- **Latest (`v1.10.0`)**: **MIKO Task Command Center (`tasks.rs`, `tools.rs`, `ui/task-panel.js`, `ui/workspace.*`, `ui/index.html/app.js/styles.css`)**: Adds a live collapsible multi-task checklist across both **MIKO Workspace** and the **Bento Drawer**, supporting explicit multi-task plans (`update_task_list`) and automatic tool-step tracking with pulsing/flickering live elapsed timers (`MM:SS`), green checkmarks with locked durations, progress bar, and Stop/Dismiss controls.
+- **Latest (`v1.10.2`)**: **One-Click OAuth 2.1 MCP Sign-In with Windows DPAPI Encryption & Gemini Schema Hardening (`mcp_oauth.rs`, `mcp.rs`, `config.rs`, `llm.rs`, `lib.rs`, `ui/dashboard.*`)**: Adds native RFC 9728 / RFC 8414 / RFC 7591 / RFC 7636 PKCE `S256` browser sign-in with local `127.0.0.1` loopback callback for remote MCP connectors (Canva, Notion, Linear, Miro, Figma, and custom HTTP MCP servers), encrypts all OAuth tokens locally via Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`), auto-refreshes expired tokens on `401`, adds `1-Click Sign In` / `Sign Out` / `Reconnect` UI in **Dashboard → Connectors & MCP**, and hardens `sanitize_gemini_schema` to strip empty string `const`/`enum` values from rich MCP tool schemas (e.g., Canva's `edit-design`).
+- **`v1.10.1`**: **MIKO Visual Studio & Specialist Preview Generator (`bundled_skills/visual-studio/SKILL.md`, `tools.rs`, `llm.rs`, `preview.rs`, `skills.rs`)**: Adds the bundled **Visual Studio** dark-glass design skill and dedicated `create_visual_preview` tool (8,192-token specialist HTML generator) that offloads interactive charts, KPI dashboards, and presentations from Gemini Live to your main Brain model.
+- **`v1.10.0`**: **MIKO Task Command Center (`tasks.rs`, `tools.rs`, `ui/task-panel.js`, `ui/workspace.*`, `ui/index.html/app.js/styles.css`)**: Adds a live collapsible multi-task checklist across both **MIKO Workspace** and the **Bento Drawer**, supporting explicit multi-task plans (`update_task_list`) and automatic tool-step tracking with pulsing/flickering live elapsed timers (`MM:SS`), green checkmarks with locked durations, progress bar, and Stop/Dismiss controls.
 - **`v1.9.9`**: **Dashboard Version Control & Scheduled-Job Canvas Fix (`lib.rs`, `ui/dashboard.*`)**: Adds **System → Version Control** (searchable 30-release history from `v1.0.0` with one-click Download / Rollback installers) and passes the live `AppHandle` into scheduled jobs so reports publish directly to Workspace Canvas.
 - **`v1.9.8`**: **Visual Set-of-Mark Browser Agent, GitHub Skill Store & Workspace Live HTML Preview (`browser.rs`, `browser_agent.rs`, `gemini_live.rs`, `skills.rs`, `preview.rs`, `ui/dashboard.*`, `ui/workspace.*`)**: Adds `browser_task` Set-of-Mark `[N]` visual overlay agent with `elementFromPoint` occlusion filtering, innermost-leaf clicking, bidi stripping, and `LiveLoopGuard`; `search_skills` + one-click GitHub Skill Store with safety scanning; and `publish_html_preview` via a `127.0.0.1` loopback server for interactive HTML presentations, Three.js 3D, and Chart.js/D3 dashboards.
 - **`v1.9.7`**: **Native WebView2 `ExecuteScript` Bridge & `@ref` DOM Snapshots (`browser.rs`, `tools.rs`)**: Replaces the 4 KB `document.title` bridge with `ICoreWebView2::ExecuteScript` (`webview2-com`), adds `@1..@90` React widget `@ref`s with `Visible Headers/Months`, and guards bare day-number vision clicks.

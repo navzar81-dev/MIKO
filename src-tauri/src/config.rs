@@ -307,6 +307,19 @@ pub fn matching_app_notes(
     matched
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpOAuthState {
+    /// Stored DPAPI-encrypted (`dpapi:<base64>`) on Windows; never written as plaintext.
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: i64,
+    pub client_id: String,
+    pub client_secret: String,
+    pub token_endpoint: String,
+    pub scopes: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpServerConfig {
@@ -320,6 +333,8 @@ pub struct McpServerConfig {
     pub headers: BTreeMap<String, String>,
     pub enabled: bool,
     pub disabled_tools: Vec<String>,
+    #[serde(default)]
+    pub oauth: Option<McpOAuthState>,
 }
 
 impl Default for McpServerConfig {
@@ -334,6 +349,7 @@ impl Default for McpServerConfig {
             headers: BTreeMap::new(),
             enabled: true,
             disabled_tools: vec![],
+            oauth: None,
         }
     }
 }

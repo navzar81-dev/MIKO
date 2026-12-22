@@ -7,6 +7,7 @@ mod hands;
 mod learning;
 mod llm;
 mod mcp;
+mod mcp_oauth;
 mod memory;
 mod overlay;
 mod preview;
@@ -2242,11 +2243,116 @@ async fn get_mcp_status(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<Mc
     Ok(state.mcp.get_statuses().await)
 }
 
+fn persist_refreshed_oauth(
+    cfg_lock: &Mutex<MikoConfig>,
+    updates: Vec<(String, config::McpOAuthState)>,
+) {
+    if updates.is_empty() {
+        return;
+    }
+    if let Ok(mut cfg) = cfg_lock.lock() {
+        let mut changed = false;
+        for (srv_name, oa) in updates {
+            if let Some(s) = cfg.mcp_servers.iter_mut().find(|s| s.name == srv_name) {
+                s.oauth = Some(oa);
+                changed = true;
+            }
+        }
+        if changed {
+            save_config(&cfg);
+        }
+    }
+}
+
 #[tauri::command]
 async fn reload_mcp(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<McpServerStatus>, ()> {
     let servers = state.cfg.lock().unwrap().mcp_servers.clone();
-    state.mcp.reload(&servers).await;
+    let refreshed = state.mcp.reload(&servers).await;
+    persist_refreshed_oauth(&state.cfg, refreshed);
     Ok(state.mcp.get_statuses().await)
+}
+
+#[tauri::command]
+async fn oauth_sign_in_mcp(
+    state: tauri::State<'_, Arc<AppState>>,
+    name: String,
+    url: String,
+) -> Result<Value, ()> {
+    let srv_name = name.trim().to_string();
+    let srv_url = url.trim().to_string();
+    if srv_name.is_empty() || srv_url.is_empty() {
+        return Ok(json!({"ok": false, "error": "Provide both connector name and URL."}));
+    }
+    match mcp_oauth::authorize_mcp_server(&srv_url).await {
+        Ok(oauth_state) => {
+            let servers = {
+                let mut cfg = state.cfg.lock().unwrap();
+                if let Some(existing) = cfg.mcp_servers.iter_mut().find(|s| s.name == srv_name) {
+                    existing.transport = "http".to_string();
+                    existing.url = srv_url;
+                    existing.enabled = true;
+                    existing.headers.remove("Authorization");
+                    existing.headers.remove("authorization");
+                    existing.oauth = Some(oauth_state);
+                } else {
+                    cfg.mcp_servers.push(McpServerConfig {
+                        name: srv_name.clone(),
+                        transport: "http".to_string(),
+                        url: srv_url,
+                        enabled: true,
+                        oauth: Some(oauth_state),
+                        ..McpServerConfig::default()
+                    });
+                }
+                save_config(&cfg);
+                cfg.mcp_servers.clone()
+            };
+            let refreshed = state.mcp.reload(&servers).await;
+            persist_refreshed_oauth(&state.cfg, refreshed);
+            let statuses = state.mcp.get_statuses().await;
+            let st = statuses.into_iter().find(|s| s.name == srv_name);
+            let connected = st.as_ref().map(|s| s.connected).unwrap_or(false);
+            let tools_count = st
+                .as_ref()
+                .map(|s| s.tools.iter().filter(|t| t.enabled).count())
+                .unwrap_or(0);
+            let status_text = st
+                .map(|s| s.status_text)
+                .unwrap_or_else(|| "Signed in".to_string());
+            Ok(json!({
+                "ok": true,
+                "connected": connected,
+                "tools_count": tools_count,
+                "status": status_text
+            }))
+        }
+        Err(err) => {
+            let no_oauth = err.starts_with("NO_OAUTH:");
+            let clean = err.strip_prefix("NO_OAUTH:").unwrap_or(&err).trim();
+            Ok(json!({"ok": false, "no_oauth": no_oauth, "error": clean}))
+        }
+    }
+}
+
+#[tauri::command]
+async fn oauth_sign_out_mcp(
+    state: tauri::State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<Value, ()> {
+    let srv_name = name.trim().to_string();
+    let servers = {
+        let mut cfg = state.cfg.lock().unwrap();
+        if let Some(existing) = cfg.mcp_servers.iter_mut().find(|s| s.name == srv_name) {
+            existing.oauth = None;
+            existing.headers.remove("Authorization");
+            existing.headers.remove("authorization");
+        }
+        save_config(&cfg);
+        cfg.mcp_servers.clone()
+    };
+    let refreshed = state.mcp.reload(&servers).await;
+    persist_refreshed_oauth(&state.cfg, refreshed);
+    Ok(json!({"ok": true}))
 }
 
 #[tauri::command]
@@ -2276,7 +2382,8 @@ async fn import_mcp_json(
         save_config(&cfg);
         cfg.mcp_servers.clone()
     };
-    state.mcp.reload(&servers).await;
+    let refreshed = state.mcp.reload(&servers).await;
+    persist_refreshed_oauth(&state.cfg, refreshed);
     Ok(json!({"ok": true, "count": count}))
 }
 
@@ -4364,8 +4471,10 @@ pub fn run() {
 
             // Connect enabled MCP servers in background
             let mcp_boot = mcp.clone();
+            let st_boot = state.clone();
             tauri::async_runtime::spawn(async move {
-                mcp_boot.reload(&initial_mcp_servers).await;
+                let refreshed = mcp_boot.reload(&initial_mcp_servers).await;
+                persist_refreshed_oauth(&st_boot.cfg, refreshed);
             });
 
             // Start persistent zero-gap microphone capture + emit startup readiness indicator
@@ -4622,6 +4731,8 @@ pub fn run() {
             clear_audit_log,
             get_mcp_status,
             reload_mcp,
+            oauth_sign_in_mcp,
+            oauth_sign_out_mcp,
             test_mcp_server,
             import_mcp_json,
             test_connection,
@@ -7148,5 +7259,86 @@ mod tests {
         let reg = SkillRegistry { skills: map };
         let hits = reg.search_skills("interactive rounded bar chart visual html", 5, &[]);
         assert_eq!(hits[0].name, "visual-studio");
+    }
+
+    #[test]
+    fn test_mcp_oauth_sha256_and_pkce_rfc7636_vectors() {
+        // FIPS 180-4 SHA-256("abc")
+        let digest = mcp_oauth::sha256(b"abc");
+        let hex: String = digest.iter().map(|b| format!("{:02x}", b)).collect();
+        assert_eq!(
+            hex,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // RFC 7636 Appendix B exact PKCE S256 test vector
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            mcp_oauth::generate_pkce_s256(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn test_mcp_oauth_dpapi_encrypt_decrypt_roundtrip() {
+        let secret = "canva_live_test_token_9f8a7b6c";
+        let enc = mcp_oauth::protect_secret(secret).expect("DPAPI protect should succeed");
+        assert!(enc.starts_with("dpapi:"));
+        assert!(!enc.contains(secret));
+        let dec = mcp_oauth::unprotect_secret(&enc).expect("DPAPI unprotect should succeed");
+        assert_eq!(dec, secret);
+        assert_eq!(mcp_oauth::protect_secret("").unwrap(), "");
+        assert_eq!(mcp_oauth::unprotect_secret("").unwrap(), "");
+    }
+
+    #[test]
+    fn test_mcp_oauth_www_authenticate_and_callback_csrf_validation() {
+        let canva_hdr = r#"Bearer realm="OAuth", resource_metadata="https://mcp.canva.com/.well-known/oauth-protected-resource/mcp", error="invalid_token""#;
+        assert_eq!(
+            mcp_oauth::parse_www_authenticate_resource_metadata(canva_hdr).as_deref(),
+            Some("https://mcp.canva.com/.well-known/oauth-protected-resource/mcp")
+        );
+
+        let ok_req = "GET /callback?code=auth_code_123&state=csrf_ok_999 HTTP/1.1";
+        assert_eq!(
+            mcp_oauth::parse_callback_request(ok_req, "csrf_ok_999").unwrap(),
+            "auth_code_123"
+        );
+        assert!(mcp_oauth::parse_callback_request(ok_req, "wrong_state").is_err());
+
+        let err_req = "GET /callback?error=access_denied&error_description=User+cancelled HTTP/1.1";
+        let err_msg = mcp_oauth::parse_callback_request(err_req, "csrf_ok_999").unwrap_err();
+        assert!(err_msg.contains("access_denied"));
+    }
+
+    #[test]
+    fn test_mcp_server_config_legacy_compat_without_oauth() {
+        let legacy_json = r#"{"name":"canva","transport":"http","url":"https://mcp.canva.com/mcp","enabled":true}"#;
+        let parsed: McpServerConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.name, "canva");
+        assert!(parsed.oauth.is_none());
+    }
+
+    #[test]
+    fn test_sanitize_gemini_schema_strips_empty_const_and_enum_strings() {
+        // Exact Canva MCP `formatting.link` pattern that triggered Gemini HTTP 400 enum[0]: cannot be empty
+        let canva_link = json!({
+            "anyOf": [
+                {"const": ""},
+                {"type": "string", "format": "uri"}
+            ]
+        });
+        let clean_link = llm::sanitize_gemini_schema(&canva_link);
+        assert_eq!(clean_link["type"], "string");
+        assert!(clean_link.get("enum").is_none());
+        assert!(clean_link.get("anyOf").is_none());
+
+        let empty_enum = json!({"type": "string", "enum": [""]});
+        let clean_empty = llm::sanitize_gemini_schema(&empty_enum);
+        assert_eq!(clean_empty["type"], "string");
+        assert!(clean_empty.get("enum").is_none());
+
+        let mixed_enum = json!({"type": "string", "enum": ["", "bold", "italic"]});
+        let clean_mixed = llm::sanitize_gemini_schema(&mixed_enum);
+        assert_eq!(clean_mixed["enum"], json!(["bold", "italic"]));
     }
 }

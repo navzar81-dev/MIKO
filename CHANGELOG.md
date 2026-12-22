@@ -5,6 +5,12 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.2] - 2026-12-22
+
+### Added
+- **One-Click OAuth 2.1 Sign-In for MCP Connectors with Local Windows DPAPI Token Encryption (`mcp_oauth.rs`, `mcp.rs`, `config.rs`, `lib.rs`, `ui/dashboard.*`)**: Added a zero-dependency native Rust MCP OAuth 2.1 + PKCE (`S256`) + Dynamic Client Registration (DCR) engine that unlocks 1-click browser **`Sign In`** directly on remote HTTP connector cards (**Canva**, Notion, Linear, Miro, Figma, Stripe, Cloudflare, Netlify, Vercel, Supabase, and any OAuth-enabled custom MCP server), with automatic background token refresh on expiry or HTTP `401`, automatic fallback to the API-key form for non-OAuth servers, **`Sign Out` / `Reconnect`** controls, and **Windows DPAPI (`CryptProtectData` / `CryptUnprotectData`)** per-user token encryption before writing `config.json` (100% local PC ↔ service with zero middleman server).
+- **Gemini MCP Tool Schema Hardening (`llm.rs`)**: Updated `sanitize_gemini_schema` to strip empty `""` strings from `const`/`enum` definitions (fixing Gemini `HTTP 400 enum[0]: cannot be empty` on Canva's `edit-design` schema), collapse duplicate `anyOf` branches, and scope numeric constraints (`minItems`/`minLength`/`minimum`) strictly to matching JSON Schema types across both Standard Gemini and Gemini Live.
+
 ## [1.10.1] - 2026-12-21
 
 ### Added

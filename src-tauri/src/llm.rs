@@ -1569,11 +1569,13 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
         }
     }
 
-    // Handle JSON Schema `const` -> single-value string enum
+    // Handle JSON Schema `const` -> single-value string enum (omit empty string: Gemini rejects enum[i] == "")
     if let Some(cval) = obj.get("const") {
         let s = cval.as_str().map(|x| x.to_string()).unwrap_or_else(|| cval.to_string());
         out.insert("type".to_string(), json!("string"));
-        out.insert("enum".to_string(), json!([s]));
+        if !s.is_empty() {
+            out.insert("enum".to_string(), json!([s]));
+        }
         if is_nullable {
             out.insert("nullable".to_string(), json!(true));
         }
@@ -1591,7 +1593,10 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
             if branch.get("type").and_then(|t| t.as_str()) == Some("null") {
                 is_nullable = true;
             } else {
-                non_null.push(sanitize_gemini_schema(branch));
+                let sanitized = sanitize_gemini_schema(branch);
+                if !non_null.contains(&sanitized) {
+                    non_null.push(sanitized);
+                }
             }
         }
         if non_null.len() == 1 {
@@ -1675,21 +1680,37 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
         }
     }
 
-    // Handle `enum` (Gemini expects string values when type is string/enum)
+    // Handle `enum` (Gemini expects non-empty string values; empty "" causes HTTP 400)
     if let Some(enum_arr) = obj.get("enum").and_then(|v| v.as_array()) {
-        let vals: Vec<Value> = enum_arr
-            .iter()
-            .filter_map(|v| match v {
+        let mut vals: Vec<Value> = Vec::new();
+        for v in enum_arr {
+            match v {
                 Value::Null => {
                     is_nullable = true;
-                    None
                 }
-                Value::String(s) => Some(json!(s)),
-                other => Some(json!(other.to_string())),
-            })
-            .collect();
+                Value::String(s) => {
+                    if !s.is_empty() {
+                        let jv = json!(s);
+                        if !vals.contains(&jv) {
+                            vals.push(jv);
+                        }
+                    }
+                }
+                other => {
+                    let s = other.to_string();
+                    if !s.is_empty() {
+                        let jv = json!(s);
+                        if !vals.contains(&jv) {
+                            vals.push(jv);
+                        }
+                    }
+                }
+            }
+        }
         if !vals.is_empty() {
             out.insert("enum".to_string(), Value::Array(vals));
+            resolved_type = Some("string".to_string());
+        } else if resolved_type.is_none() {
             resolved_type = Some("string".to_string());
         }
     }
@@ -1701,13 +1722,18 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
         }
     }
 
-    for num_key in ["minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum"] {
+    let final_type = resolved_type.unwrap_or_else(|| "string".to_string());
+    let allowed_num_keys: &[&str] = match final_type.as_str() {
+        "array" => &["minItems", "maxItems"],
+        "string" => &["minLength", "maxLength"],
+        "number" | "integer" => &["minimum", "maximum"],
+        _ => &[],
+    };
+    for &num_key in allowed_num_keys {
         if let Some(v) = obj.get(num_key).filter(|n| n.is_number()) {
             out.insert(num_key.to_string(), v.clone());
         }
     }
-
-    let final_type = resolved_type.unwrap_or_else(|| "string".to_string());
     if final_type == "array" && !out.contains_key("items") {
         out.insert("items".to_string(), json!({"type": "string"}));
     }

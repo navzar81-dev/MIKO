@@ -778,6 +778,19 @@ body.theme-light .badge-nosignin {
   color: #047857;
 }
 
+.badge-oauth {
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  font-weight: 600;
+}
+
+body.theme-light .badge-oauth {
+  color: #0369a1;
+}
+
 .badge-transport {
   font-size: 10px;
   padding: 2px 6px;

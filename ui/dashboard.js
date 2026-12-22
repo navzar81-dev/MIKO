@@ -688,9 +688,20 @@ function renderConnectorDirectory() {
   presetsEl.innerHTML = filtered.map((p) => {
     const existing = configured.find((s) => s.name === p.name);
     const added = Boolean(existing);
+    const hasOAuth = Boolean(existing?.oauth?.access_token);
+    const canOAuth = p.transport === "http" && !p.noSignIn;
     const transportTag = (p.transport || "stdio").toUpperCase();
     const noSignInBadge = p.noSignIn ? `<span class="badge-nosignin">No Sign-In</span>` : "";
-    const btnLabel = added ? "Configured ✓" : (p.noSignIn ? "+ Add & Connect" : "Configure");
+    const oauthBadge = !p.noSignIn && canOAuth ? `<span class="badge-oauth">1-Click Sign In</span>` : "";
+    const btnLabel = hasOAuth
+      ? "Signed In ✓"
+      : added
+        ? "Configured ✓"
+        : p.noSignIn
+          ? "+ Add & Connect"
+          : canOAuth
+            ? "Sign In"
+            : "Configure";
     const btnCls = added ? "" : "primary";
     const logoHtml = renderConnectorLogo(p.name, p.label, false);
     return `<div class="preset-card">
@@ -701,6 +712,7 @@ function renderConnectorDirectory() {
             <div class="preset-badges">
               <strong>${escapeHtml(p.label)}</strong>
               ${noSignInBadge}
+              ${oauthBadge}
               <span class="badge-transport">${escapeHtml(transportTag)}</span>
             </div>
             <div class="preset-subgroup">${escapeHtml(p.subgroup || "")}</div>
@@ -735,6 +747,7 @@ function renderConnectorDirectory() {
           headers: {},
           enabled: true,
           disabled_tools: [],
+          oauth: null,
         };
         currentConfig.mcp_servers = (currentConfig.mcp_servers || []).filter((s) => s.name !== srv.name);
         currentConfig.mcp_servers.push(srv);
@@ -742,11 +755,54 @@ function renderConnectorDirectory() {
         await invoke("reload_mcp");
         await loadConnectors();
         showToast(`Added ${p.label}`);
+      } else if (p.transport === "http" && p.url) {
+        await runOAuthSignIn(p.name, p.url, p.label, btn, p);
       } else {
         populateMcpFormFromPreset(p);
       }
     });
   });
+}
+
+async function runOAuthSignIn(name, url, label, btnEl, fallbackPreset) {
+  const prevText = btnEl ? btnEl.textContent : "";
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = "Waiting for browser...";
+  }
+  const stEl = document.getElementById("mcp-test-status");
+  if (stEl) stEl.textContent = `Opening browser to sign in to ${label}...`;
+  try {
+    const res = await invoke("oauth_sign_in_mcp", { name, url });
+    if (res?.ok) {
+      await loadConnectors();
+      const msg = res.connected
+        ? `Connected ${label} (${res.tools_count ?? 0} tools)`
+        : `Signed in to ${label}: ${res.status || "ready"}`;
+      if (stEl) stEl.textContent = msg;
+      showToast(msg);
+      return;
+    }
+    if (res?.no_oauth && fallbackPreset) {
+      populateMcpFormFromPreset(fallbackPreset);
+      const msg = `${label} uses an API key — paste it below`;
+      if (stEl) stEl.textContent = msg;
+      showToast(msg);
+      return;
+    }
+    const errMsg = res?.error || "OAuth sign-in failed.";
+    if (stEl) stEl.textContent = errMsg;
+    showToast(errMsg, true);
+  } catch (e) {
+    const errMsg = String(e);
+    if (stEl) stEl.textContent = errMsg;
+    showToast(errMsg, true);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = prevText;
+    }
+  }
 }
 
 async function loadConnectors() {
@@ -772,17 +828,25 @@ async function loadConnectors() {
     }).join("");
     const detailText = srv.transport === "http" ? srv.url : `${srv.command} ${(srv.args || []).join(" ")}`;
     const srvLogo = renderConnectorLogo(srv.name, srv.name, true);
+    const hasOAuth = Boolean(srv.oauth?.access_token);
+    const oauthTag = hasOAuth ? ` <span class="badge-oauth" title="Token encrypted locally with Windows DPAPI">OAuth · Local Encrypted</span>` : "";
+    const oauthActionBtn = srv.transport === "http" && srv.url
+      ? (hasOAuth
+          ? `${!st?.connected ? `<button class="mcp-oauth-in-btn primary" data-idx="${idx}">Reconnect</button>` : ""}<button class="mcp-oauth-out-btn" data-idx="${idx}">Sign Out</button>`
+          : (!st?.connected ? `<button class="mcp-oauth-in-btn primary" data-idx="${idx}">Sign In</button>` : ""))
+      : "";
     return `<div class="list-item" style="flex-direction:column;">
       <div class="row" style="width:100%; justify-content:space-between;">
         <div class="row" style="gap:10px; min-width:0; flex:1;">
           ${srvLogo}
           <div style="min-width:0;">
-            <div class="item-meta"><strong>${escapeHtml(srv.name)}</strong> · ${escapeHtml(srv.transport)}</div>
+            <div class="item-meta"><strong>${escapeHtml(srv.name)}</strong> · ${escapeHtml(srv.transport)}${oauthTag}</div>
             <div class="item-body">${escapeHtml(detailText)}</div>
           </div>
         </div>
         <div class="row">
           ${badge}
+          ${oauthActionBtn}
           <button class="mcp-edit-btn" data-idx="${idx}">Edit</button>
           <button class="mcp-toggle-btn" data-idx="${idx}">${srv.enabled ? "Disable" : "Enable"}</button>
           <button class="mcp-del-btn danger" data-idx="${idx}">Remove</button>
@@ -791,6 +855,23 @@ async function loadConnectors() {
       ${toolsHtml ? `<div class="mcp-tools-wrap">${toolsHtml}</div>` : ""}
     </div>`;
   }).join("");
+
+  listEl.querySelectorAll(".mcp-oauth-in-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const s = currentConfig.mcp_servers[Number(b.dataset.idx)];
+      if (s?.url) await runOAuthSignIn(s.name, s.url, s.name, b, null);
+    });
+  });
+
+  listEl.querySelectorAll(".mcp-oauth-out-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const s = currentConfig.mcp_servers[Number(b.dataset.idx)];
+      if (!s) return;
+      await invoke("oauth_sign_out_mcp", { name: s.name });
+      await loadConnectors();
+      showToast(`Signed out of ${s.name}`);
+    });
+  });
 
   listEl.querySelectorAll(".mcp-edit-btn").forEach((b) => {
     b.addEventListener("click", () => {
@@ -875,6 +956,7 @@ function toggleMcpTransportUI() {
   document.getElementById("mcp-env-wrap")?.classList.toggle("hidden", isHttp);
   document.getElementById("mcp-url-wrap").classList.toggle("hidden", !isHttp);
   document.getElementById("mcp-headers-wrap")?.classList.toggle("hidden", !isHttp);
+  document.getElementById("btn-oauth-mcp")?.classList.toggle("hidden", !isHttp);
 }
 document.getElementById("mcp-transport").addEventListener("change", toggleMcpTransportUI);
 
@@ -893,8 +975,10 @@ function readMcpForm() {
       if (k && v && !v.endsWith("...")) headers[k] = v;
     }
   });
+  const name = document.getElementById("mcp-name").value.trim();
+  const existing = (currentConfig?.mcp_servers || []).find((s) => s.name === name);
   return {
-    name: document.getElementById("mcp-name").value.trim(),
+    name,
     transport: document.getElementById("mcp-transport").value,
     command: document.getElementById("mcp-cmd").value.trim(),
     args: document.getElementById("mcp-args").value.trim().split(/\s+/).filter(Boolean),
@@ -902,9 +986,19 @@ function readMcpForm() {
     env,
     headers,
     enabled: true,
-    disabled_tools: [],
+    disabled_tools: existing?.disabled_tools || [],
+    oauth: existing?.oauth || null,
   };
 }
+
+document.getElementById("btn-oauth-mcp")?.addEventListener("click", async (e) => {
+  const srv = readMcpForm();
+  if (!srv.name || !srv.url) {
+    showToast("Enter Server Name and Server URL first", true);
+    return;
+  }
+  await runOAuthSignIn(srv.name, srv.url, srv.name, e.currentTarget, null);
+});
 
 document.getElementById("btn-test-mcp").addEventListener("click", async () => {
   const st = document.getElementById("mcp-test-status");

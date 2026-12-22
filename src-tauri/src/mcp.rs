@@ -1,4 +1,4 @@
-use crate::config::McpServerConfig;
+use crate::config::{McpOAuthState, McpServerConfig};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -50,6 +50,7 @@ enum TransportConn {
     Http {
         url: String,
         headers: BTreeMap<String, String>,
+        oauth: Option<McpOAuthState>,
         session_id: Option<String>,
         next_id: u64,
     },
@@ -122,10 +123,11 @@ impl McpManager {
         }
     }
 
-    pub async fn reload(&self, servers: &[McpServerConfig]) {
+    pub async fn reload(&self, servers: &[McpServerConfig]) -> Vec<(String, McpOAuthState)> {
         self.conns.lock().await.clear();
         self.statuses.lock().await.clear();
         self.tool_map.lock().await.clear();
+        let mut refreshed_tokens: Vec<(String, McpOAuthState)> = Vec::new();
 
         let mut join_set = tokio::task::JoinSet::new();
         for srv in servers {
@@ -157,7 +159,10 @@ impl McpManager {
                 continue;
             };
             match res {
-                Ok((conn, raw_tools)) => {
+                Ok((conn, raw_tools, refreshed_oa)) => {
+                    if let Some(oa) = refreshed_oa {
+                        refreshed_tokens.push((srv.name.clone(), oa));
+                    }
                     let mut discovered = Vec::new();
                     let mut tmap = self.tool_map.lock().await;
                     for t in raw_tools {
@@ -209,19 +214,25 @@ impl McpManager {
                     );
                 }
                 Err(err) => {
+                    let status_text = if err.starts_with("SIGN_IN_REQUIRED") || err.contains("MCP HTTP 401") {
+                        "Sign-In Required".to_string()
+                    } else {
+                        format!("Unavailable: {}", err)
+                    };
                     self.statuses.lock().await.insert(
                         srv.name.clone(),
                         McpServerStatus {
                             name: srv.name.clone(),
                             transport: srv.transport.clone(),
                             connected: false,
-                            status_text: format!("Unavailable: {}", err),
+                            status_text,
                             tools: vec![],
                         },
                     );
                 }
             }
         }
+        refreshed_tokens
     }
 
     pub async fn tool_schemas(&self) -> Vec<Value> {
@@ -289,21 +300,36 @@ impl McpManager {
 }
 
 pub async fn test_server_once(srv: &McpServerConfig) -> Result<Vec<String>, String> {
-    let (_conn, raw_tools) = connect_and_list(srv).await?;
+    let (_conn, raw_tools, _refreshed) = connect_and_list(srv).await?;
     Ok(raw_tools
         .into_iter()
         .filter_map(|t| t["name"].as_str().map(|s| s.to_string()))
         .collect())
 }
 
-async fn connect_and_list(srv: &McpServerConfig) -> Result<(TransportConn, Vec<Value>), String> {
+async fn connect_and_list(
+    srv: &McpServerConfig,
+) -> Result<(TransportConn, Vec<Value>, Option<McpOAuthState>), String> {
+    let mut refreshed_oauth: Option<McpOAuthState> = None;
     let mut conn = if srv.transport == "http" {
         if srv.url.trim().is_empty() {
             return Err("URL is empty".to_string());
         }
+        let mut headers = srv.headers.clone();
+        let mut oa_opt = srv.oauth.clone();
+        if let Some(ref mut oa) = oa_opt {
+            if !oa.access_token.is_empty() || !oa.refresh_token.is_empty() {
+                let (plain, refreshed) = crate::mcp_oauth::ensure_fresh_access_token(oa, false).await?;
+                headers.insert("Authorization".to_string(), format!("Bearer {}", plain));
+                if refreshed {
+                    refreshed_oauth = Some(oa.clone());
+                }
+            }
+        }
         TransportConn::Http {
             url: srv.url.trim().to_string(),
-            headers: srv.headers.clone(),
+            headers,
+            oauth: oa_opt,
             session_id: None,
             next_id: 1,
         }
@@ -363,7 +389,14 @@ async fn connect_and_list(srv: &McpServerConfig) -> Result<(TransportConn, Vec<V
     .map_err(|_| "tools/list timed out".to_string())??;
 
     let tools = list_res["tools"].as_array().cloned().unwrap_or_default();
-    Ok((conn, tools))
+    if refreshed_oauth.is_none() {
+        if let TransportConn::Http { oauth: Some(ref oa), .. } = conn {
+            if srv.oauth.as_ref().map(|orig| orig.access_token.as_str()) != Some(oa.access_token.as_str()) {
+                refreshed_oauth = Some(oa.clone());
+            }
+        }
+    }
+    Ok((conn, tools, refreshed_oauth))
 }
 
 async fn rpc_call(conn: &mut TransportConn, method: &str, params: Value) -> Result<Value, String> {
@@ -402,45 +435,66 @@ async fn rpc_call(conn: &mut TransportConn, method: &str, params: Value) -> Resu
         TransportConn::Http {
             url,
             headers,
+            oauth,
             session_id,
             next_id,
         } => {
             let id = *next_id;
             *next_id += 1;
             let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-            let mut rb = mcp_http_client()
-                .post(url.as_str())
-                .header("Accept", "application/json, text/event-stream")
-                .header("Content-Type", "application/json");
-            for (k, v) in headers.iter() {
-                let key = k.trim();
-                if !key.is_empty() {
-                    rb = rb.header(key, v.as_str());
+            let mut attempt = 0u8;
+            loop {
+                attempt += 1;
+                let mut rb = mcp_http_client()
+                    .post(url.as_str())
+                    .header("Accept", "application/json, text/event-stream")
+                    .header("Content-Type", "application/json");
+                for (k, v) in headers.iter() {
+                    let key = k.trim();
+                    if !key.is_empty() {
+                        rb = rb.header(key, v.as_str());
+                    }
                 }
-            }
-            if let Some(sid) = session_id.as_deref() {
-                rb = rb.header("Mcp-Session-Id", sid);
-            }
-            let resp = rb.json(&req).send().await.map_err(|e| e.to_string())?;
-            if let Some(sid_hdr) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
-                let clean = sid_hdr.trim();
-                if !clean.is_empty() {
-                    *session_id = Some(clean.to_string());
+                if let Some(sid) = session_id.as_deref() {
+                    rb = rb.header("Mcp-Session-Id", sid);
                 }
+                let resp = rb.json(&req).send().await.map_err(|e| e.to_string())?;
+                if let Some(sid_hdr) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
+                    let clean = sid_hdr.trim();
+                    if !clean.is_empty() {
+                        *session_id = Some(clean.to_string());
+                    }
+                }
+                if resp.status().as_u16() == 401 && attempt == 1 {
+                    if let Some(ref mut oa) = oauth {
+                        if !oa.refresh_token.is_empty() {
+                            if let Ok((new_plain, _)) =
+                                crate::mcp_oauth::ensure_fresh_access_token(oa, true).await
+                            {
+                                headers.insert(
+                                    "Authorization".to_string(),
+                                    format!("Bearer {}", new_plain),
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                    return Err("SIGN_IN_REQUIRED: MCP HTTP 401 Unauthorized".to_string());
+                }
+                if !resp.status().is_success() {
+                    return Err(format!(
+                        "MCP HTTP {}: {}",
+                        resp.status(),
+                        resp.text().await.unwrap_or_default()
+                    ));
+                }
+                let body = resp.text().await.map_err(|e| e.to_string())?;
+                let val = extract_jsonrpc_from_http_body(&body)?;
+                if let Some(err) = val.get("error") {
+                    return Err(err.to_string());
+                }
+                return Ok(val.get("result").cloned().unwrap_or(Value::Null));
             }
-            if !resp.status().is_success() {
-                return Err(format!(
-                    "MCP HTTP {}: {}",
-                    resp.status(),
-                    resp.text().await.unwrap_or_default()
-                ));
-            }
-            let body = resp.text().await.map_err(|e| e.to_string())?;
-            let val = extract_jsonrpc_from_http_body(&body)?;
-            if let Some(err) = val.get("error") {
-                return Err(err.to_string());
-            }
-            Ok(val.get("result").cloned().unwrap_or(Value::Null))
         }
     }
 }
@@ -500,6 +554,7 @@ pub fn parse_mcp_config_json(raw_json: Option<String>) -> Result<Vec<McpServerCo
             headers,
             enabled: !disabled,
             disabled_tools: vec![],
+            oauth: None,
         });
     }
     Ok(out)
