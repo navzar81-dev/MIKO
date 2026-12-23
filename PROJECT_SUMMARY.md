@@ -1,17 +1,17 @@
 # MIKO Project Summary & Architecture Guide
 
-**Version:** `1.10.3` (Pure Rust + Tauri v2 Edition)  
+**Version:** `1.10.4` (Pure Rust + Tauri v2 Edition)  
 **Primary App Repository:** `C:\Users\User\Software Projects\miko-rust`  
 **Website Companion Directory:** `C:\Users\User\Software Projects\miko-assistant\website`  
-**Status:** `v1.10.3` production-built (`4.02 MiB` / `4,214,057` bytes signed NSIS installer), tested (`115 passed; 0 failed`), tagged (`v1.10.3`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
+**Status:** `v1.10.4` production-built (`4.03 MiB` / `4,223,544` bytes signed NSIS installer), tested (`119 passed; 0 failed`), tagged (`v1.10.4`), pushed to GitHub, and live on Cloudflare Pages (`https://miko-assistant.pages.dev`).
 
 ---
 
 ## 1. Project Overview & Live Links
 
-**MIKO** is an ultra-lightweight (`4.02 MiB` / `4,214,057` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
+**MIKO** is an ultra-lightweight (`4.03 MiB` / `4,223,544` bytes NSIS installer) floating notch AI desktop companion for Windows built in **Pure Rust + Tauri v2**, paired with a static showcase, Minisign auto-updater manifest, and download website.
 
-- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.10.3`; restore points preserved on `restore/v1.10.2`, `restore/v1.10.1`, `restore/v1.9.9`, `restore/v1.9.8`, `restore/v1.9.7`, and `restore/v1.2.0-baseline`)
+- **GitHub Repository:** https://github.com/navzar81-dev/MIKO (`master` pushed to `origin/main`, tag `v1.10.4`; restore points preserved on `restore/v1.10.3`, `restore/v1.10.2`, `restore/v1.10.1`, `restore/v1.9.9`, `restore/v1.9.8`, `restore/v1.9.7`, and `restore/v1.2.0-baseline`)
 - **Live Website & Auto-Updater (Cloudflare Pages):** https://miko-assistant.pages.dev (`https://miko-assistant.pages.dev/updates/latest.json`)
   - **Cloudflare Pages Project:** `miko-assistant` (`production_branch: main`, Wrangler deploy with Pages Functions `/api/download`, `/api/downloads` + D1 `miko-downloads`)
   - **Cloudflare Account ID:** `16ce5291fa2973025e9e59f160030258` (`navzar81@gmail.com`)
@@ -51,7 +51,7 @@
   - `index.html`, `styles.css`, `app.js` — Floating pill (`124×64`), startup countdown `#boot-badge`, quadrant-aware drag-resizable Bento Companion Drawer (8 edge/corner handles incl. top handles when opened upward + double-click reset), rich Markdown chat + collapsible Work Steps + Copy/Open Report + `#btn-workspace` pop-out, live `.msg.assistant.streaming` bubble, 3-step Setup Wizard, Stop button, 👍/👎 feedback, quick settings
   - `workspace.html`, `workspace.css`, `workspace.js` — Detachable `1060×720` split-pane MIKO Workspace window (left live-synced chat + composer; right editorial Research & Report Canvas with Rendered/Raw, Copy Formatted, Copy MD, Save `.md`, Open in Word, Pin on Top, Auto-Open Reports)
   - `markdown.js`, `markdown.css` — Shared zero-dependency HTML-escaped Markdown renderer (headings, lists, blockquotes, scrollable tables, fenced code blocks w/ Copy, clickable links & source chips)
-  - `dashboard.html`, `dashboard.css`, `dashboard.js` — 11-tab, 4-group Nordic Slate & Sage Control Center (`Overview`, `Memory & History`, `Usage & Cost`, `Connectors & MCP` w/ One-Click OAuth 2.1 Sign-In, `Skills & Playbooks` w/ GitHub Skill Store, `Schedules`, `Permissions & Safety`, `Learning & Guardrails`, `Brain, Voice & AI` w/ OpenRouter Free-First picker + direct paste box, `Appearance` w/ 12 glossy 3D capsule colorways, `Version Control` w/ full `v1.0.0`–`v1.10.3` history), signed auto-updater controls, `#dash-toast` feedback
+  - `dashboard.html`, `dashboard.css`, `dashboard.js` — 11-tab, 4-group Nordic Slate & Sage Control Center (`Overview`, `Memory & History`, `Usage & Cost`, `Connectors & MCP` w/ One-Click OAuth 2.1 Sign-In, `Skills & Playbooks` w/ GitHub Skill Store, `Schedules`, `Permissions & Safety`, `Learning & Guardrails`, `Brain, Voice & AI` w/ OpenRouter Free-First picker + direct paste box, `Appearance` w/ 12 glossy 3D capsule colorways, `Version Control` w/ full `v1.0.0`–`v1.10.4` history), signed auto-updater controls, `#dash-toast` feedback
   - `connectors-catalog.js`, `connector-icons.js` — 111 curated MCP connectors (99 Hermes + 11 Local/Desktop + Gmail) with 76 offline SVG brand logos
   - `permission.html`, `permission.css`, `permission.js` — Custom frameless Ask-Permission popup with plain-English layman labels and risk color coding
   - `thinking.html`, `thinking.css`, `thinking.js` — Magnetically docked, height-synced right/left Live Thinking Trace panel (`Ctrl+Shift+T`)
@@ -62,9 +62,9 @@
 
 ### B. Companion Website (`miko-assistant/website/`)
 - `index.html`, `styles.css`, `app.js`, `terms.html`
-- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.10.3`)
+- `updates/latest.json` — Cryptographically signed (Minisign) Tauri auto-updater manifest (`1.10.4`)
 - `assets/` — Theme-synced `1080×1080` H.264 looping launch videos & posters (Dark & Light)
-- `downloads/MIKO_1.10.3_x64-setup.exe` (`4.02 MiB` / `4,214,057` bytes; prior `1.0.0`–`1.10.2` installers archived in `downloads/`)
+- `downloads/MIKO_1.10.4_x64-setup.exe` (`4.03 MiB` / `4,223,544` bytes; prior `1.0.0`–`1.10.3` installers archived in `downloads/`)
 
 ### C. Runtime User Data & Local Install (Outside Repo)
 - **User Data (`%USERPROFILE%\.miko-rust\`):** `config.json`, `miko_memory.db`, `custom_skills/`, `voice_debug.log`, `last_click_debug.jpg`
@@ -78,7 +78,7 @@
 - **Windows / Input / Automation:** `windows-sys 0.59` (`Win32_UI_WindowsAndMessaging`, `Win32_Foundation`, `Win32_UI_Input_KeyboardAndMouse`), `xcap 0.3`, `image 0.25` (`jpeg`, `png`), `sysinfo 0.33`, `arboard 3`
 - **Networking & Storage:** `tokio 1`, `reqwest 0.12` (`json`, `rustls-tls`), `rustls 0.23` (`ring`), `tungstenite 0.29` (`__rustls-tls`) + `webpki-roots 1.0`, `rusqlite 0.32` (`bundled` with SQLite FTS5), `serde` / `serde_json`, `chrono 0.4`, `base64 0.22`
 - **Audio, Voice & Local ML:** `cpal 0.15`, `hound 3.5`, `rodio 0.20`, `msedge-tts 0.4`, `tts 0.26` (WinRT `SpeechSynthesizer` + PowerShell SAPI fallback), `ort 2.0.0-rc.15` (`load-dynamic`, `api-17` for Silero VAD, openWakeWord ONNX, and OpenCV Zoo YuNet face detection)
-- **Release Profile:** `strip = true`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `opt-level = "s"` (`4.02 MiB` installer)
+- **Release Profile:** `strip = true`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `opt-level = "s"` (`4.03 MiB` installer)
 - **Frontend:** Vanilla HTML/CSS/JS (zero bundler; offline-ready)
 
 ---
@@ -87,7 +87,8 @@
 
 | Version | Commit | Highlights |
 | :--- | :--- | :--- |
-| **`v1.10.3`** | `v1.10.3` | **Dynamic Background-Adaptive Overlay Contrast, OpenRouter Free-First Picker & Unlabeled Windows UIA Control Patterns** (`overlay.rs`, `ui/overlay.*`, `llm.rs`, `hands.rs`, `tools.rs`, `ui/dashboard.js`, `ui/app.js`): WCAG luminance-adaptive overlay surfaces & >= 7:1 text contrast + busy scrims & flanking-strip face tracking; OpenRouter full-catalog Free-first `<optgroup>` sorting (`openrouter/free` #1) + always-visible direct paste box w/ URL cleanup; and UIA `AutomationId`/unlabeled control pattern invocation (`Invoke`/`Select`/`Toggle`/`ExpandCollapse`), window-relative `offset_x`/`offset_y`/`rel_x`/`rel_y` clicks, and window-scoped Tier 3 vision grounding |
+| **`v1.10.4`** | `v1.10.4` | **Self-Calibrating Echo-Aware Gemini Live Barge-In, Immediate Active Memory, Repeat-Action Verified Target Cache & Gemini-First Vision Grounding** (`gemini_live.rs`, `hands.rs`, `tools.rs`, `lib.rs`): `LiveBargeInDetector` self-calibrates mic-side acoustic echo floor + `EchoGate` old-turn stale-audio suppression for instant mid-sentence voice interruption; seeds every Gemini Live connect/reconnect with last 12 turns + last 8 tool actions (`build_immediate_active_memory`); adds field-alias filler stripping, 5-min per-window Verified Target Cache, stricter OCR prefix guard, `< 0.5%` dead-click UIA retry, minimized-window restore before maximize, and Gemini 2.5 Flash vision grounding fallback |
+| **`v1.10.3`** | `76825fb` | **Dynamic Background-Adaptive Overlay Contrast, OpenRouter Free-First Picker & Unlabeled Windows UIA Control Patterns** (`overlay.rs`, `ui/overlay.*`, `llm.rs`, `hands.rs`, `tools.rs`, `ui/dashboard.js`, `ui/app.js`): WCAG luminance-adaptive overlay surfaces & >= 7:1 text contrast + busy scrims & flanking-strip face tracking; OpenRouter full-catalog Free-first `<optgroup>` sorting (`openrouter/free` #1) + always-visible direct paste box w/ URL cleanup; and UIA `AutomationId`/unlabeled control pattern invocation (`Invoke`/`Select`/`Toggle`/`ExpandCollapse`), window-relative `offset_x`/`offset_y`/`rel_x`/`rel_y` clicks, and window-scoped Tier 3 vision grounding |
 | **`v1.10.2`** | `3425b67` | **One-Click OAuth 2.1 MCP Sign-In with Windows DPAPI Encryption & Gemini Schema Hardening** (`mcp_oauth.rs`, `mcp.rs`, `config.rs`, `llm.rs`, `lib.rs`, `ui/dashboard.*`): native RFC 9728 / RFC 8414 / RFC 7591 / PKCE `S256` browser OAuth with `127.0.0.1` loopback listener, local Windows DPAPI per-user token encryption, automatic `401` token refresh, `1-Click Sign In` / `Sign Out` / `Reconnect` UI, and `sanitize_gemini_schema` empty `const`/`enum` fix (verified live with Canva MCP) |
 | **`v1.10.1`** | `81ac42a` | **MIKO Visual Studio & Specialist Preview Generator** (`bundled_skills/visual-studio/SKILL.md`, `tools.rs`, `llm.rs`, `preview.rs`, `skills.rs`): bundled Visual Studio dark-glass design skill + dedicated `create_visual_preview` specialist HTML generator (8,192 tokens) + Cloudflare Pages Functions/D1 privacy-safe live download counter |
 | **`v1.10.0`** | `8f2a545` | **MIKO Task Command Center** (`tasks.rs`, `tools.rs`, `ui/task-panel.js`): live collapsible multi-task checklist across Workspace and Bento Drawer supporting explicit `update_task_list` plans + auto tool-step tracking with pulsing/flickering live elapsed timers, green checkmarks with locked durations, progress bar, and Stop/Dismiss |
@@ -127,7 +128,7 @@
 
 Run from inside `C:\Users\User\Software Projects\miko-rust`:
 
-1. **Rust Unit Tests (`115 passed; 0 failed`):**
+1. **Rust Unit Tests (`119 passed; 0 failed`):**
    ```powershell
    cargo test --manifest-path src-tauri\Cargo.toml --offline --release
    ```
@@ -135,7 +136,7 @@ Run from inside `C:\Users\User\Software Projects\miko-rust`:
    ```powershell
    .\scripts\bump-version.ps1 -Version <X.Y.Z>
    ```
-3. **Build Signed Windows NSIS Installer (`4.02 MiB`):**
+3. **Build Signed Windows NSIS Installer (`4.03 MiB`):**
    ```powershell
    $env:TAURI_SIGNING_PRIVATE_KEY = [System.IO.File]::ReadAllText("C:\Users\User\.miko-rust\miko-updater.key")
    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""

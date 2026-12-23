@@ -5,6 +5,14 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.4] - 2026-12-23
+
+### Added
+- **Self-Calibrating Echo-Aware Voice Barge-In in Gemini Live (`gemini_live.rs`, `lib.rs`)**: Wired `voice_barge_in` into Gemini Live with `LiveBargeInDetector` (learns the real mic-side acoustic echo floor during the first 260 ms of playback, rejecting speaker echo while triggering instant mid-sentence interruption in ~128 ms at normal speaking volume) and `EchoGate` old-turn audio/transcript suppression (`suppress_old_turn_until`) so stale in-flight audio packets never talk over you or re-lock the mic while streaming your new instruction.
+- **Immediate Active Memory on Every Gemini Live Connect/Reconnect (`lib.rs`, `gemini_live.rs`)**: Added `build_immediate_active_memory` to seed every Gemini Live session connect/reconnect with the last 12 conversation turns, last 8 executed desktop actions (`audit_log`), and last active window, plus transcript flushing on interruption and `goAway` so MIKO never forgets what happened two seconds ago.
+- **Repeat-Action Consistency, Field Alias Stripping & Verified Target Cache (`hands.rs`)**: Added filler-word stripping (`box`, `field`, `bar`, `input`, `text`) and Search/Filter/Find/Comment/Prompt aliases in `expand_field_aliases`, a 5-minute per-window **Verified Target Cache** in `ui_click` and `focus_input_field` so repeated actions reuse the exact control that just succeeded, stricter single-word OCR typo matching (blocking dropped-prefix fragments like `"mages"` for `"Images"`), `< 0.5%` dead-click UIA escalation, and punctuation-insensitive `find_window_by_title` + minimized-window restore before maximize.
+- **Gemini-First Vision Grounding (`tools.rs`)**: Added `resolve_vision_grounding_llm` so `locate_on_screen` and Tier 3 `click_text`/`type_into_field` fallbacks automatically use **Gemini 2.5 Flash** whenever a Gemini/Live API key is configured (instead of rate-limited OpenRouter `:free` models), and rejected degenerate full-screen bounding boxes.
+
 ## [1.10.3] - 2026-12-23
 
 ### Added

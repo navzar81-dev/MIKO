@@ -256,6 +256,74 @@ fn toggle_thinking_window(app: &AppHandle, state: &AppState) -> bool {
     next
 }
 
+/// Builds a compact, high-signal active working memory block (last 12 chat turns + last 8 tool actions)
+/// injected into every Gemini Live connect/reconnect so MIKO never forgets what happened 2 seconds ago.
+pub fn build_immediate_active_memory(
+    memory: &MemoryStore,
+    sess: &tools::AppSessionContext,
+) -> String {
+    let clip = |s: &str, max_chars: usize| -> String {
+        let single = s.replace(['\r', '\n'], " ");
+        let trimmed = single.trim();
+        let count = trimmed.chars().count();
+        if count <= max_chars {
+            trimmed.to_string()
+        } else {
+            let head: String = trimmed.chars().take(max_chars).collect();
+            format!("{}…", head.trim_end())
+        }
+    };
+
+    let mut sections: Vec<String> = Vec::new();
+    let recent_msgs = memory.get_recent(12);
+    if !recent_msgs.is_empty() {
+        let lines: Vec<String> = recent_msgs
+            .into_iter()
+            .filter(|(_, content)| !content.trim().is_empty())
+            .map(|(role, content)| {
+                let tag = if role == "user" { "User" } else { "MIKO" };
+                format!("- {}: {}", tag, clip(&content, 180))
+            })
+            .collect();
+        if !lines.is_empty() {
+            sections.push(format!("Recent conversation turns (oldest -> newest):\n{}", lines.join("\n")));
+        }
+    }
+
+    let mut recent_audits = memory.list_audit("", 8);
+    recent_audits.reverse(); // chronological oldest -> newest
+    if !recent_audits.is_empty() {
+        let lines: Vec<String> = recent_audits
+            .into_iter()
+            .map(|a| {
+                let ts_short = a.created_at.split('T').nth(1).unwrap_or(&a.created_at);
+                format!(
+                    "- [{}] {}({}) -> {}",
+                    ts_short,
+                    a.tool_name,
+                    clip(&a.args_summary, 90),
+                    clip(&a.outcome, 130)
+                )
+            })
+            .collect();
+        sections.push(format!("Recent desktop actions executed (oldest -> newest):\n{}", lines.join("\n")));
+    }
+
+    if !sess.last_app_title.trim().is_empty() {
+        sections.push(format!("Last target window/app: {}", sess.last_app_title.trim()));
+    }
+
+    if sections.is_empty() {
+        return String::new();
+    }
+    format!(
+        "## Immediate Active Memory (Ground Truth of What Just Happened)\n\
+         Use this to answer questions about what you or the user just said, typed, or clicked seconds ago (even after a session reconnect). \
+         NEVER automatically re-run these past actions unless the user explicitly asks you to repeat or undo them now.\n\n{}",
+        sections.join("\n\n")
+    )
+}
+
 fn build_prompt_layers(
     state: &AppState,
     user_query: &str,
@@ -2760,8 +2828,10 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                 state.abort_actions.store(false, Ordering::SeqCst);
                 hands::reset_ai_control_session();
                 let (sys_base, dyn_ctx, _, _) = build_prompt_layers(&state, &rem_for_live, false);
+                let live_sess_snap = state.session.lock().unwrap().clone();
+                let active_mem_block = build_immediate_active_memory(&state.memory, &live_sess_snap);
                 let live_sys = format!(
-                    "{}\n\n{}\n\n[Gemini Live Voice Mode]\n\
+                    "{}\n\n{}\n\n{}\n\n[Gemini Live Voice Mode]\n\
                      - You are speaking directly to the user in real-time voice. Keep spoken replies natural, warm, and concise (1-3 short sentences unless asked for detail).\n\
                      - **Multilingual Voice**: Automatically reply in the same language the user speaks, and switch languages immediately if the user asks.\n\
                      - **Workspace Canvas First**: When asked for an itinerary, table, comparison, or anything for \"canvas\" or \"workspace\", ALWAYS call `publish_to_canvas(title, markdown)` with full Markdown tables so it appears in MIKO Workspace Canvas first. When asked for a graph, bar chart, dashboard, infographic, or interactive HTML presentation (or to polish/round/restyle a visual), ALWAYS call `create_visual_preview(title, request, data, kind)` instead of hand-coding Plotly. For custom Three.js 3D scenes, call `search_skills(query)` -> `load_skill(name)` and `publish_html_preview(title, html, summary)`. Never call `word_write_draft` unless the user explicitly asks for Microsoft Word.\n\
@@ -2771,7 +2841,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                      - **Strict Coordinate Grounding (NEVER Eyeball Coordinates)**: Never estimate raw `(x, y)` coordinates from Live Vision video frames for `mouse_click` or `draw_on_screen`. Always use `type_into_field(field, text, window_title)` for filling named inputs (`To`, `Subject`, `Message Body`, `Search`), `click_text(text, window_title)` (3-tier OCR -> UIA -> 2-stage zoom vision) for clicking buttons/tabs/icons, and `anchor_text` / `anchor_element` / `anchor_visual` inside `draw_on_screen` so every guidance box or arrow locks pixel-exact onto its target. If `type_into_field` or `click_text` returns `Error:` or `WARNING:`, NEVER claim the field is filled or say 'Done' — call `ui_inspect(dom_only=true)` to check exact control names or tell the user honestly what failed.\n\
                      - **Never Resume Old Tasks Automatically**: Do not execute, continue, or bring up previous tasks from memory/facts unless the user explicitly mentions them right now.\n\
                      - **MIKO's Own Settings (Self-Awareness)**: If the user asks how to change MIKO's voice, AI model, wake words, appearance, or permissions, tell them directly to open **MIKO Dashboard** (right-click MIKO -> Open Dashboard, or click the Dashboard button in MIKO's drawer) -> **Brain, Voice & AI** -> **Voice & Audio**. Never confuse MIKO's Dashboard with the Gemini website.",
-                    sys_base, dyn_ctx
+                    sys_base, dyn_ctx, active_mem_block
                 );
                 let mut schemas = tools::tool_schemas();
                 schemas.extend(state.mcp.tool_schemas().await);
@@ -2925,6 +2995,7 @@ fn start_conv_task(app: AppHandle, state: Arc<AppState>, initial_remainder: Stri
                     model: cfg_voice_init.gemini_live_model.clone(),
                     voice_name: cfg_voice_init.gemini_live_voice.clone(),
                     echo_guard: cfg_voice_init.gemini_live_echo_guard,
+                    voice_barge_in: cfg_voice_init.voice_barge_in,
                     local_vad_enabled: cfg_voice_init.local_vad_enabled,
                     live_vision_enabled: cfg_voice_init.live_vision_enabled,
                     mic_threshold: cfg_voice_init.mic_energy_threshold,
@@ -7481,5 +7552,113 @@ mod tests {
             hands::resolve_window_relative_point(win, None, None, Some(5000), Some(-5000)).unwrap(),
             (1098, 52)
         );
+    }
+
+    #[test]
+    fn test_live_barge_in_rejects_speaker_echo_and_triggers_on_human_voice() {
+        let mut det = gemini_live::LiveBargeInDetector::new();
+        let t0 = std::time::Instant::now();
+        // Even with loud digital WASAPI loopback (speaker_rms = 4500), steady mic-side echo bleed (300)
+        // calibrates the acoustic echo floor (~300) and NEVER falsely interrupts
+        let echo_frame = vec![300i16; 512];
+        for i in 0..14 {
+            let t = t0 + std::time::Duration::from_millis(i * 35);
+            assert!(det.process_frame(&echo_frame, Some(0.80), 4500.0, t).is_none());
+        }
+        // Normal-volume human voice (mic RMS 900) clearly exceeds the ~300 acoustic echo floor
+        // even while digital speaker_rms is still 4500, triggering in 4 frames (~128ms)
+        let voice_frame = vec![900i16; 512];
+        let mut triggered = None;
+        for i in 14..22 {
+            let t = t0 + std::time::Duration::from_millis(i * 35);
+            if let Some(pcm) = det.process_frame(&voice_frame, Some(0.75), 4500.0, t) {
+                triggered = Some(pcm);
+                break;
+            }
+        }
+        let pcm = triggered.expect("expected adaptive echo-floor barge-in to trigger on normal human voice");
+        assert!(pcm.len() >= 512 * 4);
+
+        // EchoGate::on_barge_in immediately opens the mic gate AND suppresses stale in-flight old-turn audio
+        // until server ack / input_transcript / turn_complete clears suppression
+        let mut gate = gemini_live::EchoGate::new(true);
+        gate.on_model_output(t0);
+        assert_eq!(gate.poll_mic_gate(true, t0).0, true);
+        gate.on_barge_in(t0);
+        assert_eq!(gate.poll_mic_gate(false, t0), (false, false));
+        assert!(gate.is_suppressing_old_turn(t0 + std::time::Duration::from_millis(100)));
+        gate.clear_old_turn_suppression();
+        assert!(!gate.is_suppressing_old_turn(t0 + std::time::Duration::from_millis(120)));
+    }
+
+    #[test]
+    fn test_immediate_active_memory_seeds_recent_turns_and_actions() {
+        let tmp = std::env::temp_dir().join(format!(
+            "miko_active_mem_test_{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mem = memory::MemoryStore::open(tmp.clone()).unwrap();
+        mem.add_message("user", "Type cute puppies in Search");
+        mem.add_message("assistant", "Typed.");
+        mem.log_audit(
+            "type_into_field",
+            r#"{"field":"Search","text":"cute puppies"}"#,
+            "autonomous",
+            "Verified: Focused [ComboBox] 'Search' and typed 12 characters.",
+        );
+        let sess = tools::AppSessionContext {
+            last_app_title: "Google Chrome".to_string(),
+            ..Default::default()
+        };
+        let block = build_immediate_active_memory(&mem, &sess);
+        assert!(block.contains("Immediate Active Memory"));
+        assert!(block.contains("Type cute puppies in Search"));
+        assert!(block.contains("type_into_field"));
+        assert!(block.contains("Google Chrome"));
+        drop(mem);
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn test_field_aliases_verified_target_cache_and_ocr_prefix_guard() {
+        // Filler-word stripping maps "Search box" / "Google search field" -> "Search"
+        let al = hands::expand_field_aliases("Search box");
+        assert!(al.iter().any(|s| s.eq_ignore_ascii_case("Search")), "got {:?}", al);
+
+        // Per-window verified target cache shares across tab titles of same browser & query variants
+        hands::cache_verified_uia_target("cute puppies - Google Chrome", "Search", "Search");
+        assert_eq!(
+            hands::lookup_verified_uia_target("my god - Google Chrome", "Search box").as_deref(),
+            Some("Search")
+        );
+        hands::evict_verified_uia_target("my god - Google Chrome", "Search box");
+        assert!(hands::lookup_verified_uia_target("my god - Google Chrome", "Search").is_none());
+
+        // Dropped-prefix OCR garbage ("mages") must NOT match "Images" above click threshold
+        assert!(hands::score_ocr_match("mages", "Images") < 75);
+        // Valid same-prefix OCR typos still pass
+        assert!(hands::score_ocr_match("Gmai", "Gmail") >= 75);
+    }
+
+    #[test]
+    fn test_vision_grounding_prefers_gemini_over_openrouter_and_rejects_fullscreen_box() {
+        let or_cfg = config::LLMConfig {
+            provider: "openrouter".to_string(),
+            model: "nvidia/nemotron-3.5-super-vl:free".to_string(),
+            api_key: "sk-or-test".to_string(),
+            base_url: "https://openrouter.ai/api/v1".to_string(),
+            ..Default::default()
+        };
+        let resolved = tools::resolve_vision_grounding_llm(&or_cfg, Some("AIza-live-test-key"));
+        assert_eq!(resolved.provider, "gemini");
+        assert_eq!(resolved.model, "gemini-2.5-flash");
+        assert_eq!(resolved.api_key, "AIza-live-test-key");
+        assert!(resolved.base_url.is_empty());
+
+        // Reject degenerate full-screen bounding box
+        assert!(tools::parse_normalized_grounding(r#"{"found":true,"box_2d":[0,0,1000,1000],"label":"screen"}"#).is_err());
     }
 }

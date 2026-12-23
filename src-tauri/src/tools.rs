@@ -4301,6 +4301,11 @@ pub fn parse_normalized_grounding(raw: &str) -> Result<NormBox, String> {
                 let ymax = vals[0].max(vals[2]);
                 let xmin = vals[1].min(vals[3]);
                 let xmax = vals[1].max(vals[3]);
+                let bw = xmax - xmin;
+                let bh = ymax - ymin;
+                if bw >= 960.0 && bh >= 960.0 {
+                    return Err("Vision grounding returned an unusable full-screen box instead of a specific control.".to_string());
+                }
                 return Ok(NormBox { ymin, xmin, ymax, xmax, label });
             }
         }
@@ -4419,6 +4424,33 @@ fn compute_scoped_crop_rect(
     (x1 as u32, y1 as u32, (x2 - x1).max(1) as u32, (y2 - y1).max(1) as u32)
 }
 
+/// Selects the most reliable vision grounding model for `box_2d` `[ymin, xmin, ymax, xmax]` detection:
+/// prefers Gemini Flash whenever a Gemini or Gemini Live API key is configured, avoiding OpenRouter `:free`
+/// rate limits and transposed `[xmin, ymin, xmax, ymax]` coordinates.
+pub fn resolve_vision_grounding_llm(llm_cfg: &LLMConfig, live_gemini_key: Option<&str>) -> LLMConfig {
+    if llm_cfg.provider.trim().eq_ignore_ascii_case("gemini")
+        && (!llm_cfg.api_key.trim().is_empty() || !std::env::var("GEMINI_API_KEY").unwrap_or_default().trim().is_empty())
+    {
+        return llm_cfg.clone();
+    }
+    let gem_key = live_gemini_key
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .or_else(|| {
+            let env_k = std::env::var("GEMINI_API_KEY").unwrap_or_default();
+            if env_k.trim().is_empty() { None } else { Some(env_k.trim().to_string()) }
+        });
+    if let Some(api_key) = gem_key {
+        let mut cfg = llm_cfg.clone();
+        cfg.provider = "gemini".to_string();
+        cfg.model = "gemini-2.5-flash".to_string();
+        cfg.api_key = api_key;
+        cfg.base_url.clear();
+        return cfg;
+    }
+    llm_cfg.clone()
+}
+
 async fn locate_on_screen_rect_norm1000(
     llm_cfg: &LLMConfig,
     target: &str,
@@ -4431,6 +4463,13 @@ async fn locate_on_screen_rect_norm1000(
     if t.is_empty() {
         return Err("Provide a non-empty target description to locate.".to_string());
     }
+    let live_gem_key = if llm_cfg.provider.trim().eq_ignore_ascii_case("gemini") {
+        None
+    } else {
+        let k = crate::config::load_config().voice.gemini_live_api_key;
+        if k.trim().is_empty() { None } else { Some(k) }
+    };
+    let vision_llm = resolve_vision_grounding_llm(llm_cfg, live_gem_key.as_deref());
     let priv_c = privacy.clone();
     let wt_owned = window_title.map(|s| s.to_string());
     let (cap, win_rect) = tokio::task::spawn_blocking(move || {
@@ -4471,12 +4510,12 @@ async fn locate_on_screen_rect_norm1000(
         "Locate the UI element (including unlabeled icons, photo thumbnails, circular buttons, or corner controls): \"{}\". Return ONLY valid JSON using 0-1000 normalized coordinates of THIS image (0=top/left, 1000=bottom/right): {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax], \"label\": \"<short label>\"}} or {{\"found\": false, \"reason\": \"<why>\"}}. Do NOT return pixel coordinates.",
         t
     );
-    let (raw1, u1) = analyze_image_with_usage(llm_cfg, &prompt1, &stage1_b64)
+    let (raw1, u1) = analyze_image_with_usage(&vision_llm, &prompt1, &stage1_b64)
         .await
         .map_err(|e| format!("Vision grounding error: {}", e))?;
     memory.log_token_usage(
-        &llm_cfg.provider,
-        &llm_cfg.model,
+        &vision_llm.provider,
+        &vision_llm.model,
         "vision",
         u1.prompt_tokens,
         u1.output_tokens,
@@ -4519,10 +4558,10 @@ async fn locate_on_screen_rect_norm1000(
                 "This is a 1:1 zoomed region around your previous match. Precisely locate the exact clickable element: \"{}\". Return ONLY valid JSON in 0-1000 normalized coordinates of THIS cropped image: {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax], \"label\": \"<short label>\"}} or {{\"found\": false, \"reason\": \"<why>\"}}.",
                 t
             );
-            if let Ok((raw2, u2)) = analyze_image_with_usage(llm_cfg, &prompt2, &stage2_b64).await {
+            if let Ok((raw2, u2)) = analyze_image_with_usage(&vision_llm, &prompt2, &stage2_b64).await {
                 memory.log_token_usage(
-                    &llm_cfg.provider,
-                    &llm_cfg.model,
+                    &vision_llm.provider,
+                    &vision_llm.model,
                     "vision",
                     u2.prompt_tokens,
                     u2.output_tokens,

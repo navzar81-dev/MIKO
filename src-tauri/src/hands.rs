@@ -91,14 +91,45 @@ pub fn foreground_pid_and_title() -> (u32, String) {
 }
 
 /// Finds the first visible window whose title contains `title_contains` (case-insensitive).
+fn normalize_title_tokens(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn find_window_by_title(title_contains: &str) -> Option<WindowInfo> {
     let needle = title_contains.trim().to_ascii_lowercase();
     if needle.is_empty() {
         return None;
     }
-    list_windows()
-        .into_iter()
-        .find(|w| w.title.to_ascii_lowercase().contains(&needle))
+    let wins = list_windows();
+    if let Some(exact) = wins.iter().find(|w| w.title.to_ascii_lowercase().contains(&needle)) {
+        return Some(exact.clone());
+    }
+    let norm_needle = normalize_title_tokens(&needle);
+    if norm_needle.is_empty() {
+        return None;
+    }
+    if let Some(norm_hit) = wins
+        .iter()
+        .find(|w| normalize_title_tokens(&w.title).contains(&norm_needle))
+    {
+        return Some(norm_hit.clone());
+    }
+    let q_toks: Vec<&str> = norm_needle.split_whitespace().collect();
+    if q_toks.len() >= 2 {
+        if let Some(tok_hit) = wins.iter().find(|w| {
+            let wt = normalize_title_tokens(&w.title);
+            let wt_toks: Vec<&str> = wt.split_whitespace().collect();
+            q_toks.iter().all(|qt| wt_toks.iter().any(|t| t == qt || (qt.len() >= 4 && t.starts_with(qt))))
+        }) {
+            return Some(tok_hit.clone());
+        }
+    }
+    None
 }
 
 fn bring_hwnd_to_foreground(hwnd: HWND) -> bool {
@@ -355,8 +386,18 @@ pub fn manage_window(
     monitor_idx: Option<usize>,
 ) -> Result<String, String> {
     let (hwnd, title) = if let Some(tc) = title_contains.filter(|s| !s.trim().is_empty()) {
-        let win = find_window_by_title(tc)
-            .ok_or_else(|| format!("No visible window matching '{}' was found.", tc))?;
+        let win = find_window_by_title(tc).ok_or_else(|| {
+            let open: Vec<String> = list_windows()
+                .into_iter()
+                .take(8)
+                .map(|w| format!("\"{}\"", w.title))
+                .collect();
+            format!(
+                "No visible window matching '{}' was found. Open windows: [{}]",
+                tc,
+                open.join(", ")
+            )
+        })?;
         (win.hwnd as HWND, win.title)
     } else {
         let h = non_miko_foreground_hwnd();
@@ -369,6 +410,11 @@ pub fn manage_window(
     let act = action.trim().to_ascii_lowercase();
     match act.as_str() {
         "maximize" | "max" => {
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+            }
             let _ = bring_hwnd_to_foreground(hwnd);
             unsafe {
                 ShowWindow(hwnd, SW_MAXIMIZE);
@@ -635,9 +681,13 @@ pub fn score_ocr_match(line_text: &str, query: &str) -> u32 {
     }
 
     // 5. Single-word OCR typo tolerance (e.g. "Gmai" <-> "Gmail", "Compos" <-> "Compose")
+    // Require matching initial character (or >=7-char words) so dropped-prefix fragments like "mages" never match "Images"
     if all_query_tokens.len() == 1 && norm_query.len() >= 4 {
+        let q_first = norm_query.as_bytes().first().copied();
         let typo_hit = line_tokens.iter().any(|&lt| {
-            lt.len() >= 4 && crate::voice::levenshtein_distance(lt, &norm_query) <= 1
+            lt.len() >= 4
+                && (lt.as_bytes().first().copied() == q_first || (norm_query.len() >= 7 && lt.len() >= 7))
+                && crate::voice::levenshtein_distance(lt, &norm_query) <= 1
         });
         if typo_hit {
             return if norm_line.len() <= norm_query.len() + 14 {
@@ -759,12 +809,33 @@ pub fn score_uia_control_match(control_name: &str, query: &str) -> u32 {
 }
 
 /// Expands common email/form field names into ordered candidate UIA/OCR labels (exact query first).
+/// Strips generic UI filler words (`box`, `field`, `bar`, `input`, etc.) so queries like
+/// `"Search box"` or `"Google search field"` normalize cleanly to `"Search"`.
+fn strip_field_filler_words(s: &str) -> String {
+    const FILLERS: &[&str] = &[
+        "box", "field", "bar", "input", "textbox", "area", "entry", "control", "text",
+    ];
+    let kept: Vec<&str> = s
+        .split_whitespace()
+        .filter(|w| {
+            let lw = w.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
+            !lw.is_empty() && !FILLERS.contains(&lw.as_str())
+        })
+        .collect();
+    kept.join(" ")
+}
+
+/// Expands common input-field aliases (e.g. `"To"` -> `["To", "To recipients", "Recipients"]`,
+/// `"Search box"` -> `["Search box", "Search", "Search Google", "Query", "Find"]`).
 pub fn expand_field_aliases(field: &str) -> Vec<String> {
     let trimmed = field.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
     let low = trimmed.to_ascii_lowercase();
+    let stripped = strip_field_filler_words(trimmed);
+    let stripped_low = stripped.to_ascii_lowercase();
+
     let extras: &[&str] = match low.as_str() {
         "to" | "to field" | "to recipients" | "recipient" | "recipients" => {
             &["To recipients", "To", "Recipients", "Recipient"]
@@ -773,15 +844,110 @@ pub fn expand_field_aliases(field: &str) -> Vec<String> {
         "bcc" | "bcc field" | "bcc recipients" => &["Bcc recipients", "Bcc"],
         "subject" | "subject line" | "subject field" => &["Subject", "Subject box"],
         "message body" | "body" | "email body" | "message" => &["Message Body", "Body", "Compose"],
-        _ => &[],
+        "search" | "search box" | "search field" | "search bar" | "search input"
+        | "google search" | "google search box" | "google search bar" | "query" => {
+            &["Search", "Search Google", "Query", "Find", "Search box"]
+        }
+        "filter" | "filter box" | "filter field" => &["Filter", "Search"],
+        "find" | "find box" | "find field" => &["Find", "Search"],
+        "comment" | "comment box" | "reply" | "reply box" => &["Comment", "Reply", "Message"],
+        "prompt" | "chat" | "chat box" | "chat input" => &["Prompt", "Ask", "Message", "Chat"],
+        _ => {
+            if stripped_low == "search" || stripped_low.ends_with(" search") {
+                &["Search", "Search Google", "Query", "Find"]
+            } else {
+                &[]
+            }
+        }
     };
     let mut out = vec![trimmed.to_string()];
+    if !stripped.is_empty() && !out.iter().any(|e| e.eq_ignore_ascii_case(&stripped)) {
+        out.push(stripped);
+    }
     for &ex in extras {
         if !out.iter().any(|existing| existing.eq_ignore_ascii_case(ex)) {
             out.push(ex.to_string());
         }
     }
     out
+}
+
+const VERIFIED_TARGET_TTL_SECS: u64 = 300;
+static VERIFIED_TARGET_CACHE: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<(String, String), (String, std::time::Instant)>>,
+> = std::sync::OnceLock::new();
+
+fn verified_target_cache(
+) -> &'static Mutex<std::collections::HashMap<(String, String), (String, std::time::Instant)>> {
+    VERIFIED_TARGET_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cache_window_key(window_title: &str) -> String {
+    let norm = normalize_title_tokens(window_title);
+    if let Some((_, app_tail)) = window_title.rsplit_once(" - ") {
+        let tail_norm = normalize_title_tokens(app_tail);
+        if !tail_norm.is_empty() {
+            return tail_norm;
+        }
+    }
+    if norm.is_empty() {
+        "foreground".to_string()
+    } else {
+        norm
+    }
+}
+
+fn cache_query_key(query: &str) -> String {
+    let stripped = strip_field_filler_words(query);
+    let base = if stripped.is_empty() { query } else { &stripped };
+    normalize_title_tokens(base)
+}
+
+pub fn cache_verified_uia_target(window_title: &str, query: &str, verified_control: &str) {
+    let vc = verified_control.trim();
+    if vc.is_empty() || vc.eq_ignore_ascii_case("(unlabeled)") {
+        return;
+    }
+    let wkey = cache_window_key(window_title);
+    let qkey = cache_query_key(query);
+    if qkey.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = verified_target_cache().lock() {
+        let now = std::time::Instant::now();
+        map.retain(|_, (_, ts)| now.saturating_duration_since(*ts).as_secs() <= VERIFIED_TARGET_TTL_SECS);
+        if map.len() >= 64 {
+            if let Some(oldest_k) = map.iter().min_by_key(|(_, (_, ts))| *ts).map(|(k, _)| k.clone()) {
+                map.remove(&oldest_k);
+            }
+        }
+        map.insert((wkey, qkey), (vc.to_string(), now));
+    }
+}
+
+pub fn lookup_verified_uia_target(window_title: &str, query: &str) -> Option<String> {
+    let wkey = cache_window_key(window_title);
+    let qkey = cache_query_key(query);
+    if qkey.is_empty() {
+        return None;
+    }
+    let mut map = verified_target_cache().lock().ok()?;
+    let now = std::time::Instant::now();
+    if let Some((ctrl, ts)) = map.get(&(wkey.clone(), qkey.clone())) {
+        if now.saturating_duration_since(*ts).as_secs() <= VERIFIED_TARGET_TTL_SECS {
+            return Some(ctrl.clone());
+        }
+        map.remove(&(wkey, qkey));
+    }
+    None
+}
+
+pub fn evict_verified_uia_target(window_title: &str, query: &str) {
+    let wkey = cache_window_key(window_title);
+    let qkey = cache_query_key(query);
+    if let Ok(mut map) = verified_target_cache().lock() {
+        map.remove(&(wkey, qkey));
+    }
 }
 
 /// Returns true if the query explicitly targets browser chrome / window frame UI rather than webpage content.
@@ -1148,7 +1314,7 @@ fn mouse_click_with_context(
     }
     if let Some(pct) = diff_pct {
         parts.push(format!("Screen changed: {:.1}%", pct));
-        if pct < 0.3 {
+        if pct < 0.5 {
             parts.push(format!(
                 "WARNING: Screen barely changed ({:.1}%) — click may not have activated the target; verify before claiming success",
                 pct
@@ -3312,6 +3478,39 @@ if ($null -ne $best) {
 Write-Output 'NOT_FOUND'
 "#;
     let allow_chrome = is_browser_chrome_query(ctrl);
+    let (_, fg_title_now) = foreground_pid_and_title();
+    let eff_win_key = if target.is_empty() { fg_title_now.as_str() } else { target };
+    let cached_ctrl = lookup_verified_uia_target(eff_win_key, ctrl);
+    if let Some(ref cached) = cached_ctrl {
+        if !cached.eq_ignore_ascii_case(ctrl) {
+            if let Ok(cached_res) = run_warm_uia(json!({
+                "op": "ui_click",
+                "target": target,
+                "ctrl": cached,
+                "allow_chrome": allow_chrome,
+                "fg_hwnd": fg_hwnd,
+                "skip_pid": skip_pid
+            })) {
+                if let Some(rest) = cached_res.strip_prefix("INVOKED|") {
+                    let parts: Vec<&str> = rest.splitn(2, '|').collect();
+                    if parts.len() == 2 && matches!(parts[0], "Invoke" | "Select" | "Toggle" | "ExpandCollapse") {
+                        return Ok(format!("Invoked verified UI control '{}' via UIA {} pattern.", parts[1], parts[0]));
+                    }
+                    return Ok(format!("Invoked verified UI control '{}'.", rest));
+                }
+                if let Some(rest) = cached_res.strip_prefix("CLICK|") {
+                    let parts: Vec<&str> = rest.splitn(3, '|').collect();
+                    if parts.len() == 3 {
+                        let cx = parts[0].parse::<i32>().unwrap_or(0);
+                        let cy = parts[1].parse::<i32>().unwrap_or(0);
+                        let click_msg = mouse_click_with_context(cx, cy, "left", 0, 0, None, Some(parts[2]))?;
+                        return Ok(format!("Clicked verified UI control '{}' -> {}", parts[2], click_msg));
+                    }
+                }
+                evict_verified_uia_target(eff_win_key, ctrl);
+            }
+        }
+    }
     let res = match run_warm_uia(json!({
         "op": "ui_click",
         "target": target,
@@ -3334,8 +3533,10 @@ Write-Output 'NOT_FOUND'
     if let Some(rest) = res.strip_prefix("INVOKED|") {
         let parts: Vec<&str> = rest.splitn(2, '|').collect();
         if parts.len() == 2 && matches!(parts[0], "Invoke" | "Select" | "Toggle" | "ExpandCollapse") {
+            cache_verified_uia_target(eff_win_key, ctrl, parts[1]);
             return Ok(format!("Invoked UI control '{}' via UIA {} pattern.", parts[1], parts[0]));
         }
+        cache_verified_uia_target(eff_win_key, ctrl, rest);
         return Ok(format!("Invoked UI control '{}'.", rest));
     }
     if let Some(rest) = res.strip_prefix("CLICK|") {
@@ -3344,6 +3545,7 @@ Write-Output 'NOT_FOUND'
             let cx = parts[0].parse::<i32>().unwrap_or(0);
             let cy = parts[1].parse::<i32>().unwrap_or(0);
             let click_msg = mouse_click_with_context(cx, cy, "left", 0, 0, None, Some(parts[2]))?;
+            cache_verified_uia_target(eff_win_key, ctrl, parts[2]);
             return Ok(format!("Clicked UI control '{}' -> {}", parts[2], click_msg));
         }
     }
@@ -3395,7 +3597,17 @@ pub fn focus_input_field(
         wait_ms(120);
     }
     let allow_addr = is_address_bar_query(f);
-    let aliases = expand_field_aliases(f);
+    let mut aliases = expand_field_aliases(f);
+    let (_, fg_title_now) = foreground_pid_and_title();
+    let eff_win_key = window_title
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fg_title_now.as_str());
+    if let Some(cached) = lookup_verified_uia_target(eff_win_key, f) {
+        if !aliases.iter().any(|a| a.eq_ignore_ascii_case(&cached)) {
+            aliases.insert(0, cached);
+        }
+    }
     let fg_hwnd = non_miko_foreground_hwnd().to_string();
     let skip_pid = std::process::id().to_string();
     let res = run_warm_uia(json!({
@@ -3410,6 +3622,7 @@ pub fn focus_input_field(
         return Err("Target window was not found.".to_string());
     }
     let Some(rest) = res.strip_prefix("CLICK|") else {
+        evict_verified_uia_target(eff_win_key, f);
         return Err(format!("No editable UIA field matching '{}' was found.", f));
     };
     let parts: Vec<&str> = rest.splitn(4, '|').collect();
@@ -3428,11 +3641,18 @@ pub fn focus_input_field(
     let accidental_addr = !allow_addr
         && (name_low.contains("address and search bar") || name_low.contains("omnibox"));
     if !focused.is_editable || accidental_addr {
+        evict_verified_uia_target(eff_win_key, f);
         return Err(format!(
             "Clicked [{}] '{}' but focus landed on non-editable [{}] '{}'.",
             btp, name, focused.control_type, focused.name
         ));
     }
+    let verified_label = if !focused.name.trim().is_empty() {
+        focused.name.trim()
+    } else {
+        name.trim()
+    };
+    cache_verified_uia_target(eff_win_key, f, verified_label);
     Ok((
         format!(
             "UIA: clicked [{}] '{}' -> focused [{}] '{}'",

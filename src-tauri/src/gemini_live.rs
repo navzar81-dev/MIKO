@@ -660,6 +660,7 @@ pub async fn test_live_connection(
 
 pub const ECHO_TAIL_HOLD_MS: u64 = 750;
 pub const MODEL_TURN_STALE_MS: u64 = 4000;
+pub const BARGE_IN_SUPPRESS_OLD_TURN_MS: u64 = 2200;
 pub const AUDIO_PREBUFFER_SAMPLES: usize = 2880; // ~120ms @ 24kHz
 pub const AUDIO_PREBUFFER_MAX_WAIT_MS: u64 = 140;
 
@@ -667,6 +668,8 @@ pub const AUDIO_PREBUFFER_MAX_WAIT_MS: u64 = 140;
 /// Blocks mic PCM forwarding while Gemini is mid-turn (even across transient network jitter),
 /// while `rodio::Sink` is playing, and for a 750ms acoustic echo-tail hold afterward,
 /// then signals a one-shot mic ring flush before reopening the mic.
+/// When voice barge-in triggers, `suppress_old_turn_until` drops stale in-flight audio packets
+/// from the interrupted turn so MIKO stays silent and never re-locks the mic over the user.
 #[derive(Debug, Clone)]
 pub struct EchoGate {
     echo_guard: bool,
@@ -674,6 +677,7 @@ pub struct EchoGate {
     last_model_activity: Option<Instant>,
     hold_until: Option<Instant>,
     needs_mic_flush: bool,
+    suppress_old_turn_until: Option<Instant>,
 }
 
 impl EchoGate {
@@ -684,6 +688,7 @@ impl EchoGate {
             last_model_activity: None,
             hold_until: None,
             needs_mic_flush: false,
+            suppress_old_turn_until: None,
         }
     }
 
@@ -702,6 +707,7 @@ impl EchoGate {
 
     pub fn on_model_turn_end(&mut self, now: Instant) {
         self.model_turn_active = false;
+        self.suppress_old_turn_until = None;
         if self.echo_guard {
             self.hold_until = Some(now + Duration::from_millis(ECHO_TAIL_HOLD_MS));
             self.needs_mic_flush = true;
@@ -710,10 +716,37 @@ impl EchoGate {
 
     pub fn on_user_abort(&mut self, now: Instant) {
         self.model_turn_active = false;
+        self.suppress_old_turn_until = Some(now + Duration::from_millis(BARGE_IN_SUPPRESS_OLD_TURN_MS));
         if self.echo_guard {
             self.hold_until = Some(now + Duration::from_millis(350));
             self.needs_mic_flush = true;
         }
+    }
+
+    /// Immediately opens the mic gate when echo-aware voice barge-in detects the user speaking over MIKO,
+    /// and suppresses stale in-flight audio chunks from the old server turn until server ack / new turn.
+    pub fn on_barge_in(&mut self, now: Instant) {
+        self.model_turn_active = false;
+        self.hold_until = None;
+        self.needs_mic_flush = false;
+        self.suppress_old_turn_until = Some(now + Duration::from_millis(BARGE_IN_SUPPRESS_OLD_TURN_MS));
+    }
+
+    /// Clears old-turn audio suppression once the server confirms `interrupted`, `turn_complete`,
+    /// `input_transcript`, or a new `tool_call`.
+    pub fn clear_old_turn_suppression(&mut self) {
+        self.suppress_old_turn_until = None;
+    }
+
+    /// Returns true while stale in-flight audio chunks from the interrupted old turn must be discarded.
+    pub fn is_suppressing_old_turn(&mut self, now: Instant) -> bool {
+        if let Some(until) = self.suppress_old_turn_until {
+            if now < until {
+                return true;
+            }
+            self.suppress_old_turn_until = None;
+        }
+        false
     }
 
     /// Returns `(mic_blocked, should_flush_mic)`.
@@ -919,6 +952,119 @@ impl LiveSpeechGate {
     }
 }
 
+pub const LIVE_BARGE_IN_FRAMES: usize = 4; // ~128ms sustained human voice above acoustic echo floor
+pub const LIVE_BARGE_IN_PREROLL_FRAMES: usize = 8; // ~256ms pre-roll preserved when interrupting
+pub const LIVE_BARGE_IN_GRACE_MS: u64 = 260; // calibrate real mic-side acoustic echo floor during first 260ms
+
+/// Self-calibrating echo-aware voice barge-in detector for Gemini Live on laptop speakers.
+/// Learns the actual mic-side acoustic echo floor during MIKO's playback (immune to raw digital WASAPI
+/// loopback scaling differences and Windows hardware AEC), rejecting speaker bleed while triggering
+/// immediate interruption when the user speaks at normal volume over MIKO.
+#[derive(Debug, Clone)]
+pub struct LiveBargeInDetector {
+    consecutive_hits: usize,
+    preroll: std::collections::VecDeque<Vec<i16>>,
+    speaking_since: Option<Instant>,
+    echo_mic_floor: f32,
+    echo_samples: usize,
+}
+
+impl LiveBargeInDetector {
+    pub fn new() -> Self {
+        Self {
+            consecutive_hits: 0,
+            preroll: std::collections::VecDeque::with_capacity(LIVE_BARGE_IN_PREROLL_FRAMES + 1),
+            speaking_since: None,
+            echo_mic_floor: 220.0,
+            echo_samples: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.consecutive_hits = 0;
+        self.preroll.clear();
+        self.speaking_since = None;
+        self.echo_mic_floor = 220.0;
+        self.echo_samples = 0;
+    }
+
+    pub fn echo_floor(&self) -> f32 {
+        self.echo_mic_floor
+    }
+
+    /// Evaluates one 512-sample (32ms @ 16kHz) mic frame while MIKO is speaking.
+    /// Returns `Some(preroll_and_current_pcm)` when real user barge-in is confirmed.
+    pub fn process_frame(
+        &mut self,
+        frame_512: &[i16],
+        vad_prob: Option<f32>,
+        speaker_rms: f32,
+        now: Instant,
+    ) -> Option<Vec<i16>> {
+        let started = *self.speaking_since.get_or_insert(now);
+        if self.preroll.len() >= LIVE_BARGE_IN_PREROLL_FRAMES {
+            self.preroll.pop_front();
+        }
+        self.preroll.push_back(frame_512.to_vec());
+
+        let mic_rms = pcm_rms(frame_512);
+        let in_grace = now.saturating_duration_since(started) < Duration::from_millis(LIVE_BARGE_IN_GRACE_MS);
+        if in_grace {
+            // Calibrate real mic-side speaker bleed during initial playback grace window
+            if self.echo_samples == 0 {
+                self.echo_mic_floor = mic_rms.clamp(80.0, 2600.0);
+            } else {
+                self.echo_mic_floor = (self.echo_mic_floor * 0.72 + mic_rms * 0.28).clamp(80.0, 2600.0);
+            }
+            self.echo_samples += 1;
+            self.consecutive_hits = 0;
+            return None;
+        }
+
+        let spk_playing = speaker_rms >= 80.0;
+        let floor = self.echo_mic_floor.max(120.0);
+        let is_user_voice = match vad_prob {
+            Some(prob) => {
+                if spk_playing {
+                    // Compare against the calibrated mic-side acoustic echo floor (NOT raw digital loopback RMS!)
+                    (prob >= 0.62 && mic_rms >= (floor * 1.65).max(380.0))
+                        || (prob >= 0.48 && mic_rms >= (floor * 2.25).max(650.0))
+                } else {
+                    // Echo tail / quiet pause between words
+                    prob >= 0.55 && mic_rms >= 260.0
+                }
+            }
+            None => {
+                if spk_playing {
+                    mic_rms >= (floor * 2.10).max(560.0)
+                } else {
+                    mic_rms >= 420.0
+                }
+            }
+        };
+
+        if is_user_voice {
+            self.consecutive_hits += 1;
+            if self.consecutive_hits >= LIVE_BARGE_IN_FRAMES {
+                let mut out = Vec::with_capacity(self.preroll.len() * frame_512.len());
+                while let Some(f) = self.preroll.pop_front() {
+                    out.extend_from_slice(&f);
+                }
+                self.consecutive_hits = 0;
+                self.speaking_since = None;
+                return Some(out);
+            }
+        } else {
+            self.consecutive_hits = 0;
+            // Slowly adapt echo floor downward/upward during steady non-interrupted speaker playback
+            if spk_playing && mic_rms <= floor * 1.55 {
+                self.echo_mic_floor = (self.echo_mic_floor * 0.90 + mic_rms * 0.10).clamp(80.0, 2600.0);
+            }
+        }
+        None
+    }
+}
+
 fn pcm_rms(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.0;
@@ -941,6 +1087,7 @@ pub struct LiveSessionParams {
     pub model: String,
     pub voice_name: String,
     pub echo_guard: bool,
+    pub voice_barge_in: bool,
     pub local_vad_enabled: bool,
     pub live_vision_enabled: bool,
     pub mic_threshold: i32,
@@ -1090,6 +1237,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
         None
     };
     let mut speech_gate = LiveSpeechGate::new();
+    let mut barge_in = LiveBargeInDetector::new();
     let mut raw_vad_buf: Vec<i16> = Vec::with_capacity(2048);
     let loop_guard = Arc::new(Mutex::new(LiveLoopGuard::new()));
 
@@ -1104,6 +1252,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
             sink.play();
             jitter_buf.clear();
             echo_gate.on_user_abort(now);
+            barge_in.reset();
             params.voice.is_speaking.store(false, Ordering::SeqCst);
             was_speaking = false;
             (params.on_ui_event)(LiveUiEvent::State("listening".to_string()));
@@ -1134,12 +1283,13 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
             last_activity_ms.store(session_start.elapsed().as_millis() as u64, Ordering::Relaxed);
         }
 
-        let (mic_blocked, should_flush_mic) = echo_gate.poll_mic_gate(sink_playing, now);
+        let (mut mic_blocked, should_flush_mic) = echo_gate.poll_mic_gate(sink_playing, now);
         if should_flush_mic {
             params.voice.clear_mic_pcm();
             pending_mic.clear();
             raw_vad_buf.clear();
             speech_gate.reset();
+            barge_in.reset();
             if let Some(ref mut v) = silero_vad {
                 v.reset();
             }
@@ -1171,15 +1321,69 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
 
         // 3. Stream 16kHz mic PCM chunks (80ms = 1280 samples per frame)
         let freshly_drained = params.voice.drain_mic_pcm(3200);
-        if mic_blocked {
-            // Hard-mute mic forwarding while MIKO is speaking / in 750ms acoustic echo tail
-            // so Surface speakers can never leak back and self-interrupt Gemini Live.
+        let mut drained_consumed = false;
+        if mic_blocked && params.voice_barge_in {
+            // Echo-aware voice barge-in: block speaker echo while still detecting loud, sustained human speech
+            // so the user can interrupt MIKO mid-sentence and re-task immediately.
+            if !freshly_drained.is_empty() {
+                raw_vad_buf.extend_from_slice(&freshly_drained);
+                drained_consumed = true;
+            }
+            let spk_rms = params.voice.speaker_rms();
+            while raw_vad_buf.len() >= LIVE_VAD_FRAME_SAMPLES {
+                let frame: Vec<i16> = raw_vad_buf.drain(0..LIVE_VAD_FRAME_SAMPLES).collect();
+                let frame_rms = pcm_rms(&frame);
+                let prob = silero_vad.as_mut().map(|v| v.speech_prob(&frame));
+                if let Some(interrupt_pcm) = barge_in.process_frame(&frame, prob, spk_rms, now) {
+                    params.voice.log_diag(&format!(
+                        "Gemini Live echo-aware voice barge-in triggered (mic_rms={:.0}, echo_floor={:.0}, spk_rms={:.0}, vad={:.2}) — interrupting playback.",
+                        frame_rms,
+                        barge_in.echo_floor(),
+                        spk_rms,
+                        prob.unwrap_or(-1.0)
+                    ));
+                    sink.clear();
+                    sink.play();
+                    jitter_buf.clear();
+                    echo_gate.on_barge_in(now);
+                    mic_blocked = false;
+                    params.voice.is_speaking.store(false, Ordering::SeqCst);
+                    was_speaking = false;
+                    // Flush any partial AI transcript before switching turns so active memory stays intact
+                    let partial_ai = cur_ai_transcript.trim().to_string();
+                    cur_ai_transcript.clear();
+                    if !partial_ai.is_empty() {
+                        (params.on_ui_event)(LiveUiEvent::ReplyFinal {
+                            user_prompt: last_user_prompt.clone(),
+                            reply: partial_ai,
+                        });
+                    }
+                    (params.on_ui_event)(LiveUiEvent::State("listening".to_string()));
+                    last_activity = now;
+                    last_activity_ms
+                        .store(session_start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    hands::reset_ai_control_session();
+                    pending_mic.clear();
+                    pending_mic.extend_from_slice(&interrupt_pcm);
+                    speech_gate.reset();
+                    break;
+                }
+            }
+            if mic_blocked {
+                pending_mic.clear();
+                speech_gate.reset();
+            }
+        } else if mic_blocked {
+            // Barge-in explicitly disabled: hard-mute mic forwarding during speech & 750ms echo tail
             pending_mic.clear();
             raw_vad_buf.clear();
             speech_gate.reset();
-        } else {
+            barge_in.reset();
+        }
+        if !mic_blocked {
+            barge_in.reset();
             if let Some(ref mut vad) = silero_vad {
-                if !freshly_drained.is_empty() {
+                if !drained_consumed && !freshly_drained.is_empty() {
                     raw_vad_buf.extend_from_slice(&freshly_drained);
                 }
                 let spk_rms = params.voice.speaker_rms();
@@ -1194,7 +1398,7 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
                     }
                     pending_mic.extend_from_slice(&gated);
                 }
-            } else if !freshly_drained.is_empty() {
+            } else if !drained_consumed && !freshly_drained.is_empty() {
                 pending_mic.extend_from_slice(&freshly_drained);
             }
             while pending_mic.len() >= 1280 {
@@ -1336,7 +1540,12 @@ pub fn run_live_session_blocking(params: LiveSessionParams) -> Result<LiveExitRe
             .update_hud(&ov.app, None, None, None, Some(false), None, None);
     }
 
-    // Flush any remaining AI transcript cleanly on exit
+    // Flush any remaining user or AI transcript cleanly on exit so reconnects never lose active memory
+    let final_u = cur_user_transcript.trim().to_string();
+    if !final_u.is_empty() {
+        last_user_prompt = final_u.clone();
+        (params.on_ui_event)(LiveUiEvent::UserTranscript(final_u));
+    }
     let final_ai = cur_ai_transcript.trim().to_string();
     if !final_ai.is_empty() {
         (params.on_ui_event)(LiveUiEvent::ReplyFinal {
@@ -1383,14 +1592,23 @@ fn handle_server_event(
         sink.clear();
         sink.play();
         jitter_buf.clear();
-        echo_gate.on_model_turn_end(now);
+        echo_gate.on_barge_in(now);
+        echo_gate.clear_old_turn_suppression();
+        let partial_ai = cur_ai_transcript.trim().to_string();
         cur_ai_transcript.clear();
+        if !partial_ai.is_empty() {
+            (params.on_ui_event)(LiveUiEvent::ReplyFinal {
+                user_prompt: last_user_prompt.clone(),
+                reply: partial_ai,
+            });
+        }
         params.voice.is_speaking.store(false, Ordering::SeqCst);
         (params.on_ui_event)(LiveUiEvent::State("listening".to_string()));
         *last_activity = now;
     }
 
     if let Some(in_txt) = ev.input_transcript {
+        echo_gate.clear_old_turn_suppression();
         hands::reset_ai_control_session();
         cur_user_transcript.push_str(&in_txt);
         *last_activity = now;
@@ -1407,6 +1625,11 @@ fn handle_server_event(
     }
 
     if !ev.audio_chunks_24k.is_empty() {
+        // Drop stale in-flight audio chunks from the interrupted old turn so MIKO stays silent
+        // and never re-locks EchoGate over the user's interrupting speech!
+        if echo_gate.is_suppressing_old_turn(now) {
+            return;
+        }
         echo_gate.on_model_output(now);
         // Flush pending user transcript as soon as Gemini begins answering
         let u = cur_user_transcript.trim().to_string();
@@ -1426,6 +1649,9 @@ fn handle_server_event(
     }
 
     if let Some(out_txt) = ev.output_transcript {
+        if echo_gate.is_suppressing_old_turn(now) {
+            return;
+        }
         echo_gate.on_model_output(now);
         let u = cur_user_transcript.trim().to_string();
         if !u.is_empty() {
@@ -1439,6 +1665,7 @@ fn handle_server_event(
     }
 
     if !ev.tool_calls.is_empty() {
+        echo_gate.clear_old_turn_suppression();
         let u = cur_user_transcript.trim().to_string();
         if !u.is_empty() {
             *last_user_prompt = u.clone();
@@ -1484,6 +1711,13 @@ fn handle_server_event(
     }
 
     if ev.turn_complete {
+        if echo_gate.is_suppressing_old_turn(now) {
+            // Old interrupted turn finished draining — clear suppression WITHOUT re-locking the mic
+            echo_gate.clear_old_turn_suppression();
+            cur_ai_transcript.clear();
+            jitter_buf.clear();
+            return;
+        }
         if let Some(remaining) = jitter_buf.flush() {
             sink.append(rodio::buffer::SamplesBuffer::new(1, 24_000, remaining));
         }
