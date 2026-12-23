@@ -118,13 +118,13 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "click_text",
-            "description": "Find visible text on screen using offline Windows OCR and click its exact center with pre/post verification. Best tool for sidebar items, links, menus, Electron apps (Antigravity, VS Code, Slack, Teams), or any labeled UI item.",
-            "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "button": {"type": "string", "description": "left, right, or double"}, "occurrence": {"type": "integer", "description": "1-based match index if multiple lines match (default 1)"}, "region": {"type": "string", "description": "Optional region filter: left, right, top, bottom, center"}, "window_title": {"type": "string", "description": "Optional window title to focus first"}}, "required": ["text"]}
+            "description": "Find and click a UI item using a 3-tier cascade: (1) offline Windows OCR, (2) Windows UI Automation (Name, AutomationId, HelpText, Invoke/Select/Toggle/ExpandCollapse control patterns), and (3) window-scoped 2-stage vision grounding for unlabeled icons/thumbnails. If all tiers miss, returns discovered UIA controls and window bounds for immediate ui_click or window-relative mouse_click.",
+            "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "button": {"type": "string", "description": "left, right, or double"}, "occurrence": {"type": "integer", "description": "1-based match index if multiple lines match (default 1)"}, "region": {"type": "string", "description": "Optional region filter: left, right, top, bottom, center, top-left, top-right, bottom-left, bottom-right"}, "window_title": {"type": "string", "description": "Optional window title to focus and scope to first"}}, "required": ["text"]}
         }),
         json!({
             "name": "locate_on_screen",
-            "description": "Locate a visual icon, unlabeled button, or graphic element on screen using calibrated 2-stage vision grounding and return exact physical (x, y) pixel coordinates ready for mouse_click.",
-            "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": "Clear visual description of the element to locate"}}, "required": ["target"]}
+            "description": "Locate a visual icon, unlabeled button, photo thumbnail, or graphic element using window-scoped calibrated 2-stage vision grounding and return exact physical (x, y) pixel coordinates ready for mouse_click.",
+            "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": "Clear visual description of the element to locate"}, "window_title": {"type": "string", "description": "Optional window title to scope vision crop to"}, "region": {"type": "string", "description": "Optional quadrant/region crop: left, right, top, bottom, center, top-left, top-right, bottom-left, bottom-right"}}, "required": ["target"]}
         }),
         json!({
             "name": "play_music",
@@ -209,18 +209,18 @@ pub fn tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "ui_inspect",
-            "description": "Inspect clickable UI controls and their center coordinates in a window. Pass optional query (e.g. 'Play' or 'Search') to filter large app windows. Set dom_only=true in browsers (Edge/Chrome/Brave/Firefox) to inspect ONLY web page DOM content and scrollable regions, skipping tabs and browser chrome.",
+            "description": "Inspect clickable UI controls (including unlabeled buttons/thumbnails) in a window via Windows UI Automation. Returns window rect=(x, y, w x h), Name, [id=AutomationId], [help=HelpText], [patterns=Invoke/Select/Toggle/Expand], center (cx, cy), and window-relative rel=(rx, ry). Set dom_only=true in browsers to inspect web page DOM only.",
             "parameters": {"type": "object", "properties": {"window_title": {"type": "string"}, "query": {"type": "string"}, "dom_only": {"type": "boolean"}}}
         }),
         json!({
             "name": "ui_click",
-            "description": "Click or invoke a named UI control in window_title via Windows UI Automation.",
+            "description": "Click or invoke a UI control in window_title via Windows UI Automation (Invoke/Select/Toggle/ExpandCollapse control patterns or center click). Matches Name, AutomationId (pass 'id:<AutomationId>' for unlabeled controls), HelpText, or corner hints like 'bottom right thumbnail'.",
             "parameters": {"type": "object", "properties": {"window_title": {"type": "string"}, "control_name": {"type": "string"}}, "required": ["control_name"]}
         }),
         json!({
             "name": "mouse_click",
-            "description": "Move mouse to pixel (x, y) on screen_w x screen_h (0 = auto) and click (left, right, double).",
-            "parameters": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string"}, "screen_w": {"type": "integer"}, "screen_h": {"type": "integer"}}, "required": ["x", "y"]}
+            "description": "Click either at absolute screen pixels (x, y) OR relative to a window using window_title + exact pixel offsets (offset_x, offset_y — negative values count inward from the right/bottom edge, e.g. offset_x=-52, offset_y=-52) or normalized ratios (rel_x, rel_y in 0.0..1.0).",
+            "parameters": {"type": "object", "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string"}, "screen_w": {"type": "integer"}, "screen_h": {"type": "integer"}, "window_title": {"type": "string", "description": "Window to anchor relative clicks against (defaults to active foreground window)"}, "rel_x": {"type": "number", "description": "Window-relative X ratio (0.0=left edge .. 1.0=right edge)"}, "rel_y": {"type": "number", "description": "Window-relative Y ratio (0.0=top edge .. 1.0=bottom edge)"}, "offset_x": {"type": "integer", "description": "Exact pixel X offset from window left (>=0) or inward from right edge (<0)"}, "offset_y": {"type": "integer", "description": "Exact pixel Y offset from window top (>=0) or inward from bottom edge (<0)"}}}
         }),
         json!({
             "name": "mouse_drag",
@@ -646,14 +646,31 @@ pub fn describe_tool_action(name: &str, args: &Value) -> ToolActionPromptInfo {
             }
         }
         "mouse_click" => {
-            let x = args["x"].as_i64().unwrap_or(0);
-            let y = args["y"].as_i64().unwrap_or(0);
             let btn = args["button"].as_str().unwrap_or("left");
+            let has_rel = args.get("rel_x").and_then(|v| v.as_f64()).is_some()
+                || args.get("rel_y").and_then(|v| v.as_f64()).is_some()
+                || args.get("offset_x").and_then(|v| v.as_i64()).is_some()
+                || args.get("offset_y").and_then(|v| v.as_i64()).is_some();
+            let details = if has_rel {
+                let win = args["window_title"].as_str().unwrap_or("active window");
+                let mut parts = vec![format!("Window: {}", if win.is_empty() { "active window" } else { win })];
+                if let (Some(ox), Some(oy)) = (args["offset_x"].as_i64(), args["offset_y"].as_i64()) {
+                    parts.push(format!("Offset: ({}px, {}px)", ox, oy));
+                } else if let (Some(rx), Some(ry)) = (args["rel_x"].as_f64(), args["rel_y"].as_f64()) {
+                    parts.push(format!("Relative: ({:.2}, {:.2})", rx, ry));
+                }
+                parts.push(format!("Button: {}", btn));
+                parts.join(" · ")
+            } else {
+                let x = args["x"].as_i64().unwrap_or(0);
+                let y = args["y"].as_i64().unwrap_or(0);
+                format!("Position: ({}, {}) · Button: {}", x, y, btn)
+            };
             ToolActionPromptInfo {
                 title: "Click on Screen".to_string(),
                 risk: "moderate".to_string(),
                 message: "MIKO wants to move the mouse cursor and click on your screen.".to_string(),
-                details: format!("Position: ({}, {}) · Button: {}", x, y, btn),
+                details,
             }
         }
         "mouse_drag" => {
@@ -1814,13 +1831,23 @@ pub async fn execute_tool(
     if effective_policy == "allow" && matches!(name, "mouse_click" | "click_text" | "ui_click" | "type_text" | "press_hotkey") {
         let (_, fg_title) = hands::foreground_pid_and_title();
         let hit_label = if name == "mouse_click" {
-            let x = args["x"].as_i64().unwrap_or(0) as i32;
-            let y = args["y"].as_i64().unwrap_or(0) as i32;
-            if x > 0 && y > 0 {
-                hands::hit_test_point(x, y).map(|(n, _, _)| n)
+            let resolved_pt = if mouse_click_has_relative_args(&args) {
+                hands::foreground_window_bounds_px().and_then(|wr| {
+                    hands::resolve_window_relative_point(
+                        wr,
+                        args.get("rel_x").and_then(|v| v.as_f64()),
+                        args.get("rel_y").and_then(|v| v.as_f64()),
+                        args.get("offset_x").and_then(|v| v.as_i64()).map(|v| v as i32),
+                        args.get("offset_y").and_then(|v| v.as_i64()).map(|v| v as i32),
+                    )
+                    .ok()
+                })
             } else {
-                None
-            }
+                let x = args["x"].as_i64().unwrap_or(0) as i32;
+                let y = args["y"].as_i64().unwrap_or(0) as i32;
+                if x > 0 && y > 0 { Some((x, y)) } else { None }
+            };
+            resolved_pt.and_then(|(x, y)| hands::hit_test_point(x, y).map(|(n, _, _)| n))
         } else {
             None
         };
@@ -1886,12 +1913,35 @@ pub async fn execute_tool(
     result
 }
 
+fn mouse_click_has_relative_args(args: &Value) -> bool {
+    args.get("rel_x").and_then(|v| v.as_f64()).is_some()
+        || args.get("rel_y").and_then(|v| v.as_f64()).is_some()
+        || args.get("offset_x").and_then(|v| v.as_i64()).is_some()
+        || args.get("offset_y").and_then(|v| v.as_i64()).is_some()
+}
+
 fn resolve_preview_norm_coords(name: &str, args: &Value) -> (f32, f32) {
     let (_, _, mw, mh) = hands::primary_monitor_bounds();
     let mw_f = mw.max(1) as f32;
     let mh_f = mh.max(1) as f32;
     match name {
         "mouse_click" => {
+            if mouse_click_has_relative_args(args) {
+                if let Some(wr) = hands::foreground_window_bounds_px() {
+                    if let Ok((px, py)) = hands::resolve_window_relative_point(
+                        wr,
+                        args.get("rel_x").and_then(|v| v.as_f64()),
+                        args.get("rel_y").and_then(|v| v.as_f64()),
+                        args.get("offset_x").and_then(|v| v.as_i64()).map(|v| v as i32),
+                        args.get("offset_y").and_then(|v| v.as_i64()).map(|v| v as i32),
+                    ) {
+                        return (
+                            (px as f32 * 1000.0 / mw_f).clamp(20.0, 980.0),
+                            (py as f32 * 1000.0 / mh_f).clamp(20.0, 980.0),
+                        );
+                    }
+                }
+            }
             let x = args["x"].as_f64().unwrap_or(mw_f as f64 * 0.5) as f32;
             let y = args["y"].as_f64().unwrap_or(mh_f as f64 * 0.5) as f32;
             ((x * 1000.0 / mw_f).clamp(20.0, 980.0), (y * 1000.0 / mh_f).clamp(20.0, 980.0))
@@ -2167,30 +2217,63 @@ async fn execute_tool_inner(
                             txt.trim()
                         );
                     }
-                    // Tier 3 automatic escalation: Calibrated 2-stage 1:1 zoom vision for unlabeled icons/buttons
+                    // Tier 3 automatic escalation: Window-scoped calibrated 2-stage 1:1 zoom vision for unlabeled icons/thumbnails
+                    let mut vision_err: Option<String> = None;
                     if btn.eq_ignore_ascii_case("left") && occ <= 1 && !txt.trim().is_empty() {
-                        if let Ok((cx, cy, _norm, label, stage_note)) =
-                            locate_on_screen_rect_norm1000(&llm_cfg, &txt, &privacy, &memory).await
+                        match locate_on_screen_rect_norm1000(
+                            &llm_cfg,
+                            &txt,
+                            wt.as_deref(),
+                            reg.as_deref(),
+                            &privacy,
+                            &memory,
+                        )
+                        .await
                         {
-                            if let Ok(Ok(click_res)) = tokio::task::spawn_blocking(move || {
-                                hands::mouse_click(cx, cy, "left", 0, 0)
-                            })
-                            .await
-                            {
-                                return format!(
-                                    "OCR/UIA missed '{}'; located via {} ('{}') -> {}",
-                                    txt, stage_note, label, click_res
-                                );
+                            Ok((cx, cy, _norm, label, stage_note)) => {
+                                if let Ok(Ok(click_res)) = tokio::task::spawn_blocking(move || {
+                                    hands::mouse_click(cx, cy, "left", 0, 0)
+                                })
+                                .await
+                                {
+                                    return format!(
+                                        "OCR/UIA missed '{}'; located via {} ('{}') -> {}",
+                                        txt, stage_note, label, click_res
+                                    );
+                                }
+                            }
+                            Err(ve) => {
+                                vision_err = Some(ve);
                             }
                         }
                     }
-                    format_tool_err(err)
+                    // Tier 4 actionable diagnostic: surface UIA controls (including unlabeled buttons/IDs + window-relative coordinates)
+                    let wt_fb = wt.clone();
+                    let uia_snap = tokio::task::spawn_blocking(move || {
+                        hands::ui_inspect(wt_fb.as_deref(), None, false)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let uia_preview: Vec<&str> = uia_snap.lines().take(16).collect();
+                    let mut out = format_tool_err(err);
+                    if let Some(ve) = vision_err {
+                        out.push_str(&format!("\nVisual grounding fallback also failed: {}", ve));
+                    }
+                    if !uia_preview.is_empty() {
+                        out.push_str(&format!(
+                            "\nActive window UIA controls (use ui_click with 'id:<AutomationId>' or mouse_click with window_title + offset_x/offset_y or rel_x/rel_y):\n{}",
+                            uia_preview.join("\n")
+                        ));
+                    }
+                    out
                 }
             }
         }
         "locate_on_screen" => {
             let target = args["target"].as_str().unwrap_or("").to_string();
-            locate_on_screen_async(&llm_cfg, &target, &privacy, &memory).await
+            let wt = args["window_title"].as_str().map(|s| s.to_string());
+            let reg = args["region"].as_str().map(|s| s.to_string());
+            locate_on_screen_async(&llm_cfg, &target, wt.as_deref(), reg.as_deref(), &privacy, &memory).await
         }
         "play_music" => {
             let query = args["query"].as_str().unwrap_or("").to_string();
@@ -2322,15 +2405,29 @@ async fn execute_tool_inner(
             .unwrap_or_else(format_tool_err)
         }
         "mouse_click" => {
-            let x = args["x"].as_i64().unwrap_or(0) as i32;
-            let y = args["y"].as_i64().unwrap_or(0) as i32;
             let btn = args["button"].as_str().unwrap_or("left").to_string();
-            let sw = args["screen_w"].as_i64().unwrap_or(0) as i32;
-            let sh = args["screen_h"].as_i64().unwrap_or(0) as i32;
-            tokio::task::spawn_blocking(move || hands::mouse_click(x, y, &btn, sw, sh))
+            if mouse_click_has_relative_args(&args) {
+                let wt = args["window_title"].as_str().map(|s| s.to_string());
+                let rx = args.get("rel_x").and_then(|v| v.as_f64());
+                let ry = args.get("rel_y").and_then(|v| v.as_f64());
+                let ox = args.get("offset_x").and_then(|v| v.as_i64()).map(|v| v as i32);
+                let oy = args.get("offset_y").and_then(|v| v.as_i64()).map(|v| v as i32);
+                tokio::task::spawn_blocking(move || {
+                    hands::mouse_click_window_relative(wt.as_deref(), rx, ry, ox, oy, &btn)
+                })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
                 .unwrap_or_else(format_tool_err)
+            } else {
+                let x = args["x"].as_i64().unwrap_or(0) as i32;
+                let y = args["y"].as_i64().unwrap_or(0) as i32;
+                let sw = args["screen_w"].as_i64().unwrap_or(0) as i32;
+                let sh = args["screen_h"].as_i64().unwrap_or(0) as i32;
+                tokio::task::spawn_blocking(move || hands::mouse_click(x, y, &btn, sw, sh))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
+                    .unwrap_or_else(format_tool_err)
+            }
         }
         "mouse_drag" => {
             let fx = args["from_x"].as_i64().unwrap_or(0) as i32;
@@ -2443,7 +2540,7 @@ async fn execute_tool_inner(
                         format!("{} text input field", field)
                     };
                     if let Ok((cx, cy, _norm, label, stage_note)) =
-                        locate_on_screen_rect_norm1000(&llm_cfg, &vis_target, &privacy, &memory).await
+                        locate_on_screen_rect_norm1000(&llm_cfg, &vis_target, wt.as_deref(), None, &privacy, &memory).await
                     {
                         if allow_addr || cy >= 125 {
                             tokio::task::spawn_blocking(move || {
@@ -2692,7 +2789,7 @@ async fn execute_tool_inner(
                     .to_string();
                 if !has_el && !has_txt && !av.is_empty() {
                     if let Ok((_cx, _cy, [rx, ry, rw, rh], _lbl, _stage)) =
-                        locate_on_screen_rect_norm1000(&llm_cfg, &av, &privacy, &memory).await
+                        locate_on_screen_rect_norm1000(&llm_cfg, &av, None, None, &privacy, &memory).await
                     {
                         if let Some(obj) = item.as_object_mut() {
                             let kind_low = obj
@@ -4273,9 +4370,60 @@ pub(crate) fn encode_rgb_jpeg_b64(img: &image::RgbImage, max_width: u32) -> Resu
 
 /// Runs calibrated 2-stage 1:1 zoom vision grounding and returns
 /// `(cx_px, cy_px, [nx, ny, nw, nh] in 0..=1000, label, stage_note)`.
+fn compute_scoped_crop_rect(
+    mon_x: i32,
+    mon_y: i32,
+    orig_w: u32,
+    orig_h: u32,
+    win_rect: Option<(i32, i32, i32, i32)>,
+    region: Option<&str>,
+) -> (u32, u32, u32, u32) {
+    let mut x1 = 0i32;
+    let mut y1 = 0i32;
+    let mut x2 = orig_w as i32;
+    let mut y2 = orig_h as i32;
+    if let Some((wx1, wy1, wx2, wy2)) = win_rect {
+        let lx1 = (wx1 - mon_x).clamp(0, orig_w as i32);
+        let ly1 = (wy1 - mon_y).clamp(0, orig_h as i32);
+        let lx2 = (wx2 - mon_x).clamp(0, orig_w as i32);
+        let ly2 = (wy2 - mon_y).clamp(0, orig_h as i32);
+        if lx2 - lx1 >= 180 && ly2 - ly1 >= 140 {
+            x1 = lx1;
+            y1 = ly1;
+            x2 = lx2;
+            y2 = ly2;
+        }
+    }
+    if let Some(reg) = region.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()) {
+        let w = (x2 - x1).max(1);
+        let h = (y2 - y1).max(1);
+        let (rx1, ry1, rx2, ry2) = match reg.as_str() {
+            "left" => (x1, y1, x1 + (w * 55 / 100), y2),
+            "right" => (x1 + (w * 45 / 100), y1, x2, y2),
+            "top" => (x1, y1, x2, y1 + (h * 55 / 100)),
+            "bottom" => (x1, y1 + (h * 45 / 100), x2, y2),
+            "center" => (x1 + w / 5, y1 + h / 5, x2 - w / 5, y2 - h / 5),
+            "top-left" | "top_left" => (x1, y1, x1 + (w * 55 / 100), y1 + (h * 55 / 100)),
+            "top-right" | "top_right" => (x1 + (w * 45 / 100), y1, x2, y1 + (h * 55 / 100)),
+            "bottom-left" | "bottom_left" => (x1, y1 + (h * 45 / 100), x1 + (w * 55 / 100), y2),
+            "bottom-right" | "bottom_right" => (x1 + (w * 45 / 100), y1 + (h * 45 / 100), x2, y2),
+            _ => (x1, y1, x2, y2),
+        };
+        if rx2 - rx1 >= 160 && ry2 - ry1 >= 120 {
+            x1 = rx1;
+            y1 = ry1;
+            x2 = rx2;
+            y2 = ry2;
+        }
+    }
+    (x1 as u32, y1 as u32, (x2 - x1).max(1) as u32, (y2 - y1).max(1) as u32)
+}
+
 async fn locate_on_screen_rect_norm1000(
     llm_cfg: &LLMConfig,
     target: &str,
+    window_title: Option<&str>,
+    region: Option<&str>,
     privacy: &PrivacyConfig,
     memory: &MemoryStore,
 ) -> Result<(i32, i32, [f32; 4], String, &'static str), String> {
@@ -4284,18 +4432,43 @@ async fn locate_on_screen_rect_norm1000(
         return Err("Provide a non-empty target description to locate.".to_string());
     }
     let priv_c = privacy.clone();
-    let cap = tokio::task::spawn_blocking(move || hands::capture_screen_with_privacy(&priv_c))
-        .await
-        .map_err(|e| format!("Screen capture join error: {}", e))?
-        .map_err(|e| format!("Screen capture failed: {}", e))?;
+    let wt_owned = window_title.map(|s| s.to_string());
+    let (cap, win_rect) = tokio::task::spawn_blocking(move || {
+        let wr = if wt_owned.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+            hands::window_bounds_by_title(wt_owned.as_deref())
+        } else {
+            hands::foreground_window_bounds_px()
+        };
+        let c = hands::capture_screen_with_privacy(&priv_c);
+        (c, wr)
+    })
+    .await
+    .map_err(|e| format!("Screen capture join error: {}", e))?;
+    let cap = cap.map_err(|e| format!("Screen capture failed: {}", e))?;
     if let Some(reason) = cap.held_reason {
         return Err(reason);
     }
     let (rgb, mon_x, mon_y, orig_w, orig_h) = (cap.rgb, cap.mon_x, cap.mon_y, cap.orig_w, cap.orig_h);
 
-    let stage1_b64 = encode_rgb_jpeg_b64(&rgb, 1280).map_err(|e| format!("Image encode failed: {}", e))?;
+    let use_scope = window_title.map(|s| !s.trim().is_empty()).unwrap_or(false)
+        || region.map(|s| !s.trim().is_empty()).unwrap_or(false)
+        || win_rect.map(|(x1, y1, x2, y2)| ((x2 - x1) as u32) < orig_w.saturating_sub(40) || ((y2 - y1) as u32) < orig_h.saturating_sub(40)).unwrap_or(false);
+    let (s1_off_x, s1_off_y, s1_w, s1_h) = if use_scope {
+        compute_scoped_crop_rect(mon_x, mon_y, orig_w, orig_h, win_rect, region)
+    } else {
+        (0, 0, orig_w, orig_h)
+    };
+    let s1_img_owned;
+    let s1_ref: &image::RgbImage = if s1_off_x == 0 && s1_off_y == 0 && s1_w == orig_w && s1_h == orig_h {
+        &rgb
+    } else {
+        s1_img_owned = image::imageops::crop_imm(&rgb, s1_off_x, s1_off_y, s1_w, s1_h).to_image();
+        &s1_img_owned
+    };
+
+    let stage1_b64 = encode_rgb_jpeg_b64(s1_ref, 1280).map_err(|e| format!("Image encode failed: {}", e))?;
     let prompt1 = format!(
-        "Locate the UI element: \"{}\". Return ONLY valid JSON using 0-1000 normalized coordinates (0=top/left, 1000=bottom/right): {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax], \"label\": \"<short label>\"}} or {{\"found\": false, \"reason\": \"<why>\"}}. Do NOT return pixel coordinates.",
+        "Locate the UI element (including unlabeled icons, photo thumbnails, circular buttons, or corner controls): \"{}\". Return ONLY valid JSON using 0-1000 normalized coordinates of THIS image (0=top/left, 1000=bottom/right): {{\"found\": true, \"box_2d\": [ymin, xmin, ymax, xmax], \"label\": \"<short label>\"}} or {{\"found\": false, \"reason\": \"<why>\"}}. Do NOT return pixel coordinates.",
         t
     );
     let (raw1, u1) = analyze_image_with_usage(llm_cfg, &prompt1, &stage1_b64)
@@ -4313,7 +4486,7 @@ async fn locate_on_screen_rect_norm1000(
     let box1 = parse_normalized_grounding(&raw1)?;
 
     let (s1_x1, s1_y1, s1_x2, s1_y2, s1_cx, s1_cy) =
-        map_norm1000_to_rect(&box1, 0, 0, orig_w, orig_h);
+        map_norm1000_to_rect(&box1, s1_off_x as i32, s1_off_y as i32, s1_w, s1_h);
 
     let mut final_coords = (
         mon_x + s1_x1,
@@ -4324,7 +4497,11 @@ async fn locate_on_screen_rect_norm1000(
         mon_y + s1_cy,
     );
     let mut final_label = box1.label.clone();
-    let mut stage_note = "1-stage";
+    let mut stage_note = if s1_w < orig_w || s1_h < orig_h {
+        "window-scoped 1-stage"
+    } else {
+        "1-stage"
+    };
 
     if orig_w > 1280 && orig_h > 400 {
         let box_w = (s1_x2 - s1_x1).max(0) as u32;
@@ -4383,10 +4560,12 @@ async fn locate_on_screen_rect_norm1000(
 async fn locate_on_screen_async(
     llm_cfg: &LLMConfig,
     target: &str,
+    window_title: Option<&str>,
+    region: Option<&str>,
     privacy: &PrivacyConfig,
     memory: &MemoryStore,
 ) -> String {
-    match locate_on_screen_rect_norm1000(llm_cfg, target, privacy, memory).await {
+    match locate_on_screen_rect_norm1000(llm_cfg, target, window_title, region, privacy, memory).await {
         Ok((cx, cy, [nx, ny, nw, nh], final_label, stage_note)) => {
             let (mx, my, mw, mh) = hands::primary_monitor_bounds();
             let x1 = mx + (nx * mw as f32 / 1000.0).round() as i32;

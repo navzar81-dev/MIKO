@@ -85,13 +85,21 @@ html, body {
   gap: 6px;
   padding: 3px 10px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.88);
+  background: rgba(15, 23, 42, 0.92);
   border: 1px solid var(--miko-accent);
   color: #f8fafc;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.01em;
   white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.38);
+  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.ar-aura-tag[data-bg="dark"] {
+  background: rgba(248, 250, 252, 0.95);
+  color: #0f172a;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.5);
 }
 
 @keyframes auraPulse {
@@ -182,20 +190,32 @@ html, body {
   gap: 6px;
   padding: 5px 11px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.9);
+  background: rgba(15, 23, 42, 0.93);
   border: 1.5px solid var(--miko-accent);
   color: #f8fafc;
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.38);
   animation: popIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.flight-bubble[data-bg="dark"] {
+  background: rgba(248, 250, 252, 0.95);
+  color: #0f172a;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.52);
 }
 
 .flight-bubble.dry-run {
   border-style: dashed;
   border-color: #fbbf24;
   color: #fef3c7;
+}
+
+.flight-bubble.dry-run[data-bg="dark"] {
+  border-color: #b45309;
+  color: #78350f;
 }
 
 @keyframes clickRipple {
@@ -244,6 +264,11 @@ html, body {
   filter: drop-shadow(0 0 6px var(--ar-color, var(--miko-accent)));
 }
 
+.ar-reticle[data-bg="light"] .rc {
+  border-color: var(--ar-accent-light, var(--ar-color, var(--miko-accent)));
+  filter: drop-shadow(0 1px 3px rgba(15, 23, 42, 0.55));
+}
+
 .ar-reticle .rc.tl { top: 0; left: 0; border-width: 3px 0 0 3px; border-top-left-radius: 6px; }
 .ar-reticle .rc.tr { top: 0; right: 0; border-width: 3px 3px 0 0; border-top-right-radius: 6px; }
 .ar-reticle .rc.bl { bottom: 0; left: 0; border-width: 0 0 3px 3px; border-bottom-left-radius: 6px; }
@@ -273,13 +298,13 @@ html, body {
   height: 30px;
   border-radius: 50%;
   background: var(--ar-color, var(--miko-accent));
-  color: #06131a;
+  color: var(--ar-disc-ink, #06131a);
   font-size: 14px;
   font-weight: 800;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 0 14px var(--ar-color, var(--miko-accent));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 0 0 2px rgba(255, 255, 255, 0.55);
   flex-shrink: 0;
 }
 
@@ -289,13 +314,21 @@ html, body {
   gap: 6px;
   padding: 5px 12px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.9);
-  border: 1.5px solid var(--ar-color, var(--miko-accent));
+  background: rgba(15, 23, 42, 0.93);
+  border: 1.5px solid var(--ar-accent-dark, var(--ar-color, var(--miko-accent)));
   color: #f8fafc;
   font-size: 12.5px;
   font-weight: 700;
   white-space: nowrap;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.38), 0 0 0 1px rgba(255, 255, 255, 0.42);
+  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.ar-step-pill[data-bg="dark"] {
+  background: rgba(248, 250, 252, 0.95);
+  border-color: var(--ar-accent-light, var(--ar-color, var(--miko-accent)));
+  color: #0f172a;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.55);
 }
 
 @keyframes stepPop {
@@ -303,18 +336,19 @@ html, body {
   100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
 
-/* Frosted Glass Callout Card (MIKO-branded) */
+/* Frosted Glass Callout Card (MIKO-branded, dynamically adapts to screen background) */
 .ar-card {
   position: absolute;
   width: 272px;
   padding: 10px 13px 12px;
   border-radius: 14px;
-  background: rgba(15, 23, 42, 0.9);
-  border: 1.5px solid var(--ar-color, var(--miko-accent));
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 0 16px rgba(16, 185, 129, 0.18);
+  background: rgba(15, 23, 42, 0.93);
+  border: 1.5px solid var(--ar-accent-dark, var(--ar-color, var(--miko-accent)));
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.42);
   backdrop-filter: blur(10px);
   color: #f1f5f9;
   animation: cardFade 0.24s ease-out forwards;
+  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
 }
 
 .ar-card-head {
@@ -325,7 +359,7 @@ html, body {
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--ar-color, var(--miko-accent));
+  color: var(--ar-accent-dark, var(--ar-color, var(--miko-accent)));
   margin-bottom: 5px;
 }
 
@@ -338,8 +372,27 @@ html, body {
 
 .ar-card-sub {
   font-size: 11.5px;
-  color: #94a3b8;
+  color: #cbd5e1;
   margin-top: 4px;
+}
+
+.ar-card[data-bg="dark"] {
+  background: rgba(248, 250, 252, 0.95);
+  border-color: var(--ar-accent-light, var(--ar-color, var(--miko-accent)));
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.55);
+  color: #0f172a;
+}
+
+.ar-card[data-bg="dark"] .ar-card-head {
+  color: var(--ar-accent-light, #047857);
+}
+
+.ar-card[data-bg="dark"] .ar-card-body {
+  color: #0f172a;
+}
+
+.ar-card[data-bg="dark"] .ar-card-sub {
+  color: #334155;
 }
 
 @keyframes cardFade {
@@ -384,12 +437,19 @@ html, body {
   align-items: center;
   padding: 6px 14px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.86);
+  background: rgba(15, 23, 42, 0.91);
   border: 1.5px solid var(--miko-accent);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 16px var(--miko-glow);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.42);
   backdrop-filter: blur(8px);
   color: #f8fafc;
   white-space: nowrap;
+  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.ar-face-pill[data-bg="dark"] {
+  background: rgba(248, 250, 252, 0.94);
+  color: #0f172a;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.55);
 }
 
 .ar-face-pill::after {
@@ -407,14 +467,22 @@ html, body {
   font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.01em;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+.ar-face-pill[data-bg="dark"] .ar-face-name {
+  text-shadow: none;
 }
 
 .ar-face-sub {
   font-size: 11px;
   color: #a7f3d0;
-  font-weight: 500;
+  font-weight: 600;
   margin-top: 1px;
+}
+
+.ar-face-pill[data-bg="dark"] .ar-face-sub {
+  color: #047857;
 }
 
 .ar-face-frame {
@@ -425,7 +493,7 @@ html, body {
   pointer-events: none;
 }
 
-/* Classic Annotations (Badge, Text, Box, Circle) */
+/* Classic Annotations (Badge, Text, Box, Circle) with Dynamic Background Contrast */
 .ar-badge {
   position: absolute;
   transform: translate(-50%, -100%);
@@ -434,11 +502,19 @@ html, body {
   gap: 7px;
   padding: 6px 13px;
   border-radius: 12px;
-  background: rgba(15, 23, 42, 0.9);
-  border: 1.5px solid var(--ar-color, var(--miko-accent));
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  background: rgba(15, 23, 42, 0.93);
+  border: 1.5px solid var(--ar-accent-dark, var(--ar-color, var(--miko-accent)));
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.38), 0 0 0 1px rgba(255, 255, 255, 0.42);
   color: #f8fafc;
   max-width: 320px;
+  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.ar-badge[data-bg="dark"] {
+  background: rgba(248, 250, 252, 0.95);
+  border-color: var(--ar-accent-light, var(--ar-color, var(--miko-accent)));
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.55);
+  color: #0f172a;
 }
 
 .ar-badge-col {
@@ -457,16 +533,58 @@ html, body {
   margin-top: 1px;
 }
 
+.ar-badge[data-bg="dark"] .ar-badge-sub {
+  color: #334155;
+}
+
 .ar-text {
   position: absolute;
   transform: translate(-50%, -50%);
   font-size: 20px;
   font-weight: 800;
-  color: var(--ar-color, var(--miko-accent));
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85), 0 0 2px rgba(0, 0, 0, 0.95);
+  color: var(--ar-adapted-color, var(--ar-color, var(--miko-accent)));
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.92), 0 0 3px rgba(0, 0, 0, 0.98);
   white-space: pre-wrap;
   max-width: 420px;
   text-align: center;
+  line-height: 1.28;
+  transition: color 0.22s ease, background-color 0.22s ease, text-shadow 0.22s ease;
+}
+
+.ar-text[data-bg="light"] {
+  color: var(--ar-adapted-color, #0f172a);
+  text-shadow:
+    0 1px 10px rgba(255, 255, 255, 0.96),
+    0 0 3px rgba(255, 255, 255, 0.98),
+    0 1px 2px rgba(255, 255, 255, 0.95);
+}
+
+.ar-text[data-bg="dark"] {
+  color: var(--ar-adapted-color, #f8fafc);
+  text-shadow:
+    0 2px 12px rgba(0, 0, 0, 0.94),
+    0 0 3px rgba(0, 0, 0, 0.98),
+    0 1px 2px rgba(0, 0, 0, 0.95);
+}
+
+.ar-text[data-bg="light"][data-busy="true"] {
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: rgba(248, 250, 252, 0.86);
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.18);
+  text-shadow: none;
+}
+
+.ar-text[data-bg="dark"][data-busy="true"] {
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);
+  text-shadow: none;
 }
 
 .ar-box {
@@ -475,6 +593,11 @@ html, body {
   border-radius: 12px;
   background: rgba(16, 185, 129, 0.08);
   box-shadow: 0 0 18px var(--miko-glow);
+}
+
+.ar-box[data-bg="light"] {
+  border-color: var(--ar-accent-light, var(--ar-color, var(--miko-accent)));
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 4px 16px rgba(15, 23, 42, 0.25);
 }
 
 .ar-box-label {
@@ -486,12 +609,21 @@ html, body {
   gap: 6px;
   padding: 3px 10px;
   border-radius: 8px;
-  background: rgba(15, 23, 42, 0.9);
-  border: 1px solid var(--ar-color, var(--miko-accent));
+  background: rgba(15, 23, 42, 0.93);
+  border: 1.5px solid var(--ar-accent-dark, var(--ar-color, var(--miko-accent)));
   color: #f8fafc;
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.42);
+  transition: background-color 0.22s ease, color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.ar-box-label[data-bg="dark"] {
+  background: rgba(248, 250, 252, 0.95);
+  border-color: var(--ar-accent-light, var(--ar-color, var(--miko-accent)));
+  color: #0f172a;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.55);
 }
 
 .ar-circle {
@@ -501,4 +633,9 @@ html, body {
   border-radius: 999px;
   background: rgba(16, 185, 129, 0.08);
   box-shadow: 0 0 20px var(--miko-glow);
+}
+
+.ar-circle[data-bg="light"] {
+  border-color: var(--ar-accent-light, var(--ar-color, var(--miko-accent)));
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72), 0 4px 16px rgba(15, 23, 42, 0.25);
 }

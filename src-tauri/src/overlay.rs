@@ -10,7 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager};
 
 const YUNET_URL_PRIMARY: &str =
@@ -43,6 +43,16 @@ pub struct OverlayItem {
     pub anchor_window: String,
     #[serde(default)]
     pub spotlight: bool,
+    #[serde(default)]
+    pub bg_tone: String,
+    #[serde(default)]
+    pub bg_busy: bool,
+    #[serde(default)]
+    pub adapted_text_color: String,
+    #[serde(default)]
+    pub adapted_accent_on_light: String,
+    #[serde(default)]
+    pub adapted_accent_on_dark: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +66,8 @@ pub struct FlightEvent {
     pub mode: String,
     pub color: String,
     pub created_at_ms: u64,
+    #[serde(default)]
+    pub bg_tone: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +77,8 @@ pub struct WorkingAura {
     pub private_lock: bool,
     pub spotlight: bool,
     pub expires_at_ms: Option<u64>,
+    #[serde(default)]
+    pub bg_tone: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +125,8 @@ pub struct TrackedFaceOverlay {
     pub h: f32,
     pub score: f32,
     pub show_box: bool,
+    #[serde(default)]
+    pub bg_tone: String,
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +140,7 @@ struct TrackEntry {
     h: f32,
     score: f32,
     missed_frames: u32,
+    bg_tone: String,
 }
 
 #[derive(Debug, Default)]
@@ -281,6 +298,7 @@ impl FaceTrackerState {
                 h: det.h,
                 score: det.score,
                 missed_frames: 0,
+                bg_tone: "dark".to_string(),
             });
             added_any = true;
         }
@@ -311,6 +329,15 @@ impl FaceTrackerState {
         self.snapshot()
     }
 
+    pub fn update_bg_tones(&mut self, img: &image::RgbaImage) {
+        for tr in &mut self.tracks {
+            if tr.missed_frames <= 4 {
+                let prev = if tr.bg_tone.is_empty() { None } else { Some(tr.bg_tone.as_str()) };
+                tr.bg_tone = sample_face_flanks_bg(img, tr.x, tr.y, tr.w, prev);
+            }
+        }
+    }
+
     pub fn snapshot(&self) -> Vec<TrackedFaceOverlay> {
         let mut out: Vec<TrackedFaceOverlay> = self
             .tracks
@@ -326,6 +353,7 @@ impl FaceTrackerState {
                 h: t.h,
                 score: t.score,
                 show_box: self.show_boxes,
+                bg_tone: if t.bg_tone.is_empty() { "dark".to_string() } else { t.bg_tone.clone() },
             })
             .collect();
         out.sort_by(|a, b| {
@@ -581,6 +609,286 @@ pub struct OverlayContext {
     pub app: AppHandle,
 }
 
+#[derive(Debug, Clone)]
+pub struct BgSample {
+    pub luma: f32,
+    #[allow(dead_code)]
+    pub std_dev: f32,
+    pub tone: String,
+    pub busy: bool,
+}
+
+#[derive(Debug, Clone)]
+struct LumaGrid {
+    w: usize,
+    h: usize,
+    luma: Vec<f32>,
+}
+
+impl LumaGrid {
+    fn from_image(img: &image::RgbaImage) -> Self {
+        let gw = 64usize;
+        let gh = 36usize;
+        let iw = img.width().max(1);
+        let ih = img.height().max(1);
+        let mut luma = Vec::with_capacity(gw * gh);
+        for gy in 0..gh {
+            let py = (((gy as f32 + 0.5) / gh as f32) * ih as f32)
+                .clamp(0.0, (ih - 1) as f32) as u32;
+            for gx in 0..gw {
+                let px = (((gx as f32 + 0.5) / gw as f32) * iw as f32)
+                    .clamp(0.0, (iw - 1) as f32) as u32;
+                let p = img.get_pixel(px, py);
+                luma.push(rgb_relative_luminance(p[0], p[1], p[2]));
+            }
+        }
+        Self { w: gw, h: gh, luma }
+    }
+
+    fn sample_tone(&self, nx: f32, ny: f32, nw: f32, nh: f32) -> String {
+        let x0 = ((nx.clamp(0.0, 1000.0) / 1000.0) * self.w as f32).floor() as usize;
+        let y0 = ((ny.clamp(0.0, 1000.0) / 1000.0) * self.h as f32).floor() as usize;
+        let x1 = (((nx + nw.max(20.0)).clamp(0.0, 1000.0) / 1000.0) * self.w as f32).ceil() as usize;
+        let y1 = (((ny + nh.max(20.0)).clamp(0.0, 1000.0) / 1000.0) * self.h as f32).ceil() as usize;
+        let x0 = x0.min(self.w - 1);
+        let y0 = y0.min(self.h - 1);
+        let x1 = x1.max(x0 + 1).min(self.w);
+        let y1 = y1.max(y0 + 1).min(self.h);
+        let mut sum = 0.0f32;
+        let mut cnt = 0usize;
+        for y in y0..y1 {
+            let row = y * self.w;
+            for x in x0..x1 {
+                sum += self.luma[row + x];
+                cnt += 1;
+            }
+        }
+        let mean = if cnt > 0 { sum / cnt as f32 } else { 0.05 };
+        classify_tone_with_hysteresis(mean, None).to_string()
+    }
+}
+
+pub fn srgb_to_linear(c: u8) -> f32 {
+    let v = c as f32 / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn rgb_relative_luminance(r: u8, g: u8, b: u8) -> f32 {
+    0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(b)
+}
+
+pub fn contrast_ratio(l1: f32, l2: f32) -> f32 {
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Classifies WCAG linear relative luminance into `"light"` or `"dark"`.
+/// Crossover `0.179` is the exact WCAG equal-contrast midpoint between black and white.
+/// Hysteresis (`0.145..0.225`) prevents flicker when a live tag crosses mid-tones.
+pub fn classify_tone_with_hysteresis(luma: f32, prev_tone: Option<&str>) -> &'static str {
+    match prev_tone {
+        Some("light") => {
+            if luma < 0.145 {
+                "dark"
+            } else {
+                "light"
+            }
+        }
+        Some("dark") => {
+            if luma > 0.225 {
+                "light"
+            } else {
+                "dark"
+            }
+        }
+        _ => {
+            if luma >= 0.179 {
+                "light"
+            } else {
+                "dark"
+            }
+        }
+    }
+}
+
+pub fn parse_css_color_rgb(color: &str) -> Option<(u8, u8, u8)> {
+    let s = color.trim().to_ascii_lowercase();
+    if let Some(hex) = s.strip_prefix('#') {
+        if hex.len() == 3 || hex.len() == 4 {
+            let b = hex.as_bytes();
+            let nib = |ch: u8| -> Option<u8> {
+                let d = (ch as char).to_digit(16)? as u8;
+                Some((d << 4) | d)
+            };
+            return Some((nib(b[0])?, nib(b[1])?, nib(b[2])?));
+        } else if hex.len() == 6 || hex.len() == 8 {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            return Some((r, g, b));
+        }
+        return None;
+    }
+    match s.as_str() {
+        "white" => Some((255, 255, 255)),
+        "black" => Some((0, 0, 0)),
+        "red" => Some((239, 68, 68)),
+        "green" | "emerald" => Some((52, 211, 153)),
+        "blue" => Some((59, 130, 246)),
+        "yellow" | "amber" | "gold" => Some((251, 191, 36)),
+        "orange" => Some((249, 115, 22)),
+        "cyan" | "aqua" | "teal" => Some((34, 211, 238)),
+        "purple" | "violet" => Some((167, 139, 250)),
+        "pink" | "magenta" | "coral" => Some((244, 114, 182)),
+        "gray" | "grey" => Some((148, 163, 184)),
+        _ => None,
+    }
+}
+
+/// Preserves the hue of `color` while shifting lightness toward deep ink or crisp off-white
+/// until WCAG contrast against `bg_luma` reaches at least `target_ratio`.
+pub fn adapt_color_for_bg(color: &str, bg_luma: f32, target_ratio: f32) -> String {
+    let (r0, g0, b0) = parse_css_color_rgb(color).unwrap_or((52, 211, 153));
+    let fg_luma = rgb_relative_luminance(r0, g0, b0);
+    if contrast_ratio(fg_luma, bg_luma) >= target_ratio {
+        return format!("#{:02x}{:02x}{:02x}", r0, g0, b0);
+    }
+    let (tr, tg, tb) = if bg_luma >= 0.179 {
+        (11.0f32, 18.0f32, 32.0f32) // deep ink on light background
+    } else {
+        (248.0f32, 250.0f32, 252.0f32) // luminous off-white on dark background
+    };
+    for step in 1..=20 {
+        let t = step as f32 / 20.0;
+        let r = (r0 as f32 + (tr - r0 as f32) * t).round().clamp(0.0, 255.0) as u8;
+        let g = (g0 as f32 + (tg - g0 as f32) * t).round().clamp(0.0, 255.0) as u8;
+        let b = (b0 as f32 + (tb - b0 as f32) * t).round().clamp(0.0, 255.0) as u8;
+        if contrast_ratio(rgb_relative_luminance(r, g, b), bg_luma) >= target_ratio {
+            return format!("#{:02x}{:02x}{:02x}", r, g, b);
+        }
+    }
+    if bg_luma >= 0.179 {
+        "#0b1220".to_string()
+    } else {
+        "#f8fafc".to_string()
+    }
+}
+
+pub fn sample_region_bg(img: &image::RgbaImage, nx: f32, ny: f32, nw: f32, nh: f32) -> BgSample {
+    let iw = img.width().max(1);
+    let ih = img.height().max(1);
+    let px0 = ((nx.clamp(0.0, 1000.0) / 1000.0) * iw as f32).floor() as u32;
+    let py0 = ((ny.clamp(0.0, 1000.0) / 1000.0) * ih as f32).floor() as u32;
+    let pw = ((nw.max(18.0) / 1000.0) * iw as f32).ceil().max(16.0) as u32;
+    let ph = ((nh.max(18.0) / 1000.0) * ih as f32).ceil().max(16.0) as u32;
+
+    let x0 = px0.min(iw - 1);
+    let y0 = py0.min(ih - 1);
+    let x1 = (x0.saturating_add(pw)).min(iw).max(x0 + 1);
+    let y1 = (y0.saturating_add(ph)).min(ih).max(y0 + 1);
+
+    let span = (x1 - x0).max(y1 - y0);
+    let step = (span / 24).max(1);
+
+    let mut lin_sum = 0.0f64;
+    let mut perc_sum = 0.0f64;
+    let mut perc_sq_sum = 0.0f64;
+    let mut count = 0u64;
+
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            let p = img.get_pixel(x, y);
+            let lin = rgb_relative_luminance(p[0], p[1], p[2]) as f64;
+            let perc = (0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64) / 255.0;
+            lin_sum += lin;
+            perc_sum += perc;
+            perc_sq_sum += perc * perc;
+            count += 1;
+            x = x.saturating_add(step);
+        }
+        y = y.saturating_add(step);
+    }
+
+    if count == 0 {
+        return BgSample {
+            luma: 0.05,
+            std_dev: 0.0,
+            tone: "dark".to_string(),
+            busy: false,
+        };
+    }
+    let n = count as f64;
+    let mean_lin = (lin_sum / n) as f32;
+    let mean_perc = perc_sum / n;
+    let var_perc = (perc_sq_sum / n - mean_perc * mean_perc).max(0.0);
+    let std_dev = var_perc.sqrt() as f32;
+    let tone = classify_tone_with_hysteresis(mean_lin, None).to_string();
+    BgSample {
+        luma: mean_lin,
+        std_dev,
+        tone,
+        busy: std_dev >= 0.16,
+    }
+}
+
+/// Samples two flanking strips just outside a face name pill (avoiding self-capture feedback)
+/// and applies hysteresis so moving head tags adapt smoothly without flickering.
+pub fn sample_face_flanks_bg(
+    img: &image::RgbaImage,
+    fx: f32,
+    fy: f32,
+    fw: f32,
+    prev_tone: Option<&str>,
+) -> String {
+    let cx = (fx + fw * 0.5).clamp(0.0, 1000.0);
+    let band_y = (fy - 52.0).clamp(4.0, 960.0);
+    let band_h = 34.0f32;
+    let mut sum_luma = 0.0f32;
+    let mut samples = 0usize;
+
+    if cx > 135.0 {
+        let s = sample_region_bg(img, (cx - 155.0).max(0.0), band_y, 50.0, band_h);
+        sum_luma += s.luma;
+        samples += 1;
+    }
+    if cx < 865.0 {
+        let s = sample_region_bg(img, (cx + 105.0).min(950.0), band_y, 50.0, band_h);
+        sum_luma += s.luma;
+        samples += 1;
+    }
+    if samples == 0 {
+        let s = sample_region_bg(img, (cx - 40.0).max(0.0), (band_y - 36.0).max(0.0), 80.0, 28.0);
+        sum_luma += s.luma;
+        samples = 1;
+    }
+    classify_tone_with_hysteresis(sum_luma / samples as f32, prev_tone).to_string()
+}
+
+fn overlay_item_label_rect(kind: &str, x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
+    match kind.to_ascii_lowercase().as_str() {
+        "box" | "reticle" | "dry_run" => (x, (y - 32.0).max(0.0), w.clamp(70.0, 200.0), 32.0),
+        "circle" => ((x - 65.0).max(0.0), (y - w * 0.5 - 36.0).max(0.0), 130.0, 34.0),
+        "arrow" => ((x - 60.0).max(0.0), (y - 38.0).max(0.0), 120.0, 36.0),
+        "card" => {
+            let lx = if x + w + 180.0 <= 990.0 {
+                x + w + 8.0
+            } else {
+                (x - 180.0).max(8.0)
+            };
+            (lx, y.clamp(0.0, 880.0), 170.0, h.clamp(75.0, 140.0))
+        }
+        "badge" => ((x - 75.0).max(0.0), (y - 44.0).max(0.0), 150.0, 44.0),
+        "step" => ((x - 30.0).max(0.0), (y - 24.0).max(0.0), 170.0, 48.0),
+        _ => ((x - 85.0).max(0.0), (y - 28.0).max(0.0), 170.0, 56.0),
+    }
+}
+
 pub struct OverlayManager {
     annotations: Mutex<Vec<OverlayItem>>,
     next_ann_id: Mutex<u64>,
@@ -594,6 +902,7 @@ pub struct OverlayManager {
     hud_saved_pos: Mutex<Option<(f64, f64)>>,
     hud_size: Mutex<(f64, f64)>,
     anchor_thread_active: Arc<AtomicBool>,
+    last_luma_grid: Mutex<Option<(Instant, LumaGrid)>>,
 }
 
 impl OverlayManager {
@@ -611,7 +920,23 @@ impl OverlayManager {
             hud_saved_pos: Mutex::new(None),
             hud_size: Mutex::new((380.0, 44.0)),
             anchor_thread_active: Arc::new(AtomicBool::new(false)),
+            last_luma_grid: Mutex::new(None),
         }
+    }
+
+    fn cache_luma_grid(&self, img: &image::RgbaImage) {
+        let grid = LumaGrid::from_image(img);
+        *self.last_luma_grid.lock().unwrap() = Some((Instant::now(), grid));
+    }
+
+    fn sample_cached_tone(&self, nx: f32, ny: f32, nw: f32, nh: f32, max_age_secs: u64) -> Option<String> {
+        let guard = self.last_luma_grid.lock().unwrap();
+        if let Some((ts, ref grid)) = *guard {
+            if ts.elapsed() <= Duration::from_secs(max_age_secs) {
+                return Some(grid.sample_tone(nx, ny, nw, nh));
+            }
+        }
+        None
     }
 
     pub fn set_hud_saved_pos(&self, pos: Option<(f64, f64)>) {
@@ -801,6 +1126,9 @@ impl OverlayManager {
             *nid += 1;
             v
         };
+        let bg_tone = self
+            .sample_cached_tone((tx - 60.0).max(0.0), (ty - 42.0).max(0.0), 120.0, 36.0, 8)
+            .unwrap_or_else(|| "light".to_string());
         {
             let mut fl = self.flights.lock().unwrap();
             fl.retain(|f| now.saturating_sub(f.created_at_ms) < 2600);
@@ -814,6 +1142,7 @@ impl OverlayManager {
                 mode: mode.to_string(),
                 color: color.to_string(),
                 created_at_ms: now,
+                bg_tone,
             });
         }
         show_overlay_window(app);
@@ -846,6 +1175,16 @@ impl OverlayManager {
         let expires_at_ms = duration_secs
             .filter(|&d| d > 0.0)
             .map(|d| now + (d * 1000.0) as u64);
+        let bg_tone = self
+            .sample_cached_tone(rect[0], (rect[1] - 28.0).max(0.0), 180.0, 32.0, 4)
+            .unwrap_or_else(|| {
+                if let Ok(frame) = capture_primary_screen() {
+                    self.cache_luma_grid(&frame);
+                    sample_region_bg(&frame, rect[0], (rect[1] - 28.0).max(0.0), 180.0, 32.0).tone
+                } else {
+                    "light".to_string()
+                }
+            });
         {
             let mut au = self.aura.lock().unwrap();
             *au = Some(WorkingAura {
@@ -854,6 +1193,7 @@ impl OverlayManager {
                 private_lock,
                 spotlight,
                 expires_at_ms,
+                bg_tone,
             });
         }
         show_overlay_window(app);
@@ -929,6 +1269,11 @@ impl OverlayManager {
     pub fn draw_items(self: &Arc<Self>, app: &AppHandle, items: Vec<Value>, clear_previous: bool) -> Result<String, String> {
         let now = now_ms();
         let (_, _, mon_w, mon_h) = crate::hands::primary_monitor_bounds();
+        // Capture once BEFORE showing/updating overlay items so text dynamically adapts to the true screen background
+        let bg_frame = capture_primary_screen().ok();
+        if let Some(ref frame) = bg_frame {
+            self.cache_luma_grid(frame);
+        }
         let mut parsed = Vec::new();
         let mut has_anchored = false;
         let mut spotlight_rect: Option<([f32; 4], String)> = None;
@@ -1037,13 +1382,27 @@ impl OverlayManager {
                 .as_f64()
                 .filter(|&d| d > 0.0)
                 .map(|d| now + (d * 1000.0) as u64);
+            let cx = x.clamp(0.0, 1000.0);
+            let cy = y.clamp(0.0, 1000.0);
+            let cw = w.clamp(1.0, 1000.0);
+            let ch = h.clamp(1.0, 1000.0);
+            let (bg_tone, bg_busy, bg_luma) = if let Some(ref frame) = bg_frame {
+                let (sx, sy, sw, sh) = overlay_item_label_rect(&kind, cx, cy, cw, ch);
+                let sample = sample_region_bg(frame, sx, sy, sw, sh);
+                (sample.tone, sample.busy, sample.luma)
+            } else {
+                ("light".to_string(), false, 0.85)
+            };
+            let adapted_text_color = adapt_color_for_bg(&color, bg_luma, 7.0);
+            let adapted_accent_on_light = adapt_color_for_bg(&color, 0.94, 4.8);
+            let adapted_accent_on_dark = adapt_color_for_bg(&color, 0.02, 4.8);
             parsed.push(OverlayItem {
                 id,
                 kind,
-                x: x.clamp(0.0, 1000.0),
-                y: y.clamp(0.0, 1000.0),
-                w: w.clamp(1.0, 1000.0),
-                h: h.clamp(1.0, 1000.0),
+                x: cx,
+                y: cy,
+                w: cw,
+                h: ch,
                 x2: x2.clamp(0.0, 1000.0),
                 y2: y2.clamp(0.0, 1000.0),
                 text,
@@ -1055,6 +1414,11 @@ impl OverlayManager {
                 anchor_element,
                 anchor_window,
                 spotlight,
+                bg_tone,
+                bg_busy,
+                adapted_text_color,
+                adapted_accent_on_light,
+                adapted_accent_on_dark,
             });
         }
         drop(next_id);
@@ -1165,12 +1529,16 @@ impl OverlayManager {
         // Run one immediate detection pass so we can report detected people right away
         let initial_faces = tokio::task::spawn_blocking({
             let tracker_c = self.tracker.clone();
+            let mgr_c = self.clone();
             move || -> Result<Vec<TrackedFaceOverlay>, String> {
                 let mut det = YuNetDetector::load()?;
                 let frame = capture_primary_screen()?;
+                mgr_c.cache_luma_grid(&frame);
                 let raw = det.detect(&frame, 0.62)?;
-                let faces = tracker_c.lock().unwrap().update(&raw);
-                Ok(faces)
+                let mut tr = tracker_c.lock().unwrap();
+                let _ = tr.update(&raw);
+                tr.update_bg_tones(&frame);
+                Ok(tr.snapshot())
             }
         })
         .await
@@ -1191,7 +1559,11 @@ impl OverlayManager {
                 let t0 = std::time::Instant::now();
                 if let Ok(frame) = capture_primary_screen() {
                     if let Ok(raw) = det.detect(&frame, 0.62) {
-                        let _ = mgr.tracker.lock().unwrap().update(&raw);
+                        {
+                            let mut tr = mgr.tracker.lock().unwrap();
+                            let _ = tr.update(&raw);
+                            tr.update_bg_tones(&frame);
+                        }
                         mgr.emit_state(&app_c);
                     }
                 }

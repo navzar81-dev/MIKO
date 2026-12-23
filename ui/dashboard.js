@@ -1472,35 +1472,81 @@ document.getElementById("btn-add-lesson")?.addEventListener("click", async () =>
 });
 
 // 7. Voice, Brain & UI
+function normalizeModelIdInput(raw, provider) {
+  let s = String(raw || "").trim().replace(/^["'`]+|["'`]+$/g, "").trim();
+  if (!s) return "";
+  if (provider === "openrouter" || /openrouter\.ai\//i.test(s)) {
+    s = s
+      .replace(/^https?:\/\/(?:www\.)?openrouter\.ai\/(?:models\/)?/i, "")
+      .split(/[?#]/)[0]
+      .replace(/\/(api|providers|apps|uptime)\/?$/i, "")
+      .replace(/^\/+|\/+$/g, "")
+      .trim();
+  }
+  return s;
+}
+
+function buildModelOptionsHtml(list, cur) {
+  const inList = list.some((m) => m.id === cur);
+  const parts = [];
+  if (cur && !inList) {
+    parts.push(`<option value="${escapeHtml(cur)}">${escapeHtml(cur)}</option>`);
+  }
+  const hasGroups = list.some((m) => m.group);
+  if (hasGroups) {
+    const groups = new Map();
+    for (const m of list) {
+      const g = m.group || "Other Models";
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(m);
+    }
+    for (const [gName, items] of groups.entries()) {
+      const inner = items
+        .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`)
+        .join("");
+      parts.push(`<optgroup label="${escapeHtml(`${gName} (${items.length})`)}">${inner}</optgroup>`);
+    }
+  } else {
+    for (const m of list) {
+      parts.push(`<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`);
+    }
+  }
+  parts.push(`<option value="__custom__">Custom model ID...</option>`);
+  return { html: parts.join(""), inList };
+}
+
+function shouldKeepModelInputVisible(provider, selectValue) {
+  return provider === "openrouter" || provider === "custom" || selectValue === "__custom__";
+}
+
+function updateDashModelInputMeta(provider) {
+  const inp = document.getElementById("d-model");
+  if (!inp) return;
+  inp.placeholder = provider === "openrouter"
+    ? "Or paste exact OpenRouter model ID (e.g. meta-llama/llama-3.3-70b-instruct:free)"
+    : "Enter custom model ID";
+}
+
 function syncDashModelSelect(models, currentVal) {
   const sel = document.getElementById("d-model-select");
   const inp = document.getElementById("d-model");
+  const provider = document.getElementById("d-provider")?.value || "";
   if (!sel || !inp) return;
-  const cur = (currentVal ?? inp.value ?? "").trim();
+  updateDashModelInputMeta(provider);
+  const cur = normalizeModelIdInput(currentVal ?? inp.value ?? "", provider);
   const list = Array.isArray(models) ? models : [];
-  let opts = list.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`);
-  const inList = list.some((m) => m.id === cur);
-  if (cur && !inList) {
-    opts.unshift(`<option value="${escapeHtml(cur)}">${escapeHtml(cur)}</option>`);
-  }
-  opts.push(`<option value="__custom__">Custom model ID...</option>`);
-  sel.innerHTML = opts.join("");
-  if (cur && (inList || !list.length)) {
+  const { html } = buildModelOptionsHtml(list, cur);
+  sel.innerHTML = html;
+  if (cur) {
     sel.value = cur;
     inp.value = cur;
-    inp.classList.add("hidden");
-  } else if (cur && !inList) {
-    sel.value = cur;
-    inp.value = cur;
-    inp.classList.add("hidden");
   } else if (list.length) {
     sel.value = list[0].id;
     inp.value = list[0].id;
-    inp.classList.add("hidden");
   } else {
     sel.value = "__custom__";
-    inp.classList.remove("hidden");
   }
+  inp.classList.toggle("hidden", !shouldKeepModelInputVisible(provider, sel.value));
 }
 
 async function refreshDashModels(showErrors = false) {
@@ -1697,13 +1743,44 @@ async function refreshDashLocalVoiceStatus() {
 document.getElementById("d-model-select")?.addEventListener("change", (e) => {
   const v = e.target.value;
   const inp = document.getElementById("d-model");
+  const provider = document.getElementById("d-provider")?.value || "";
   if (v === "__custom__") {
     inp.classList.remove("hidden");
     inp.focus();
   } else {
     inp.value = v;
-    inp.classList.add("hidden");
+    inp.classList.toggle("hidden", !shouldKeepModelInputVisible(provider, v));
   }
+});
+
+document.getElementById("d-model")?.addEventListener("blur", (e) => {
+  const provider = document.getElementById("d-provider")?.value || "";
+  const cleaned = normalizeModelIdInput(e.target.value, provider);
+  if (cleaned !== e.target.value) e.target.value = cleaned;
+  const sel = document.getElementById("d-model-select");
+  if (!sel) return;
+  const hasOpt = Array.from(sel.options).some((o) => o.value === cleaned);
+  if (cleaned && hasOpt) {
+    sel.value = cleaned;
+  } else if (cleaned) {
+    sel.value = "__custom__";
+  }
+});
+
+document.getElementById("d-model")?.addEventListener("paste", () => {
+  setTimeout(() => {
+    const inp = document.getElementById("d-model");
+    const provider = document.getElementById("d-provider")?.value || "";
+    if (!inp) return;
+    const cleaned = normalizeModelIdInput(inp.value, provider);
+    if (cleaned !== inp.value) inp.value = cleaned;
+    const sel = document.getElementById("d-model-select");
+    if (sel && cleaned) {
+      const hasOpt = Array.from(sel.options).some((o) => o.value === cleaned);
+      sel.value = hasOpt ? cleaned : "__custom__";
+    }
+    scheduleSettingsAutoSave();
+  }, 0);
 });
 
 document.getElementById("btn-d-fetch-models")?.addEventListener("click", () => refreshDashModels(true));
@@ -1722,7 +1799,7 @@ document.getElementById("d-provider").addEventListener("change", (e) => {
   if (p === "openrouter") {
     baseEl.value = "https://openrouter.ai/api/v1";
     const m = modelEl.value.trim();
-    if (!m || !m.includes("/")) modelEl.value = "google/gemini-2.5-flash";
+    if (!m || !m.includes("/")) modelEl.value = "openrouter/free";
   } else if (p === "ollama") {
     baseEl.value = "http://localhost:11434/v1";
     modelEl.value = "llama3.2";
@@ -1749,7 +1826,7 @@ document.getElementById("btn-dash-test-conn")?.addEventListener("click", async (
     const res = await invoke("test_connection", {
       payload: {
         provider: document.getElementById("d-provider").value,
-        model: document.getElementById("d-model").value.trim(),
+        model: normalizeModelIdInput(document.getElementById("d-model").value, document.getElementById("d-provider").value),
         api_key: document.getElementById("d-apikey").value.trim(),
         base_url: document.getElementById("d-baseurl").value.trim(),
         temperature: 0.4,
@@ -1891,8 +1968,9 @@ document.getElementById("btn-dash-test-live")?.addEventListener("click", async (
 
 async function saveDashboardSettings(silent = false) {
   if (!currentConfig) return;
-  currentConfig.llm.provider = document.getElementById("d-provider").value;
-  currentConfig.llm.model = document.getElementById("d-model").value.trim() || "gemini-3.5-flash-lite";
+  const dashProv = document.getElementById("d-provider").value;
+  currentConfig.llm.provider = dashProv;
+  currentConfig.llm.model = normalizeModelIdInput(document.getElementById("d-model").value, dashProv) || "gemini-3.5-flash-lite";
   currentConfig.llm.api_key = document.getElementById("d-apikey").value.trim();
   currentConfig.llm.base_url = document.getElementById("d-baseurl").value.trim();
   currentConfig.search = {

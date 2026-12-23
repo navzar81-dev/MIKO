@@ -2856,6 +2856,8 @@ pub async fn analyze_image_with_usage(
 pub struct ModelOption {
     pub id: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 pub fn parse_gemini_chat_models(val: &Value) -> Vec<ModelOption> {
@@ -2911,6 +2913,7 @@ pub fn parse_gemini_chat_models(val: &Value) -> Vec<ModelOption> {
         out.push(ModelOption {
             id: id.to_string(),
             label,
+            group: None,
         });
     }
     let rank = |id: &str| -> u8 {
@@ -2976,6 +2979,7 @@ pub fn parse_openai_compat_models(val: &Value, is_openai: bool) -> Vec<ModelOpti
         out.push(ModelOption {
             id: id.to_string(),
             label,
+            group: None,
         });
         if out.len() >= 150 {
             break;
@@ -2983,6 +2987,92 @@ pub fn parse_openai_compat_models(val: &Value, is_openai: bool) -> Vec<ModelOpti
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
+}
+
+fn parse_pricing_num(v: &Value) -> Option<f64> {
+    if let Some(n) = v.as_f64() {
+        Some(n)
+    } else if let Some(s) = v.as_str() {
+        s.trim().parse::<f64>().ok()
+    } else {
+        None
+    }
+}
+
+pub fn is_openrouter_model_free(m: &Value, id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower == "openrouter/free" || lower.ends_with(":free") {
+        return true;
+    }
+    let Some(pricing) = m.get("pricing").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    let prompt = pricing.get("prompt").and_then(parse_pricing_num);
+    let completion = pricing.get("completion").and_then(parse_pricing_num);
+    match (prompt, completion) {
+        (Some(p), Some(c)) if p == 0.0 && c == 0.0 => {
+            let req_cost = pricing.get("request").and_then(parse_pricing_num).unwrap_or(0.0);
+            let img_cost = pricing.get("image").and_then(parse_pricing_num).unwrap_or(0.0);
+            req_cost == 0.0 && img_cost == 0.0
+        }
+        _ => false,
+    }
+}
+
+pub fn parse_openrouter_models(val: &Value) -> Vec<ModelOption> {
+    let Some(arr) = val["data"].as_array() else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut free_models: Vec<ModelOption> = Vec::new();
+    let mut paid_models: Vec<ModelOption> = Vec::new();
+
+    for m in arr {
+        let id = m["id"].as_str().unwrap_or("").trim();
+        if id.is_empty() || !seen.insert(id.to_string()) {
+            continue;
+        }
+        let raw_name = m["name"].as_str().unwrap_or("").trim();
+        let clean_name = raw_name
+            .strip_suffix(" (free)")
+            .or_else(|| raw_name.strip_suffix(" (Free)"))
+            .unwrap_or(raw_name)
+            .trim();
+        let is_free = is_openrouter_model_free(m, id);
+        let base_label = if clean_name.is_empty() || clean_name.eq_ignore_ascii_case(id) {
+            id.to_string()
+        } else {
+            format!("{} ({})", id, clean_name)
+        };
+
+        if is_free {
+            free_models.push(ModelOption {
+                id: id.to_string(),
+                label: format!("[FREE] {}", base_label),
+                group: Some("Free Models".to_string()),
+            });
+        } else {
+            paid_models.push(ModelOption {
+                id: id.to_string(),
+                label: base_label,
+                group: Some("Paid / Billed Models".to_string()),
+            });
+        }
+    }
+
+    free_models.sort_by(|a, b| {
+        let ra = if a.id.eq_ignore_ascii_case("openrouter/free") { 0u8 } else { 1u8 };
+        let rb = if b.id.eq_ignore_ascii_case("openrouter/free") { 0u8 } else { 1u8 };
+        ra.cmp(&rb)
+            .then_with(|| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()))
+    });
+    paid_models.sort_by(|a, b| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()));
+    if paid_models.len() > 250 {
+        paid_models.truncate(250);
+    }
+
+    free_models.extend(paid_models);
+    free_models
 }
 
 pub fn parse_anthropic_models(val: &Value) -> Vec<ModelOption> {
@@ -3004,6 +3094,7 @@ pub fn parse_anthropic_models(val: &Value) -> Vec<ModelOption> {
         out.push(ModelOption {
             id: id.to_string(),
             label,
+            group: None,
         });
     }
     out
@@ -3084,6 +3175,7 @@ pub async fn list_provider_models(
                         .map(|n| ModelOption {
                             id: n.to_string(),
                             label: n.to_string(),
+                            group: None,
                         })
                         .collect()
                 })
@@ -3126,7 +3218,11 @@ pub async fn list_provider_models(
                 return Err(format!("Models HTTP {}: {}", resp.status(), resp.text().await.unwrap_or_default()));
             }
             let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            Ok(parse_openai_compat_models(&val, is_openai))
+            if prov == "openrouter" {
+                Ok(parse_openrouter_models(&val))
+            } else {
+                Ok(parse_openai_compat_models(&val, is_openai))
+            }
         }
     }
 }

@@ -5,6 +5,13 @@ All notable changes to **MIKO** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.3] - 2026-12-23
+
+### Added
+- **Dynamic Background-Adaptive Screen Overlay Text & Surfaces (`overlay.rs`, `ui/overlay.css`, `ui/overlay.js`)**: Automatically samples screen background WCAG relative luminance (`0.179` crossover) before drawing overlays so pills, badges, callout cards, step labels, flight bubbles, aura tags, and live head-tracked face tags switch smoothly between Dark Slate (over bright screens) and Frosted Pearl (over dark screens), adapts bare floating text colors to at least `7:1` WCAG AAA contrast with automatic frosted scrims over busy photos/videos, and uses flicker-free flanking-strip sampling with hysteresis during live face tracking.
+- **OpenRouter Free-First Model Sorting & Direct Paste Box (`llm.rs`, `gemini_live.rs`, `ui/dashboard.js`, `ui/app.js`)**: Scans OpenRouter's full `/api/v1/models` catalog before sorting (removing the premature 150-item cutoff), detects free models via OpenRouter `pricing` (`prompt == 0` & `completion == 0`) or `:free` / `openrouter/free` slugs, ranks **Free Models** (with `openrouter/free` #1 and `[FREE]` tags) ahead of **Paid / Billed Models** in grouped `<optgroup>` dropdowns, and keeps an always-visible direct paste text box with automatic OpenRouter URL stripping across Dashboard, Quick Settings, and Setup Wizard.
+- **Unlabeled Windows UIA Control Patterns & Window-Relative Pixel Offsets (`hands.rs`, `tools.rs`)**: Upgrades `ui_click`, `ui_inspect`, `find_element_rect`, and `invoke_only` to match CamelCase `AutomationId` (`id:<AutomationId>`), `HelpText`, media/thumbnail synonyms, and corner-quadrant hints without skipping unlabeled controls, invokes the full UIA pattern chain (`Invoke`, `Select`, `Toggle`, `ExpandCollapse`) before center click, adds exact window-relative `offset_x`/`offset_y` (negative = inward from right/bottom edge) and `rel_x`/`rel_y` to `mouse_click`, crops `click_text` / `locate_on_screen` Stage 1 vision to the target window/quadrant, and surfaces discovered UIA controls + window bounds on fallback.
+
 ## [1.10.2] - 2026-12-22
 
 ### Added

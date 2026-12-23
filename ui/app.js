@@ -697,31 +697,76 @@ ttsToggleBtn.addEventListener("click", async () => {
   }
 });
 
+function normalizeDrawerModelId(raw, provider) {
+  let s = String(raw || "").trim().replace(/^["'`]+|["'`]+$/g, "").trim();
+  if (!s) return "";
+  if (provider === "openrouter" || /openrouter\.ai\//i.test(s)) {
+    s = s
+      .replace(/^https?:\/\/(?:www\.)?openrouter\.ai\/(?:models\/)?/i, "")
+      .split(/[?#]/)[0]
+      .replace(/\/(api|providers|apps|uptime)\/?$/i, "")
+      .replace(/^\/+|\/+$/g, "")
+      .trim();
+  }
+  return s;
+}
+
+function getDrawerProviderForInput(inpId) {
+  if (inpId === "cfg-model") return document.getElementById("cfg-provider")?.value || "";
+  if (inpId === "setup-model") return setupProvider || "";
+  return "";
+}
+
+function shouldShowDrawerModelInput(provider, selectVal) {
+  return provider === "openrouter" || provider === "custom" || selectVal === "__custom__";
+}
+
 function syncDrawerModelPicker(selId, inpId, models, currentVal) {
   const sel = document.getElementById(selId);
   const inp = document.getElementById(inpId);
   if (!sel || !inp) return;
-  const cur = (currentVal ?? inp.value ?? "").trim();
+  const provider = getDrawerProviderForInput(inpId);
+  inp.placeholder = provider === "openrouter"
+    ? "Or paste exact OpenRouter model ID (e.g. meta-llama/llama-3.3-70b-instruct:free)"
+    : "Custom model ID";
+  const cur = normalizeDrawerModelId(currentVal ?? inp.value ?? "", provider);
   const list = Array.isArray(models) ? models : [];
-  const opts = list.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`);
   const inList = list.some((m) => m.id === cur);
+  const parts = [];
   if (cur && !inList) {
-    opts.unshift(`<option value="${escapeHtml(cur)}">${escapeHtml(cur)}</option>`);
+    parts.push(`<option value="${escapeHtml(cur)}">${escapeHtml(cur)}</option>`);
   }
-  opts.push(`<option value="__custom__">Custom model ID...</option>`);
-  sel.innerHTML = opts.join("");
+  const hasGroups = list.some((m) => m.group);
+  if (hasGroups) {
+    const groups = new Map();
+    for (const m of list) {
+      const g = m.group || "Other Models";
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(m);
+    }
+    for (const [gName, items] of groups.entries()) {
+      const inner = items
+        .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`)
+        .join("");
+      parts.push(`<optgroup label="${escapeHtml(`${gName} (${items.length})`)}">${inner}</optgroup>`);
+    }
+  } else {
+    for (const m of list) {
+      parts.push(`<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`);
+    }
+  }
+  parts.push(`<option value="__custom__">Custom model ID...</option>`);
+  sel.innerHTML = parts.join("");
   if (cur) {
     sel.value = cur;
     inp.value = cur;
-    inp.classList.add("hidden");
   } else if (list.length) {
     sel.value = list[0].id;
     inp.value = list[0].id;
-    inp.classList.add("hidden");
   } else {
     sel.value = "__custom__";
-    inp.classList.remove("hidden");
   }
+  inp.classList.toggle("hidden", !shouldShowDrawerModelInput(provider, sel.value));
 }
 
 async function fetchModelsForDrawer({ provider, apiKey, baseUrl, selId, inpId, btnId, statusEl }) {
@@ -897,12 +942,24 @@ document.getElementById("btn-cfg-install-local")?.addEventListener("click", asyn
 
 document.getElementById("cfg-model-select")?.addEventListener("change", (e) => {
   const inp = document.getElementById("cfg-model");
+  const prov = document.getElementById("cfg-provider")?.value || "";
   if (e.target.value === "__custom__") {
     inp.classList.remove("hidden");
     inp.focus();
   } else {
     inp.value = e.target.value;
-    inp.classList.add("hidden");
+    inp.classList.toggle("hidden", !shouldShowDrawerModelInput(prov, e.target.value));
+  }
+});
+
+document.getElementById("cfg-model")?.addEventListener("blur", (e) => {
+  const prov = document.getElementById("cfg-provider")?.value || "";
+  const cleaned = normalizeDrawerModelId(e.target.value, prov);
+  if (cleaned !== e.target.value) e.target.value = cleaned;
+  const sel = document.getElementById("cfg-model-select");
+  if (sel && cleaned) {
+    const hasOpt = Array.from(sel.options).some((o) => o.value === cleaned);
+    sel.value = hasOpt ? cleaned : "__custom__";
   }
 });
 
@@ -946,8 +1003,9 @@ document.getElementById("btn-test-voice").addEventListener("click", () => {
 
 document.getElementById("btn-save-settings").addEventListener("click", async () => {
   if (!currentConfig) return;
-  currentConfig.llm.provider = document.getElementById("cfg-provider").value;
-  currentConfig.llm.model = document.getElementById("cfg-model").value.trim() || "gemini-3.5-flash-lite";
+  const cfgProv = document.getElementById("cfg-provider").value;
+  currentConfig.llm.provider = cfgProv;
+  currentConfig.llm.model = normalizeDrawerModelId(document.getElementById("cfg-model").value, cfgProv) || "gemini-3.5-flash-lite";
   currentConfig.llm.api_key = document.getElementById("cfg-apikey").value.trim();
   currentConfig.llm.base_url = document.getElementById("cfg-baseurl").value.trim();
   currentConfig.voice.wake_phrases = document
@@ -983,7 +1041,7 @@ const providerDefaults = {
   gemini: { model: "gemini-3.5-flash-lite", baseUrl: "" },
   openai: { model: "gpt-4o-mini", baseUrl: "" },
   anthropic: { model: "claude-3-5-sonnet-latest", baseUrl: "" },
-  openrouter: { model: "google/gemini-2.5-flash", baseUrl: "https://openrouter.ai/api/v1" },
+  openrouter: { model: "openrouter/free", baseUrl: "https://openrouter.ai/api/v1" },
   ollama: { model: "llama3.2", baseUrl: "http://localhost:11434/v1" },
   custom: { model: "", baseUrl: "http://localhost:1234/v1" },
 };
@@ -1084,7 +1142,17 @@ document.getElementById("setup-model-select")?.addEventListener("change", (e) =>
     inp.focus();
   } else {
     inp.value = e.target.value;
-    inp.classList.add("hidden");
+    inp.classList.toggle("hidden", !shouldShowDrawerModelInput(setupProvider, e.target.value));
+  }
+});
+
+document.getElementById("setup-model")?.addEventListener("blur", (e) => {
+  const cleaned = normalizeDrawerModelId(e.target.value, setupProvider);
+  if (cleaned !== e.target.value) e.target.value = cleaned;
+  const sel = document.getElementById("setup-model-select");
+  if (sel && cleaned) {
+    const hasOpt = Array.from(sel.options).some((o) => o.value === cleaned);
+    sel.value = hasOpt ? cleaned : "__custom__";
   }
 });
 
@@ -1161,7 +1229,7 @@ document.getElementById("btn-setup-test").addEventListener("click", async () => 
     const res = await invoke("test_connection", {
       payload: {
         provider: setupProvider,
-        model: document.getElementById("setup-model").value.trim() || providerDefaults[setupProvider]?.model || "",
+        model: normalizeDrawerModelId(document.getElementById("setup-model").value, setupProvider) || providerDefaults[setupProvider]?.model || "",
         api_key: document.getElementById("setup-apikey").value.trim(),
         base_url: document.getElementById("setup-baseurl").value.trim(),
         temperature: 0.4,
@@ -1197,7 +1265,7 @@ document.getElementById("btn-setup-finish").addEventListener("click", async () =
   if (!currentConfig) return;
   currentConfig.setup_completed = true;
   currentConfig.llm.provider = setupProvider;
-  currentConfig.llm.model = document.getElementById("setup-model").value.trim() || providerDefaults[setupProvider]?.model || "";
+  currentConfig.llm.model = normalizeDrawerModelId(document.getElementById("setup-model").value, setupProvider) || providerDefaults[setupProvider]?.model || "";
   currentConfig.llm.api_key = document.getElementById("setup-apikey").value.trim();
   currentConfig.llm.base_url = document.getElementById("setup-baseurl").value.trim();
   currentConfig.voice.language = document.getElementById("setup-language")?.value || "en-US";

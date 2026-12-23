@@ -1163,6 +1163,180 @@ pub fn mouse_click(x: i32, y: i32, button: &str, screen_w: i32, screen_h: i32) -
     mouse_click_with_context(x, y, button, screen_w, screen_h, None, None)
 }
 
+/// Resolves a window-relative point from normalized ratios (`rel_x`, `rel_y` in `0.0..=1.0`)
+/// and/or exact pixel offsets (`offset_x`, `offset_y`, where negative values count inward from
+/// the right/bottom edges of `win_rect`). Clamps safely inside the window frame.
+pub fn resolve_window_relative_point(
+    win_rect: (i32, i32, i32, i32),
+    rel_x: Option<f64>,
+    rel_y: Option<f64>,
+    offset_x: Option<i32>,
+    offset_y: Option<i32>,
+) -> Result<(i32, i32), String> {
+    let (wx1, wy1, wx2, wy2) = win_rect;
+    let w = (wx2 - wx1).max(1);
+    let h = (wy2 - wy1).max(1);
+    if w < 10 || h < 10 {
+        return Err("Target window bounds are too small for relative click.".to_string());
+    }
+    let px = if let Some(ox) = offset_x {
+        if ox < 0 { wx2 + ox } else { wx1 + ox }
+    } else if let Some(rx) = rel_x {
+        wx1 + (rx.clamp(0.0, 1.0) * w as f64).round() as i32
+    } else {
+        wx1 + w / 2
+    };
+    let py = if let Some(oy) = offset_y {
+        if oy < 0 { wy2 + oy } else { wy1 + oy }
+    } else if let Some(ry) = rel_y {
+        wy1 + (ry.clamp(0.0, 1.0) * h as f64).round() as i32
+    } else {
+        wy1 + h / 2
+    };
+    let cx = px.clamp(wx1 + 2, (wx2 - 2).max(wx1 + 2));
+    let cy = py.clamp(wy1 + 2, (wy2 - 2).max(wy1 + 2));
+    Ok((cx, cy))
+}
+
+/// Returns `(left, top, right, bottom)` in screen pixels for the window matching `window_title`,
+/// or the active non-MIKO foreground window when `window_title` is empty/None.
+pub fn window_bounds_by_title(window_title: Option<&str>) -> Option<(i32, i32, i32, i32)> {
+    if let Some(wt) = window_title.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let _ = focus_window(wt);
+        wait_ms(120);
+    }
+    foreground_window_bounds_px()
+}
+
+/// Clicks inside a target (or foreground) window using exact pixel offsets (`offset_x`/`offset_y`,
+/// negative = inward from right/bottom edge) or normalized ratios (`rel_x`/`rel_y` in `0.0..=1.0`).
+pub fn mouse_click_window_relative(
+    window_title: Option<&str>,
+    rel_x: Option<f64>,
+    rel_y: Option<f64>,
+    offset_x: Option<i32>,
+    offset_y: Option<i32>,
+    button: &str,
+) -> Result<String, String> {
+    let win_rect = window_bounds_by_title(window_title)
+        .ok_or_else(|| "Could not determine target window bounds for relative click.".to_string())?;
+    let (cx, cy) = resolve_window_relative_point(win_rect, rel_x, rel_y, offset_x, offset_y)?;
+    let (wx1, wy1, wx2, wy2) = win_rect;
+    let res = mouse_click_with_context(cx, cy, button, 0, 0, None, None)?;
+    Ok(format!(
+        "Window-relative click inside rect=({}, {}, {}x{}) at ({}, {}) -> {}",
+        wx1,
+        wy1,
+        wx2 - wx1,
+        wy2 - wy1,
+        cx,
+        cy,
+        res
+    ))
+}
+
+/// Splits CamelCase and separator-delimited identifiers (e.g. `CameraRollButton_0` -> `camera roll button 0`).
+#[allow(dead_code)]
+pub fn split_camel_case(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len() + 8);
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == '_' || ch == '-' || ch == '.' || ch == '/' {
+            out.push(' ');
+            continue;
+        }
+        if i > 0 && ch.is_ascii_uppercase() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).map(|c| c.is_ascii_lowercase()).unwrap_or(false);
+            if prev.is_ascii_lowercase() || prev.is_ascii_digit() || (prev.is_ascii_uppercase() && next_lower) {
+                out.push(' ');
+            }
+        }
+        out.push(ch.to_ascii_lowercase());
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Pure-Rust mirror of the Warm UIA control matcher used for unit testing and consistency:
+/// scores Name, CamelCase AutomationId, HelpText, `id:<AutomationId>`, and media/thumbnail synonyms.
+#[allow(dead_code)]
+pub fn score_uia_control_labels(name: &str, automation_id: &str, help_text: &str, query: &str) -> u32 {
+    let q = query.trim();
+    if q.is_empty() {
+        return 0;
+    }
+    let q_low = q.to_ascii_lowercase();
+    if let Some(wanted_id) = q_low.strip_prefix("id:").or_else(|| q_low.strip_prefix('#')) {
+        let wid = wanted_id.trim();
+        let aid = automation_id.trim().to_ascii_lowercase();
+        if !wid.is_empty() && !aid.is_empty() {
+            if aid == wid {
+                return 105;
+            }
+            if aid.contains(wid) {
+                return 90;
+            }
+        }
+        return 0;
+    }
+
+    let split_aid = split_camel_case(automation_id);
+    let mut best = 0u32;
+    for cand in [name.trim(), split_aid.as_str(), help_text.trim()] {
+        if cand.is_empty() {
+            continue;
+        }
+        let s = score_ocr_match(cand, q);
+        if s > best {
+            best = s;
+        }
+    }
+    if best >= 75 {
+        return best;
+    }
+
+    // Semantic synonym matching for unlabeled/icon UI controls (e.g. "photo roll thumbnail" -> "CameraRollButton" / "Camera roll")
+    let combined = format!(
+        "{} {} {}",
+        split_camel_case(name),
+        split_aid,
+        split_camel_case(help_text)
+    );
+    let c_toks: Vec<&str> = combined.split_whitespace().collect();
+    if c_toks.is_empty() {
+        return 0;
+    }
+    let q_split = split_camel_case(q);
+    let q_toks: Vec<&str> = q_split.split_whitespace().collect();
+    let has_any = |toks: &[&str], words: &[&str]| toks.iter().any(|t| words.contains(t));
+
+    let roll_query_words = ["roll", "thumbnail", "thumb", "gallery", "review", "album", "recent"];
+    let media_query_words = ["photo", "photos", "camera", "picture", "pictures", "image", "images", "media", "video"];
+    let roll_ctrl_words = ["roll", "thumbnail", "thumb", "gallery", "review", "album", "recent", "viewer", "filmstrip"];
+    let shutter_exclude = ["capture", "shutter", "take", "record", "switch", "change", "mode", "timer", "flash", "hdr", "brightness"];
+
+    let query_wants_roll = has_any(&q_toks, &roll_query_words)
+        || (has_any(&q_toks, &media_query_words) && has_any(&q_toks, &["preview", "last", "view", "open"]));
+    if query_wants_roll {
+        let ctrl_is_roll = has_any(&c_toks, &roll_ctrl_words);
+        let ctrl_is_shutter = has_any(&c_toks, &shutter_exclude);
+        if ctrl_is_roll && !ctrl_is_shutter {
+            return 84;
+        }
+    }
+
+    // Generic multi-token overlap for descriptive queries (ignoring filler words)
+    let stop = ["the", "a", "an", "in", "on", "of", "to", "for", "button", "icon", "control", "element", "app", "window"];
+    let sig_q: Vec<&str> = q_toks.iter().copied().filter(|t| t.len() >= 3 && !stop.contains(t)).collect();
+    if sig_q.len() >= 2 {
+        let matched = sig_q.iter().filter(|t| c_toks.contains(t)).count();
+        if matched * 2 >= sig_q.len() && matched >= 2 {
+            return 78;
+        }
+    }
+    best
+}
+
 /// Smoothly drags the mouse from `(from_x, from_y)` to `(to_x, to_y)` with physical mouse takeover & panic abort safety.
 pub fn mouse_drag(
     from_x: i32,
@@ -1515,6 +1689,75 @@ function Mkp-GetBrowserTabs($w) {
   return $fallback
 }
 
+function Mkp-SplitCamel($s) {
+  if (-not $s) { return '' }
+  $t = "$s" -replace '[_./-]+', ' '
+  $t = [regex]::Replace($t, '([a-z0-9])([A-Z])', '$1 $2')
+  $t = [regex]::Replace($t, '([A-Z]+)([A-Z][a-z])', '$1 $2')
+  return ([regex]::Replace($t.ToLower(), '\s+', ' ')).Trim()
+}
+
+function Mkp-ControlPatternNames($c) {
+  $pats = @()
+  $p = $null
+  try { if ($c.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $pats += 'Invoke' } } catch {}
+  try { if ($c.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $pats += 'Select' } } catch {}
+  try { if ($c.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $pats += 'Toggle' } } catch {}
+  try { if ($c.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) { $pats += 'Expand' } } catch {}
+  return ($pats -join ',')
+}
+
+function Mkp-InvokeControl($best, $preferPhysicalClick) {
+  $n = "$($best.Current.Name)".Trim()
+  $aid = ''
+  try { $aid = "$($best.Current.AutomationId)".Trim() } catch {}
+  $lbl = if ($n) { $n } elseif ($aid) { "id:$aid" } else { '(unlabeled)' }
+  if ($preferPhysicalClick) {
+    $r = $best.Current.BoundingRectangle
+    if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
+      $cx = [int]($r.X + $r.Width / 2)
+      $cy = [int]($r.Y + $r.Height / 2)
+      return "CLICK|$cx|$cy|$lbl"
+    }
+  }
+  $p = $null
+  try {
+    if ($best.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
+      $p.Invoke()
+      return "INVOKED|Invoke|$lbl"
+    }
+  } catch {}
+  try {
+    if ($best.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) {
+      $p.Select()
+      return "INVOKED|Select|$lbl"
+    }
+  } catch {}
+  try {
+    if ($best.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) {
+      $p.Toggle()
+      return "INVOKED|Toggle|$lbl"
+    }
+  } catch {}
+  try {
+    if ($best.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) {
+      if ($p.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) {
+        $p.Collapse()
+      } else {
+        $p.Expand()
+      }
+      return "INVOKED|ExpandCollapse|$lbl"
+    }
+  } catch {}
+  $r = $best.Current.BoundingRectangle
+  if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
+    $cx = [int]($r.X + $r.Width / 2)
+    $cy = [int]($r.Y + $r.Height / 2)
+    return "CLICK|$cx|$cy|$lbl"
+  }
+  return ''
+}
+
 function Mkp-ScoreUiaMatch($name, $query) {
   if (-not $name -or -not $query) { return 0 }
   $firstLine = (("$name" -split "\r?\n")[0]).Trim()
@@ -1551,6 +1794,85 @@ function Mkp-ScoreUiaMatch($name, $query) {
   }
   if ($nq.Length -ge 4 -and $np.Contains($nq) -and $tight -ge 0.30) { return 68 }
   return 0
+}
+
+function Mkp-ScoreControl($c, $query, $winRect) {
+  $qRaw = "$query".Trim()
+  if (-not $qRaw) { return 0 }
+  $qLow = $qRaw.ToLower()
+  $n = ''
+  $aid = ''
+  $help = ''
+  try { $n = "$($c.Current.Name)".Trim() } catch {}
+  try { $aid = "$($c.Current.AutomationId)".Trim() } catch {}
+  try { $help = "$($c.Current.HelpText)".Trim() } catch {}
+
+  if ($qLow.StartsWith('id:') -or $qLow.StartsWith('#')) {
+    $wantId = ($qLow -replace '^(id:|#)', '').Trim()
+    $aidLow = $aid.ToLower()
+    if ($wantId -and $aidLow) {
+      if ($aidLow -eq $wantId) { return 105 }
+      if ($aidLow.Contains($wantId)) { return 90 }
+    }
+    return 0
+  }
+
+  $aidSplit = Mkp-SplitCamel $aid
+  $best = 0
+  foreach ($cand in @($n, $aidSplit, $help)) {
+    if ($cand) {
+      $sc = Mkp-ScoreUiaMatch $cand $qLow
+      if ($sc -gt $best) { $best = $sc }
+    }
+  }
+  if ($best -ge 75) { return $best }
+
+  $combined = ((Mkp-SplitCamel $n) + ' ' + $aidSplit + ' ' + (Mkp-SplitCamel $help)).Trim()
+  $cToks = @([regex]::Split($combined, '[^a-z0-9]+') | Where-Object { $_ })
+  $qSplit = Mkp-SplitCamel $qRaw
+  $qToks = @([regex]::Split($qSplit, '[^a-z0-9]+') | Where-Object { $_ })
+
+  $rollQ = @('roll','thumbnail','thumb','gallery','review','album','recent')
+  $mediaQ = @('photo','photos','camera','picture','pictures','image','images','media','video')
+  $rollC = @('roll','thumbnail','thumb','gallery','review','album','recent','viewer','filmstrip')
+  $shutterEx = @('capture','shutter','take','record','switch','change','mode','timer','flash','hdr','brightness')
+
+  $qHasRoll = ($qToks | Where-Object { $_ -in $rollQ }).Count -gt 0
+  $qHasMedia = ($qToks | Where-Object { $_ -in $mediaQ }).Count -gt 0
+  $qHasView = ($qToks | Where-Object { $_ -in @('preview','last','view','open') }).Count -gt 0
+  if ($qHasRoll -or ($qHasMedia -and $qHasView)) {
+    $cHasRoll = ($cToks | Where-Object { $_ -in $rollC }).Count -gt 0
+    $cHasEx = ($cToks | Where-Object { $_ -in $shutterEx }).Count -gt 0
+    if ($cHasRoll -and -not $cHasEx) { return 84 }
+  }
+
+  $stop = @('the','a','an','in','on','of','to','for','button','icon','control','element','app','window')
+  $sigQ = @($qToks | Where-Object { $_.Length -ge 3 -and $_ -notin $stop })
+  if ($sigQ.Count -ge 2 -and $cToks.Count -gt 0) {
+    $mCnt = @($sigQ | Where-Object { $_ -in $cToks }).Count
+    if (($mCnt * 2) -ge $sigQ.Count -and $mCnt -ge 2) { return 78 }
+  }
+
+  # Spatial fallback for unlabeled corner icons/thumbnails when query includes quadrant hint (e.g. "bottom right thumbnail")
+  if ($null -ne $winRect -and $winRect.Width -gt 80 -and $winRect.Height -gt 80) {
+    $wantsBR = ($qLow -match 'bottom[\s-]*right|lower[\s-]*right')
+    $wantsBL = ($qLow -match 'bottom[\s-]*left|lower[\s-]*left')
+    $wantsTR = ($qLow -match 'top[\s-]*right|upper[\s-]*right')
+    $wantsTL = ($qLow -match 'top[\s-]*left|upper[\s-]*left')
+    if ($wantsBR -or $wantsBL -or $wantsTR -or $wantsTL) {
+      $r = $c.Current.BoundingRectangle
+      if (-not [double]::IsInfinity($r.X) -and $r.Width -ge 16 -and $r.Height -ge 16 -and $r.Width -le ($winRect.Width * 0.45) -and $r.Height -le ($winRect.Height * 0.45)) {
+        $rx = (($r.X + $r.Width / 2.0) - $winRect.X) / $winRect.Width
+        $ry = (($r.Y + $r.Height / 2.0) - $winRect.Y) / $winRect.Height
+        $inQuad = ($wantsBR -and $rx -ge 0.72 -and $ry -ge 0.72) -or
+                  ($wantsBL -and $rx -le 0.28 -and $ry -ge 0.72) -or
+                  ($wantsTR -and $rx -ge 0.72 -and $ry -le 0.28) -or
+                  ($wantsTL -and $rx -le 0.28 -and $ry -le 0.28)
+        if ($inQuad) { return 76 }
+      }
+    }
+  }
+  return $best
 }
 
 function Mkp-IsBrowserWin($w) {
@@ -1855,13 +2177,23 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             }
           }
         }
-        $out = @("Window [PID $($el.Current.ProcessId)]: $($el.Current.Name)$domNote")
+        $wr = $el.Current.BoundingRectangle
+        $hasWr = (-not [double]::IsInfinity($wr.X) -and $wr.Width -gt 20 -and $wr.Height -gt 20)
+        $rectHeader = if ($hasWr) { " rect=($([int]$wr.X), $([int]$wr.Y), $([int]$wr.Width)x$([int]$wr.Height))" } else { '' }
+        $out = @("Window [PID $($el.Current.ProcessId)]: $($el.Current.Name)$rectHeader$domNote")
         $all = $searchRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','RadioButton','Slider','TreeItem','DataItem','Document')
+        $allowedTypes = @('Button','Edit','MenuItem','ListItem','TabItem','Hyperlink','ComboBox','CheckBox','RadioButton','Slider','TreeItem','DataItem','Document','Image','Thumb')
+        $unlabeledOkTypes = @('Button','MenuItem','ListItem','Hyperlink','CheckBox','RadioButton','Image','Thumb')
         $cnt = 0
         $scrollHints = @()
         foreach ($c in $all) {
-          $name = $c.Current.Name
+          $name = ''
+          $aid = ''
+          $help = ''
+          try { if ($c.Current.IsOffscreen) { continue } } catch {}
+          try { $name = "$($c.Current.Name)".Trim() } catch {}
+          try { $aid = "$($c.Current.AutomationId)".Trim() } catch {}
+          try { $help = "$($c.Current.HelpText)".Trim() } catch {}
           $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
           if ($domOnly -and $scrollHints.Count -lt 3) {
             try {
@@ -1872,22 +2204,38 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                   $axes = @()
                   if ($sp.Current.VerticallyScrollable) { $axes += 'V' }
                   if ($sp.Current.HorizontallyScrollable) { $axes += 'H' }
-                  $sn = if ($name) { $name } else { $tp }
+                  $sn = if ($name) { $name } elseif ($aid) { "id:$aid" } else { $tp }
                   $scrollHints += "[Scrollable:$($axes -join '+')] `"$sn`" @ ($([int]($sr.X + $sr.Width/2)), $([int]($sr.Y + $sr.Height/2)))"
                 }
               }
             } catch {}
           }
           $typeOk = ($tp -in $allowedTypes) -or ($query -and ($tp -in @('Text','Group','Custom')))
-          if ($name -and $typeOk) {
-            if ($query -and ($tp.ToLower() -ne $query) -and ((Mkp-ScoreUiaMatch $name $query) -lt 75)) { continue }
+          if (-not $typeOk) { continue }
+          $pats = Mkp-ControlPatternNames $c
+          $hasIdentity = [bool]($name -or $aid -or $help)
+          $isClickableUnlabeled = (-not $hasIdentity) -and (($tp -in $unlabeledOkTypes) -or [bool]$pats)
+          if ($hasIdentity -or $isClickableUnlabeled) {
+            if ($query -and ($tp.ToLower() -ne $query) -and ((Mkp-ScoreControl $c $query $wr) -lt 75)) { continue }
             $r = $c.Current.BoundingRectangle
-            if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
+            $minDim = if ($hasIdentity) { 2 } else { 14 }
+            if (-not [double]::IsInfinity($r.X) -and $r.Width -gt $minDim -and $r.Height -gt $minDim) {
               $cx = [int]($r.X + $r.Width / 2)
               $cy = [int]($r.Y + $r.Height / 2)
-              $out += "[$tp] `"$name`" @ ($cx, $cy)"
+              $disp = if ($name) { $name } else { '(unlabeled)' }
+              $meta = ''
+              if ($aid) { $meta += " [id=$aid]" }
+              if ($help -and $help -ne $name) { $meta += " [help=$help]" }
+              if ($pats) { $meta += " [patterns=$pats]" }
+              $relStr = ''
+              if ($hasWr) {
+                $rx = [Math]::Round((($cx - $wr.X) / $wr.Width), 2)
+                $ry = [Math]::Round((($cy - $wr.Y) / $wr.Height), 2)
+                $relStr = " rel=($rx, $ry)"
+              }
+              $out += "[$tp] `"$disp`"$meta @ ($cx, $cy)$relStr"
               $cnt++
-              if ($cnt -ge 45) { break }
+              if ($cnt -ge 55) { break }
             }
           }
         }
@@ -1906,12 +2254,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       } else {
         $isBrowser = Mkp-IsBrowserWin $el
         $winTop = 0.0
+        $wr = $null
         try {
           $wr = $el.Current.BoundingRectangle
           if (-not [double]::IsInfinity($wr.Top) -and -not [double]::IsNaN($wr.Top)) { $winTop = $wr.Top }
         } catch {}
         $all = $el.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-        $primaryTypes = @('Button','TabItem','MenuItem','Edit','Document','Hyperlink','ListItem','CheckBox','ComboBox','TreeItem','DataItem')
+        $primaryTypes = @('Button','TabItem','MenuItem','Edit','Document','Hyperlink','ListItem','CheckBox','ComboBox','TreeItem','DataItem','Image','Thumb')
         $fallbackTypes = @('Text','Group','Custom')
         $best = $null
         $bestScore = -1
@@ -1920,15 +2269,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $bestFbScore = -1
         $bestFbLen = 999999
         foreach ($c in $all) {
-          $n = $c.Current.Name
-          if (-not $n) { continue }
           try { if ($c.Current.IsOffscreen) { continue } } catch {}
           $tp = $c.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
           $isPrimary = ($tp -in $primaryTypes)
           $isFb = (-not $isPrimary) -and ($tp -in $fallbackTypes)
           if (-not $isPrimary -and -not $isFb) { continue }
-          $rawScore = Mkp-ScoreUiaMatch $n $ctrl
+          $rawScore = Mkp-ScoreControl $c $ctrl $wr
           if ($rawScore -lt 75) { continue }
+          $n = ''
+          try { $n = "$($c.Current.Name)".Trim() } catch {}
+          if (-not $n) { try { $n = "$($c.Current.AutomationId)".Trim() } catch {} }
           $firstLen = (("$n" -split "\r?\n")[0]).Trim().Length
           $adjScore = $rawScore
           $r = $c.Current.BoundingRectangle
@@ -1941,7 +2291,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
               $best = $c
               $bestScore = $adjScore
               $bestLen = $firstLen
-              if ($rawScore -eq 100 -and (-not $isBrowser -or $allowChrome -or $adjScore -ge 115)) { break }
+              if ($rawScore -ge 100 -and (-not $isBrowser -or $allowChrome -or $adjScore -ge 115)) { break }
             }
           } elseif ($hasRect) {
             if ($adjScore -gt $bestFbScore -or ($adjScore -eq $bestFbScore -and $firstLen -lt $bestFbLen)) {
@@ -1954,42 +2304,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         if ($null -eq $best) { $best = $bestFb }
         $done = $false
         if ($null -ne $best) {
-          $n = $best.Current.Name
           $btp = $best.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
           $isTextInput = ($btp -in @('Edit','Document'))
-          if ($isTextInput) {
-            $r = $best.Current.BoundingRectangle
-            if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
-              $cx = [int]($r.X + $r.Width / 2)
-              $cy = [int]($r.Y + $r.Height / 2)
-              $resp.out = "CLICK|$cx|$cy|$n"
-              $done = $true
-            }
-          }
-          if (-not $done) {
-            try {
-              $inv = $best.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-              $inv.Invoke()
-              $resp.out = "INVOKED|$n"
-              $done = $true
-            } catch {}
-          }
-          if (-not $done) {
-            try {
-              $sel = $best.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-              $sel.Select()
-              $resp.out = "INVOKED|$n"
-              $done = $true
-            } catch {}
-          }
-          if (-not $done) {
-            $r = $best.Current.BoundingRectangle
-            if (-not [double]::IsInfinity($r.X) -and $r.Width -gt 2 -and $r.Height -gt 2) {
-              $cx = [int]($r.X + $r.Width / 2)
-              $cy = [int]($r.Y + $r.Height / 2)
-              $resp.out = "CLICK|$cx|$cy|$n"
-              $done = $true
-            }
+          $resStr = Mkp-InvokeControl $best $isTextInput
+          if ($resStr) {
+            $resp.out = $resStr
+            $done = $true
           }
         }
         if (-not $done) { $resp.out = 'NOT_FOUND' }
@@ -2129,6 +2449,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $foundObj = @{ found = $false; x = 0; y = 0; w = 0; h = 0; name = '' }
       if ($null -ne $winEl -and $target) {
         $best = $null; $bestScore = -1; $bestLen = 999999
+        $wr = $null
+        try { $wr = $winEl.Current.BoundingRectangle } catch {}
         $all = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
         $checked = 0
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -2137,10 +2459,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           $checked++
           try {
             if ($el.Current.IsOffscreen) { continue }
-            $n = "$($el.Current.Name)".Trim()
-            if (-not $n) { continue }
-            $score = Mkp-ScoreUiaMatch $n $target
+            $score = Mkp-ScoreControl $el $target $wr
             if ($score -lt 75) { continue }
+            $n = "$($el.Current.Name)".Trim()
+            if (-not $n) { $n = "$($el.Current.AutomationId)".Trim() }
             $firstLen = (("$n" -split "\r?\n")[0]).Trim().Length
             if ($score -gt $bestScore -or ($score -eq $bestScore -and $firstLen -lt $bestLen)) {
               $r = $el.Current.BoundingRectangle
@@ -2148,14 +2470,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 $bestScore = $score
                 $bestLen = $firstLen
                 $best = $el
-                if ($score -eq 100) { break }
+                if ($score -ge 100) { break }
               }
             }
           } catch {}
         }
         if ($null -ne $best) {
           $r = $best.Current.BoundingRectangle
-          $foundObj = @{ found = $true; x = [int]$r.X; y = [int]$r.Y; w = [int]$r.Width; h = [int]$r.Height; name = "$($best.Current.Name)".Trim() }
+          $bn = "$($best.Current.Name)".Trim()
+          if (-not $bn) { $bn = "$($best.Current.AutomationId)".Trim() }
+          $foundObj = @{ found = $true; x = [int]$r.X; y = [int]$r.Y; w = [int]$r.Width; h = [int]$r.Height; name = $bn }
         }
       }
       $resp.ok = $true
@@ -2179,6 +2503,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $invoked = ''
       if ($null -ne $winEl -and $target) {
         $all = $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $wr = $null
+        try { $wr = $winEl.Current.BoundingRectangle } catch {}
         $best = $null; $bestScore = -1; $bestLen = 999999
         $checked = 0
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -2186,29 +2512,31 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
           if ($checked -ge 3500 -or $sw.ElapsedMilliseconds -gt 1500) { break }
           $checked++
           try {
-            $n = "$($el.Current.Name)".Trim()
-            if (-not $n) { continue }
-            $score = Mkp-ScoreUiaMatch $n $target
+            $score = Mkp-ScoreControl $el $target $wr
             if ($score -lt 75) { continue }
+            $n = "$($el.Current.Name)".Trim()
+            if (-not $n) { $n = "$($el.Current.AutomationId)".Trim() }
             $firstLen = (("$n" -split "\r?\n")[0]).Trim().Length
             if ($score -gt $bestScore -or ($score -eq $bestScore -and $firstLen -lt $bestLen)) {
               $bestScore = $score; $bestLen = $firstLen; $best = $el
-              if ($score -eq 100) { break }
+              if ($score -ge 100) { break }
             }
           } catch {}
         }
         if ($null -ne $best) {
+          $bn = "$($best.Current.Name)".Trim()
+          if (-not $bn) { try { $bn = "id:$($best.Current.AutomationId)" } catch {} }
           $p = $null
           if ($best.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) {
-            $p.Invoke(); $invoked = "INVOKED|$($best.Current.Name)"
+            $p.Invoke(); $invoked = "INVOKED|$bn"
           } elseif ($best.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) {
-            $p.Select(); $invoked = "SELECTED|$($best.Current.Name)"
+            $p.Select(); $invoked = "SELECTED|$bn"
           } elseif ($best.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) {
-            $p.Toggle(); $invoked = "TOGGLED|$($best.Current.Name)"
+            $p.Toggle(); $invoked = "TOGGLED|$bn"
           } elseif ($best.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) {
-            $p.Expand(); $invoked = "EXPANDED|$($best.Current.Name)"
+            $p.Expand(); $invoked = "EXPANDED|$bn"
           } else {
-            $invoked = "NO_PATTERN|$($best.Current.Name)"
+            $invoked = "NO_PATTERN|$bn"
           }
         }
       }
@@ -3003,8 +3331,12 @@ Write-Output 'NOT_FOUND'
             ],
         )?,
     };
-    if let Some(name) = res.strip_prefix("INVOKED|") {
-        return Ok(format!("Invoked UI control '{}'.", name));
+    if let Some(rest) = res.strip_prefix("INVOKED|") {
+        let parts: Vec<&str> = rest.splitn(2, '|').collect();
+        if parts.len() == 2 && matches!(parts[0], "Invoke" | "Select" | "Toggle" | "ExpandCollapse") {
+            return Ok(format!("Invoked UI control '{}' via UIA {} pattern.", parts[1], parts[0]));
+        }
+        return Ok(format!("Invoked UI control '{}'.", rest));
     }
     if let Some(rest) = res.strip_prefix("CLICK|") {
         let parts: Vec<&str> = rest.splitn(3, '|').collect();
@@ -3201,6 +3533,10 @@ fn matches_ocr_region(
         "center" => {
             rx >= wi / 4 && rx <= (wi * 3) / 4 && ry >= hi / 4 && ry <= (hi * 3) / 4
         }
+        "top-left" | "top_left" => rx <= (wi * 55) / 100 && ry <= (hi * 55) / 100,
+        "top-right" | "top_right" => rx >= (wi * 45) / 100 && ry <= (hi * 55) / 100,
+        "bottom-left" | "bottom_left" => rx <= (wi * 55) / 100 && ry >= (hi * 45) / 100,
+        "bottom-right" | "bottom_right" => rx >= (wi * 45) / 100 && ry >= (hi * 45) / 100,
         _ => true,
     }
 }
@@ -3352,13 +3688,22 @@ pub fn click_text(
     });
 
     if matches.is_empty() {
-        // Automatic UIA fallback for icon buttons & ARIA-labeled inputs (e.g. "Message Body", "Delete", "To")
+        // Automatic UIA fallback for icon buttons, AutomationId/HelpText, and unlabeled corner controls
         if button.eq_ignore_ascii_case("left") && occurrence <= 1 {
             if let Ok(uia_res) = ui_click(window_title, q) {
                 return Ok(format!(
                     "OCR had no high-confidence text match for '{}'; clicked via Windows UI Automation -> {}",
                     q, uia_res
                 ));
+            }
+            if let Some(reg) = region.map(|r| r.trim()).filter(|r| !r.is_empty()) {
+                let scoped_q = format!("{} {}", reg, q);
+                if let Ok(uia_res) = ui_click(window_title, &scoped_q) {
+                    return Ok(format!(
+                        "OCR had no high-confidence text match for '{}' in '{}'; clicked via Windows UI Automation -> {}",
+                        q, reg, uia_res
+                    ));
+                }
             }
         }
         let mut samples = in_region;

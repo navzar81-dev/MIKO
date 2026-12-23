@@ -69,6 +69,42 @@ function sanitizeColor(c) {
   return THEME_PALETTES[currentHud.pill_theme]?.accent || "#34d399";
 }
 
+function applyBgTone(el, bgTone, bgBusy) {
+  if (!el) return;
+  const tone = String(bgTone || "").toLowerCase() === "dark" ? "dark" : "light";
+  el.dataset.bg = tone;
+  if (bgBusy) {
+    el.dataset.busy = "true";
+  } else {
+    delete el.dataset.busy;
+  }
+}
+
+function applyAdaptiveColors(el, item, color) {
+  el.style.setProperty("--ar-color", color);
+  if (item.adapted_text_color) {
+    el.style.setProperty("--ar-adapted-color", sanitizeColor(item.adapted_text_color));
+  }
+  if (item.adapted_accent_on_light) {
+    el.style.setProperty("--ar-accent-light", sanitizeColor(item.adapted_accent_on_light));
+  }
+  if (item.adapted_accent_on_dark) {
+    el.style.setProperty("--ar-accent-dark", sanitizeColor(item.adapted_accent_on_dark));
+  }
+}
+
+function contrastInkForHex(hex) {
+  const m = String(hex || "").trim().match(/^#([0-9a-fA-F]{6})$/);
+  if (!m) return "#06131a";
+  const v = parseInt(m[1], 16);
+  const r = ((v >> 16) & 255) / 255;
+  const g = ((v >> 8) & 255) / 255;
+  const b = (v & 255) / 255;
+  const lin = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const luma = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  return luma >= 0.179 ? "#06131a" : "#f8fafc";
+}
+
 function applyThemePalette(themeName) {
   const pal = THEME_PALETTES[String(themeName || "obsidian").toLowerCase()] || THEME_PALETTES.obsidian;
   document.documentElement.style.setProperty("--miko-accent", pal.accent);
@@ -187,6 +223,7 @@ function renderAura() {
   if (currentAura.title) {
     const tag = document.createElement("div");
     tag.className = "ar-aura-tag";
+    applyBgTone(tag, currentAura.bg_tone, false);
     tag.appendChild(createMikoMark());
     const txt = document.createElement("span");
     txt.textContent = currentAura.private_lock ? `🔒 Private: ${currentAura.title}` : currentAura.title;
@@ -250,11 +287,17 @@ function renderAnnotations() {
       const b = planBezier(px, py, x2, y2);
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
       const d = `M ${px.toFixed(1)} ${py.toFixed(1)} Q ${b.cx.toFixed(1)} ${b.cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      const arrowStroke = (item.bg_tone === "light" && item.adapted_accent_on_light)
+        ? sanitizeColor(item.adapted_accent_on_light)
+        : color;
       path.setAttribute("d", d);
-      path.setAttribute("stroke", color);
+      path.setAttribute("stroke", arrowStroke);
       path.setAttribute("stroke-width", "3.5");
       path.setAttribute("marker-end", "url(#ar-arrowhead)");
       path.setAttribute("class", "ar-svg-draw");
+      path.style.filter = item.bg_tone === "light"
+        ? "drop-shadow(0 1px 3px rgba(15,23,42,0.42))"
+        : "drop-shadow(0 0 6px rgba(0,0,0,0.72))";
       const estLen = Math.max(60, Math.hypot(x2 - px, y2 - py) * 1.35);
       path.style.strokeDasharray = `${estLen}`;
       path.style.strokeDashoffset = `${estLen}`;
@@ -263,7 +306,8 @@ function renderAnnotations() {
       if (item.text) {
         const badge = document.createElement("div");
         badge.className = "ar-badge";
-        badge.style.setProperty("--ar-color", color);
+        applyAdaptiveColors(badge, item, color);
+        applyBgTone(badge, item.bg_tone, item.bg_busy);
         badge.style.left = `${px}px`;
         badge.style.top = `${Math.max(42, py - 10)}px`;
         badge.appendChild(createMikoMark());
@@ -298,9 +342,11 @@ function renderAnnotations() {
     } else if (kind === "reticle" || kind === "dry_run") {
       const bw = Math.max(32, normToPxX(item.w || 120));
       const bh = Math.max(28, normToPxY(item.h || 60));
+      const retColor = kind === "dry_run" ? "#fbbf24" : color;
       const ret = document.createElement("div");
       ret.className = "ar-reticle" + (kind === "dry_run" ? " dry-run" : "");
-      ret.style.setProperty("--ar-color", kind === "dry_run" ? "#fbbf24" : color);
+      applyAdaptiveColors(ret, item, retColor);
+      applyBgTone(ret, item.bg_tone, item.bg_busy);
       ret.style.left = `${px}px`;
       ret.style.top = `${py}px`;
       ret.style.width = `${bw}px`;
@@ -309,6 +355,8 @@ function renderAnnotations() {
       if (item.text) {
         const lbl = document.createElement("div");
         lbl.className = "ar-box-label";
+        applyAdaptiveColors(lbl, item, retColor);
+        applyBgTone(lbl, item.bg_tone, item.bg_busy);
         lbl.appendChild(createMikoMark());
         const sp = document.createElement("span");
         sp.textContent = item.text;
@@ -319,7 +367,8 @@ function renderAnnotations() {
     } else if (kind === "step") {
       const wrap = document.createElement("div");
       wrap.className = "ar-step-wrap";
-      wrap.style.setProperty("--ar-color", color);
+      applyAdaptiveColors(wrap, item, color);
+      wrap.style.setProperty("--ar-disc-ink", contrastInkForHex(color));
       wrap.style.left = `${px}px`;
       wrap.style.top = `${py}px`;
       const disc = document.createElement("div");
@@ -329,6 +378,8 @@ function renderAnnotations() {
       if (item.text) {
         const pill = document.createElement("div");
         pill.className = "ar-step-pill";
+        applyAdaptiveColors(pill, item, color);
+        applyBgTone(pill, item.bg_tone, item.bg_busy);
         pill.appendChild(createMikoMark());
         const sp = document.createElement("span");
         sp.textContent = item.text;
@@ -342,7 +393,8 @@ function renderAnnotations() {
       const pos = placeCardSmart(px, py, bw, bh);
       const card = document.createElement("div");
       card.className = "ar-card";
-      card.style.setProperty("--ar-color", color);
+      applyAdaptiveColors(card, item, color);
+      applyBgTone(card, item.bg_tone, item.bg_busy);
       card.style.left = `${pos.left}px`;
       card.style.top = `${pos.top}px`;
       const head = document.createElement("div");
@@ -368,7 +420,8 @@ function renderAnnotations() {
       const bh = Math.max(24, normToPxY(item.h || 80));
       const box = document.createElement("div");
       box.className = "ar-box";
-      box.style.setProperty("--ar-color", color);
+      applyAdaptiveColors(box, item, color);
+      applyBgTone(box, item.bg_tone, item.bg_busy);
       box.style.left = `${px}px`;
       box.style.top = `${py}px`;
       box.style.width = `${bw}px`;
@@ -376,6 +429,8 @@ function renderAnnotations() {
       if (item.text) {
         const lbl = document.createElement("div");
         lbl.className = "ar-box-label";
+        applyAdaptiveColors(lbl, item, color);
+        applyBgTone(lbl, item.bg_tone, item.bg_busy);
         lbl.appendChild(createMikoMark());
         const sp = document.createElement("span");
         sp.textContent = item.text;
@@ -387,7 +442,8 @@ function renderAnnotations() {
       const d = Math.max(36, normToPxX(item.w || 80));
       const c = document.createElement("div");
       c.className = "ar-circle";
-      c.style.setProperty("--ar-color", color);
+      applyAdaptiveColors(c, item, color);
+      applyBgTone(c, item.bg_tone, item.bg_busy);
       c.style.left = `${px}px`;
       c.style.top = `${py}px`;
       c.style.width = `${d}px`;
@@ -396,7 +452,8 @@ function renderAnnotations() {
       if (item.text) {
         const badge = document.createElement("div");
         badge.className = "ar-badge";
-        badge.style.setProperty("--ar-color", color);
+        applyAdaptiveColors(badge, item, color);
+        applyBgTone(badge, item.bg_tone, item.bg_busy);
         badge.style.left = `${px}px`;
         badge.style.top = `${Math.max(36, py - d / 2 - 8)}px`;
         badge.appendChild(createMikoMark());
@@ -412,7 +469,8 @@ function renderAnnotations() {
     } else if (kind === "text") {
       const el = document.createElement("div");
       el.className = "ar-text";
-      el.style.setProperty("--ar-color", color);
+      applyAdaptiveColors(el, item, color);
+      applyBgTone(el, item.bg_tone, item.bg_busy);
       el.style.left = `${px}px`;
       el.style.top = `${py}px`;
       el.textContent = item.text || "";
@@ -420,7 +478,8 @@ function renderAnnotations() {
     } else {
       const badge = document.createElement("div");
       badge.className = "ar-badge";
-      badge.style.setProperty("--ar-color", color);
+      applyAdaptiveColors(badge, item, color);
+      applyBgTone(badge, item.bg_tone, item.bg_busy);
       badge.style.left = `${px}px`;
       badge.style.top = `${py}px`;
       badge.appendChild(createMikoMark());
@@ -468,9 +527,10 @@ function ensureFaceElement(id, face) {
     frameEl.className = "ar-face-frame hidden";
     facesEl.appendChild(frameEl);
 
-    st = { cx, topY, fx, fy: topY, fw, fh, tag, nameEl, subEl, frameEl };
+    st = { cx, topY, fx, fy: topY, fw, fh, tag, pill, nameEl, subEl, frameEl };
     smoothFaces.set(id, st);
   }
+  applyBgTone(st.pill, face.bg_tone, false);
   st.nameEl.textContent = face.name || `Person ${id}`;
   if (face.subtitle) {
     st.subEl.textContent = face.subtitle;
@@ -555,6 +615,7 @@ function animationTick(nowTs) {
         if (fl.ev.label) {
           const bub = document.createElement("div");
           bub.className = "flight-bubble" + (fl.ev.mode === "dry_run" ? " dry-run" : "");
+          applyBgTone(bub, fl.ev.bg_tone, false);
           bub.style.left = `${fl.bezier.tx}px`;
           bub.style.top = `${Math.max(46, fl.bezier.ty)}px`;
           bub.appendChild(createMikoMark());

@@ -115,14 +115,17 @@ pub fn curated_live_models() -> Vec<ModelOption> {
         ModelOption {
             id: "gemini-3.1-flash-live-preview".to_string(),
             label: "gemini-3.1-flash-live-preview (Recommended)".to_string(),
+            group: None,
         },
         ModelOption {
             id: "gemini-2.5-flash-native-audio-preview-12-2025".to_string(),
             label: "gemini-2.5-flash-native-audio-preview-12-2025".to_string(),
+            group: None,
         },
         ModelOption {
             id: "gemini-live-2.5-flash-native-audio".to_string(),
             label: "gemini-live-2.5-flash-native-audio".to_string(),
+            group: None,
         },
     ]
 }
@@ -182,6 +185,7 @@ pub fn parse_gemini_live_models(raw_json: &Value) -> Vec<ModelOption> {
         out.push(ModelOption {
             id: id.to_string(),
             label,
+            group: None,
         });
     }
     out.sort_by(|a, b| {

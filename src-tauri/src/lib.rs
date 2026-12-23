@@ -7341,4 +7341,145 @@ mod tests {
         let clean_mixed = llm::sanitize_gemini_schema(&mixed_enum);
         assert_eq!(clean_mixed["enum"], json!(["bold", "italic"]));
     }
+
+    #[test]
+    fn test_overlay_dynamic_bg_sampling_and_hysteresis() {
+        let white_img = image::RgbaImage::from_pixel(200, 120, image::Rgba([248, 250, 252, 255]));
+        let s_light = overlay::sample_region_bg(&white_img, 100.0, 100.0, 200.0, 100.0);
+        assert_eq!(s_light.tone, "light");
+        assert!(!s_light.busy);
+        assert!(s_light.luma > 0.9);
+
+        let dark_img = image::RgbaImage::from_pixel(200, 120, image::Rgba([15, 23, 42, 255]));
+        let s_dark = overlay::sample_region_bg(&dark_img, 100.0, 100.0, 200.0, 100.0);
+        assert_eq!(s_dark.tone, "dark");
+        assert!(!s_dark.busy);
+        assert!(s_dark.luma < 0.05);
+
+        // High-contrast checkerboard simulates a busy photo/video background
+        let busy_img = image::RgbaImage::from_fn(200, 120, |x, y| {
+            if ((x / 4) + (y / 4)) % 2 == 0 {
+                image::Rgba([250, 250, 250, 255])
+            } else {
+                image::Rgba([10, 10, 10, 255])
+            }
+        });
+        let s_busy = overlay::sample_region_bg(&busy_img, 100.0, 100.0, 400.0, 400.0);
+        assert!(s_busy.busy, "expected busy=true, std_dev={}", s_busy.std_dev);
+
+        // Hysteresis holds previous tone inside mid-tone band (0.145..0.225)
+        assert_eq!(overlay::classify_tone_with_hysteresis(0.18, Some("light")), "light");
+        assert_eq!(overlay::classify_tone_with_hysteresis(0.18, Some("dark")), "dark");
+        assert_eq!(overlay::classify_tone_with_hysteresis(0.10, Some("light")), "dark");
+        assert_eq!(overlay::classify_tone_with_hysteresis(0.30, Some("dark")), "light");
+
+        // Face flanking strips read white background even if center pill area is black (no self-capture feedback)
+        let mut flank_img = image::RgbaImage::from_pixel(400, 200, image::Rgba([255, 255, 255, 255]));
+        for y in 20..60 {
+            for x in 175..225 {
+                flank_img.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        assert_eq!(overlay::sample_face_flanks_bg(&flank_img, 450.0, 260.0, 100.0, Some("dark")), "light");
+    }
+
+    #[test]
+    fn test_overlay_adapt_color_for_bg_enforces_wcag_contrast() {
+        let check_contrast = |hex: &str, bg_luma: f32| -> f32 {
+            let (r, g, b) = overlay::parse_css_color_rgb(hex).expect("valid hex");
+            overlay::contrast_ratio(overlay::rgb_relative_luminance(r, g, b), bg_luma)
+        };
+
+        // Light mint and amber on pure white must darken to WCAG AAA (>= 7.0)
+        let mint_on_white = overlay::adapt_color_for_bg("#34d399", 1.0, 7.0);
+        assert!(check_contrast(&mint_on_white, 1.0) >= 7.0, "got {}", mint_on_white);
+        let amber_on_white = overlay::adapt_color_for_bg("#fbbf24", 1.0, 7.0);
+        assert!(check_contrast(&amber_on_white, 1.0) >= 7.0, "got {}", amber_on_white);
+
+        // Dark navy on near-black must brighten to WCAG AAA (>= 7.0)
+        let navy_on_black = overlay::adapt_color_for_bg("#1e3a8a", 0.0, 7.0);
+        assert!(check_contrast(&navy_on_black, 0.0) >= 7.0, "got {}", navy_on_black);
+
+        // Already high-contrast color stays unchanged
+        assert_eq!(overlay::adapt_color_for_bg("#f8fafc", 0.0, 7.0), "#f8fafc");
+    }
+
+    #[test]
+    fn test_parse_openrouter_models_ranks_free_first_without_cutoff() {
+        let mut items: Vec<Value> = (0..180)
+            .map(|i| {
+                json!({
+                    "id": format!("aaa-paid/model-{:03}", i),
+                    "name": format!("Paid Model {}", i),
+                    "pricing": {"prompt": "0.000001", "completion": "0.000002"}
+                })
+            })
+            .collect();
+        // Put free models AFTER index 150 so the old 150-item cap would have dropped them
+        items.push(json!({
+            "id": "z-vendor/zero-priced",
+            "name": "Zero Priced Model",
+            "pricing": {"prompt": "0", "completion": "0"}
+        }));
+        items.push(json!({
+            "id": "meta-llama/llama-3.3-70b-instruct:free",
+            "name": "Meta: Llama 3.3 70B Instruct (free)",
+            "pricing": {"prompt": "0", "completion": "0"}
+        }));
+        items.push(json!({
+            "id": "openrouter/free",
+            "name": "Free Models Router",
+            "pricing": {"prompt": "0", "completion": "0"}
+        }));
+
+        let list = llm::parse_openrouter_models(&json!({"data": items}));
+        assert_eq!(list.len(), 183);
+        // All 3 free models ranked strictly before all paid models, with openrouter/free #1
+        assert_eq!(list[0].id, "openrouter/free");
+        assert_eq!(list[0].group.as_deref(), Some("Free Models"));
+        assert!(list[0].label.starts_with("[FREE] "));
+
+        assert_eq!(list[1].id, "meta-llama/llama-3.3-70b-instruct:free");
+        assert_eq!(list[1].group.as_deref(), Some("Free Models"));
+        assert!(!list[1].label.contains("(free)"));
+
+        assert_eq!(list[2].id, "z-vendor/zero-priced");
+        assert_eq!(list[2].group.as_deref(), Some("Free Models"));
+
+        assert_eq!(list[3].id, "aaa-paid/model-000");
+        assert_eq!(list[3].group.as_deref(), Some("Paid / Billed Models"));
+    }
+
+    #[test]
+    fn test_uia_automation_id_synonyms_and_window_relative_offsets() {
+        // CamelCase splitting & exact AutomationId lookup
+        assert_eq!(hands::split_camel_case("CameraRollButton_0"), "camera roll button 0");
+        assert!(hands::score_uia_control_labels("", "CameraRollButton", "", "id:CameraRollButton") >= 100);
+        assert!(hands::score_uia_control_labels("", "CameraRollButton", "", "#camerarollbutton") >= 100);
+
+        // Unlabeled Camera Roll thumbnail matched via AutomationId / HelpText + synonyms, NOT shutter button
+        assert!(hands::score_uia_control_labels("", "CameraRollButton", "", "photo roll thumbnail") >= 80);
+        assert!(hands::score_uia_control_labels("", "", "Open camera roll", "photo roll thumbnail") >= 80);
+        assert!(hands::score_uia_control_labels("Take photo", "CaptureButton_0", "", "photo roll thumbnail") < 75);
+
+        // Window-relative exact pixel offsets (positive from top-left, negative inward from right/bottom)
+        let win = (100, 50, 1100, 850); // 1000x800 window
+        assert_eq!(
+            hands::resolve_window_relative_point(win, None, None, Some(-52), Some(-48)).unwrap(),
+            (1048, 802)
+        );
+        assert_eq!(
+            hands::resolve_window_relative_point(win, None, None, Some(40), Some(30)).unwrap(),
+            (140, 80)
+        );
+        assert_eq!(
+            hands::resolve_window_relative_point(win, Some(0.94), Some(0.90), None, None).unwrap(),
+            (1040, 770)
+        );
+        // Out-of-bounds offsets clamp safely inside the window frame
+        assert_eq!(
+            hands::resolve_window_relative_point(win, None, None, Some(5000), Some(-5000)).unwrap(),
+            (1098, 52)
+        );
+    }
 }
